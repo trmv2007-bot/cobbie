@@ -83,7 +83,7 @@ public final class ActionVocabulary {
 	 * The verbs that claim nothing about the world: he spoke, waved, is following, is waiting, or the brain
 	 * answered. There is no fact for these to disagree with, so there is nothing to read back.
 	 *
-	 * <p>Everything else — the 28 that change or read the world, {@code walk-to} and {@code board} included,
+	 * <p>Everything else — the 31 that change or read the world, {@code walk-to} and {@code board} included,
 	 * because arriving somewhere and being carried are facts about his body in the world — has to be able to
 	 * say what it saw. The list is the exception, so a verb nobody classified falls on the strict side.
 	 */
