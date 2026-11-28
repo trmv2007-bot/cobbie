@@ -185,8 +185,9 @@ public final class ActionParser {
 			problems.add("action #" + index + " (" + verb + ") needs a non-empty \"target\"");
 			return null;
 		}
+		String wanted = target.toLowerCase(Locale.ROOT);
 		if (verb.equals(ActionVocabulary.DRIVE)
-				&& !target.equalsIgnoreCase("boat") && !target.equalsIgnoreCase("minecart")) {
+				&& !wanted.contains("boat") && !wanted.contains("raft") && !wanted.contains("cart")) {
 			problems.add("action #" + index + " (drive) target must be boat or minecart");
 			return null;
 		}

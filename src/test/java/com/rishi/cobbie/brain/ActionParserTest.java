@@ -253,6 +253,39 @@ class ActionParserTest {
 	}
 
 	@Test
+	void driveAcceptsOakBoatDescription() {
+		assertDriveAccepted("oak boat");
+	}
+
+	@Test
+	void driveAcceptsRaftDescription() {
+		assertDriveAccepted("raft");
+	}
+
+	@Test
+	void driveAcceptsCartDescription() {
+		assertDriveAccepted("cart");
+	}
+
+	@Test
+	void driveAcceptsMinecartWithProximityHint() {
+		assertDriveAccepted("minecart nearby");
+	}
+
+	private static void assertDriveAccepted(String target) {
+		ActionPlan plan = ActionParser.parse("{\"answer\":\"ok\",\"actions\":["
+				+ "{\"action\":\"drive\",\"target\":\"" + target + "\",\"x\":10,\"y\":64,\"z\":12}]}");
+
+		assertTrue(plan.problems().isEmpty(), plan.problems().toString());
+		assertEquals(1, plan.actions().size());
+		assertEquals(ActionVocabulary.DRIVE, plan.actions().get(0).action());
+		assertEquals(target, plan.actions().get(0).target());
+		assertEquals(10, plan.actions().get(0).x());
+		assertEquals(64, plan.actions().get(0).y());
+		assertEquals(12, plan.actions().get(0).z());
+	}
+
+	@Test
 	void driveRejectsTargetsThatAreNotVehicles() {
 		ActionPlan plan = ActionParser.parse("{\"answer\":\"ok\",\"actions\":["
 				+ "{\"action\":\"drive\",\"target\":\"horse\",\"x\":10,\"y\":64,\"z\":12}]}");
