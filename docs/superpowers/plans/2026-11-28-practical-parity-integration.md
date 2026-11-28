@@ -143,21 +143,29 @@ Read the actual diff and test output. Reject invented repair costs, lost XP, dup
 
 **Files:**
 
-- Plan: `docs/superpowers/plans/2026-11-28-track-d-lifecycle-evidence.md`
+- Plans: `docs/superpowers/plans/2026-11-28-track-d1-respawn.md` and `docs/superpowers/plans/2026-11-28-track-d2-evidence-narration.md`
 - Worktree: `C:/Users/rishi/Agent/cobbie-worktrees/track-d-lifecycle`
 
 **Interfaces:**
 
-- Consumes: Task 1 worktree and the Track D plan.
-- Produces: `parity/track-d-lifecycle` with respawn, proof-gap, and narration tests.
+- Consumes: Task 1 worktree and the two Track D plans.
+- Produces: `parity/track-d-lifecycle` with duplication-safe respawn, proof-gap, placement, and narration tests.
 
-- [ ] **Step 1: Dispatch the lifecycle implementer**
+- [ ] **Step 1: Dispatch the respawn implementer**
 
-Use a fresh general-purpose subagent restricted to the lifecycle worktree. Require duplication-safe restoration, direct world-state proof for each named gap, `canSurvive` placement behavior, and bounded narration.
+Use a fresh general-purpose subagent restricted to the lifecycle worktree and D1 plan. Require same owner/name/XP, exactly one return, and no item duplication.
 
-- [ ] **Step 2: Review the lifecycle result**
+- [ ] **Step 2: Review the respawn result**
 
-Read the actual diff and test output. Reject duplicate bag/entity restoration, proof based only on command success, or per-tick effect narration.
+Read the actual diff and test output. Reject duplicate bag/entity restoration or a respawn that changes identity/progression.
+
+- [ ] **Step 3: Dispatch the evidence/narration implementer**
+
+After D1 review, use a fresh subagent with D2. Require direct world/body proof, vanilla `canSurvive` placement, and bounded effect/thorns narration.
+
+- [ ] **Step 4: Review the evidence/narration result**
+
+Reject proof based only on command success, invented state, or per-tick effect narration.
 
 ### Task 6: Integrate release 0.91.0 — mining fidelity
 
