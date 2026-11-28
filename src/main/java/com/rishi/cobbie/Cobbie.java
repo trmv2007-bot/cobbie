@@ -8,6 +8,7 @@ import com.rishi.cobbie.entity.CobbieEntities;
 import com.rishi.cobbie.memory.CobbieMemory;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.loader.api.FabricLoader;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -41,6 +42,12 @@ public class Cobbie implements ModInitializer {
 		CobbieCommands.register();
 		net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents.AFTER_DEATH.register(
 				(living, source) -> com.rishi.cobbie.lifecycle.RespawnController.onDeath(living, source));
+		ServerLifecycleEvents.SERVER_STARTED.register(com.rishi.cobbie.lifecycle.RespawnController::startSession);
+		ServerLifecycleEvents.SERVER_STOPPED.register(com.rishi.cobbie.lifecycle.RespawnController::stopSession);
+		net.fabricmc.fabric.api.event.lifecycle.v1.ServerEntityEvents.ENTITY_LOAD.register(
+				com.rishi.cobbie.lifecycle.RespawnController::onEntityLoad);
+		net.fabricmc.fabric.api.event.lifecycle.v1.ServerEntityEvents.ENTITY_UNLOAD.register(
+				com.rishi.cobbie.lifecycle.RespawnController::onEntityUnload);
 		try {
 			net.fabricmc.fabric.api.message.v1.ServerMessageEvents.CHAT_MESSAGE.register(
 					(message, sender, params) -> CobbieBrain.handleChat(message, sender));
