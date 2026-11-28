@@ -18,8 +18,11 @@ public final class RangedItems {
 
     public enum Kind { BOW, CROSSBOW, TRIDENT, THROWABLE }
 
+    private static final double DEFAULT_THROWABLE_GRAVITY = 0.03;
+    private static final double THROWABLE_POTION_GRAVITY = 0.05;
     private static final double EXPERIENCE_BOTTLE_SPEED = 0.7;
     private static final double EXPERIENCE_BOTTLE_GRAVITY = 0.07;
+    private static final float THROWABLE_PITCH_OFFSET = -20.0F;
 
     private RangedItems() {}
 
@@ -56,12 +59,32 @@ public final class RangedItems {
     }
 
     public static double gravity(Kind kind, ItemStack stack) {
+        return motionProfile(kind, stack).gravity();
+    }
+
+    public static BallisticAim.MotionProfile motionProfile(Kind kind, ItemStack stack) {
         return switch (kind) {
-            case BOW, TRIDENT -> 0.05;
-            case CROSSBOW -> isFirework(stack) ? 0.0 : 0.05;
-            case THROWABLE -> stack.getItem() instanceof ExperienceBottleItem
-                    ? EXPERIENCE_BOTTLE_GRAVITY : 0.03;
+            case BOW, TRIDENT -> BallisticAim.MotionProfile.arrow();
+            case CROSSBOW -> isFirework(stack)
+                    ? BallisticAim.MotionProfile.firework()
+                    : BallisticAim.MotionProfile.arrow();
+            case THROWABLE -> BallisticAim.MotionProfile.throwable(throwableGravity(stack));
         };
+    }
+
+    /** Pitch adjustment vanilla item use adds before spawning the projectile. */
+    public static float launchPitchOffset(Kind kind, ItemStack stack) {
+        if (kind != Kind.THROWABLE) return 0.0F;
+        return stack.getItem() instanceof ThrowablePotionItem
+                || stack.getItem() instanceof ExperienceBottleItem
+                ? THROWABLE_PITCH_OFFSET
+                : 0.0F;
+    }
+
+    private static double throwableGravity(ItemStack stack) {
+        if (stack.getItem() instanceof ExperienceBottleItem) return EXPERIENCE_BOTTLE_GRAVITY;
+        if (stack.getItem() instanceof ThrowablePotionItem) return THROWABLE_POTION_GRAVITY;
+        return DEFAULT_THROWABLE_GRAVITY;
     }
 
     private static boolean isThrowable(ItemStack stack) {

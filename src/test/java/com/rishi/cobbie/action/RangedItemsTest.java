@@ -43,29 +43,42 @@ class RangedItemsTest {
                 ChargedProjectiles.ofNonEmpty(List.of(new ItemStack(Items.FIREWORK_ROCKET))));
 
         return Stream.of(
-                Arguments.of("bow", new ItemStack(Items.BOW), RangedItems.Kind.BOW, 20, 3.0, 0.05),
-                Arguments.of("crossbow", new ItemStack(Items.CROSSBOW), RangedItems.Kind.CROSSBOW, 25, 3.15, 0.05),
-                Arguments.of("firework crossbow", fireworkCrossbow, RangedItems.Kind.CROSSBOW, 25, 1.6, 0.0),
-                Arguments.of("trident", new ItemStack(Items.TRIDENT), RangedItems.Kind.TRIDENT, 10, 2.5, 0.05),
-                Arguments.of("splash potion", new ItemStack(Items.SPLASH_POTION), RangedItems.Kind.THROWABLE, 1, 0.5, 0.03),
-                Arguments.of("lingering potion", new ItemStack(Items.LINGERING_POTION), RangedItems.Kind.THROWABLE, 1, 0.5, 0.03),
-                Arguments.of("ender pearl", new ItemStack(Items.ENDER_PEARL), RangedItems.Kind.THROWABLE, 1, 1.5, 0.03),
-                Arguments.of("snowball", new ItemStack(Items.SNOWBALL), RangedItems.Kind.THROWABLE, 1, 1.5, 0.03),
-                Arguments.of("egg", new ItemStack(Items.EGG), RangedItems.Kind.THROWABLE, 1, 1.5, 0.03),
-                Arguments.of("experience bottle", new ItemStack(Items.EXPERIENCE_BOTTLE), RangedItems.Kind.THROWABLE, 1, 0.7, 0.07)
+                Arguments.of("bow", new ItemStack(Items.BOW), RangedItems.Kind.BOW, 20, 3.0, 0.05,
+                        arrowProfile(), 0.0F),
+                Arguments.of("crossbow", new ItemStack(Items.CROSSBOW), RangedItems.Kind.CROSSBOW, 25, 3.15, 0.05,
+                        arrowProfile(), 0.0F),
+                Arguments.of("firework crossbow", fireworkCrossbow, RangedItems.Kind.CROSSBOW, 25, 1.6, 0.0,
+                        fireworkProfile(), 0.0F),
+                Arguments.of("trident", new ItemStack(Items.TRIDENT), RangedItems.Kind.TRIDENT, 10, 2.5, 0.05,
+                        arrowProfile(), 0.0F),
+                Arguments.of("splash potion", new ItemStack(Items.SPLASH_POTION), RangedItems.Kind.THROWABLE, 1, 0.5, 0.05,
+                        throwableProfile(0.05), -20.0F),
+                Arguments.of("lingering potion", new ItemStack(Items.LINGERING_POTION), RangedItems.Kind.THROWABLE, 1, 0.5, 0.05,
+                        throwableProfile(0.05), -20.0F),
+                Arguments.of("ender pearl", new ItemStack(Items.ENDER_PEARL), RangedItems.Kind.THROWABLE, 1, 1.5, 0.03,
+                        throwableProfile(0.03), 0.0F),
+                Arguments.of("snowball", new ItemStack(Items.SNOWBALL), RangedItems.Kind.THROWABLE, 1, 1.5, 0.03,
+                        throwableProfile(0.03), 0.0F),
+                Arguments.of("egg", new ItemStack(Items.EGG), RangedItems.Kind.THROWABLE, 1, 1.5, 0.03,
+                        throwableProfile(0.03), 0.0F),
+                Arguments.of("experience bottle", new ItemStack(Items.EXPERIENCE_BOTTLE), RangedItems.Kind.THROWABLE, 1, 0.7, 0.07,
+                        throwableProfile(0.07), -20.0F)
         );
     }
 
     @ParameterizedTest(name = "{0}")
     @MethodSource("rangedCases")
-    void classifiesSupportedItemsAndUsesVanillaLaunchConstants(
+    void classifiesSupportedItemsAndUsesVanillaLaunchProfiles(
             String name, ItemStack stack, RangedItems.Kind expectedKind,
-            int expectedChargeTicks, double expectedSpeed, double expectedGravity) {
+            int expectedChargeTicks, double expectedSpeed, double expectedGravity,
+            BallisticAim.MotionProfile expectedProfile, float expectedPitchOffset) {
         assertTrue(RangedItems.isRanged(stack), name);
         assertEquals(expectedKind, RangedItems.kindOf(stack), name);
         assertEquals(expectedChargeTicks, RangedItems.defaultChargeTicks(stack, null), name);
         assertEquals(expectedSpeed, RangedItems.speed(expectedKind, stack, expectedChargeTicks), 1.0e-9, name);
         assertEquals(expectedGravity, RangedItems.gravity(expectedKind, stack), 1.0e-9, name);
+        assertEquals(expectedProfile, RangedItems.motionProfile(expectedKind, stack), name);
+        assertEquals(expectedPitchOffset, RangedItems.launchPitchOffset(expectedKind, stack), 0.0F, name);
     }
 
     private static Stream<Arguments> nonRangedCases() {
@@ -96,5 +109,20 @@ class RangedItemsTest {
         assertNull(RangedItems.kindOf(null));
         assertFalse(RangedItems.isRanged(ItemStack.EMPTY));
         assertNull(RangedItems.kindOf(ItemStack.EMPTY));
+    }
+
+    private static BallisticAim.MotionProfile arrowProfile() {
+        return new BallisticAim.MotionProfile(0.05, 0.99,
+                BallisticAim.UpdateOrder.MOVE_DRAG_GRAVITY);
+    }
+
+    private static BallisticAim.MotionProfile throwableProfile(double gravity) {
+        return new BallisticAim.MotionProfile(gravity, 0.99,
+                BallisticAim.UpdateOrder.GRAVITY_DRAG_MOVE);
+    }
+
+    private static BallisticAim.MotionProfile fireworkProfile() {
+        return new BallisticAim.MotionProfile(0.0, 1.0,
+                BallisticAim.UpdateOrder.MOVE_ONLY);
     }
 }
