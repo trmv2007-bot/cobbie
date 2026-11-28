@@ -113,8 +113,10 @@ public final class RespawnController {
     }
 
     public static void onEntityUnload(Entity entity, ServerLevel level) {
-        if (!(entity instanceof CobbieEntity cobbie) || cobbie.getOwner() == null || !entity.isRemoved()) return;
+        if (!(entity instanceof CobbieEntity cobbie) || cobbie.getOwner() == null) return;
         if (session != level.getServer()) return;
+        Entity.RemovalReason reason = entity.getRemovalReason();
+        if (reason == null || !reason.shouldDestroy()) return;
         LIVING.unregister(cobbie.getOwner(), cobbie.getUUID());
     }
 

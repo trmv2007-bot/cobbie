@@ -6,6 +6,7 @@ import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestSingleplayerContext;
 import net.minecraft.client.gui.screens.worldselection.WorldCreationUiState;
+import net.minecraft.core.BlockPos;
 import net.minecraft.world.Difficulty;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EquipmentSlot;
@@ -13,6 +14,7 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 
 import java.util.List;
+import java.util.UUID;
 
 public final class CobbieRespawnTest implements FabricClientGameTest {
     @Override
@@ -108,14 +110,60 @@ public final class CobbieRespawnTest implements FabricClientGameTest {
             System.out.println("[gametest] respawn ok: same owner/name/XP, items remain with owner");
         }
         pendingRespawnDoesNotCrossWorlds(context);
+        unloadedCompanionBlocksDuplicateRespawn(context);
     }
 
-    private static void pendingRespawnDoesNotCrossWorlds(ClientGameTestContext context) {
+    private static void unloadedCompanionBlocksDuplicateRespawn(ClientGameTestContext context) {
         try (TestSingleplayerContext world = CobbieTestSupport.createFlatWorld(context,
                 Difficulty.PEACEFUL, WorldCreationUiState.SelectedGameMode.SURVIVAL)) {
             CobbieTestSupport.awaitWorld(context);
             TestServerContext server = world.getServer();
             CobbieTestSupport.spawn(context, server);
+            CobbieEntity distant = server.computeOnServer(s -> {
+                CobbieEntity fresh = com.rishi.cobbie.entity.CobbieEntities.COBBIE.create(
+                        s.overworld(), net.minecraft.world.entity.EntitySpawnReason.COMMAND);
+                if (fresh == null) throw new AssertionError("Could not create the distant Cobbie fixture");
+                fresh.setOwner(CobbieTestSupport.owner(s).getUUID());
+                fresh.renameTo("Distant");
+                BlockPos at = CobbieTestSupport.owner(s).blockPosition().offset(160, 0, 160);
+                fresh.setPos(at.getX() + 0.5, at.getY(), at.getZ() + 0.5);
+                net.fabricmc.fabric.api.event.lifecycle.v1.ServerEntityEvents.ENTITY_LOAD.invoker()
+                        .onLoad(fresh, s.overworld());
+                return fresh;
+            });
+            server.computeOnServer(s -> {
+                distant.setRemoved(Entity.RemovalReason.UNLOADED_TO_CHUNK);
+                net.fabricmc.fabric.api.event.lifecycle.v1.ServerEntityEvents.ENTITY_UNLOAD.invoker()
+                        .onUnload(distant, s.overworld());
+                return null;
+            });
+            if (!distant.isRemoved()
+                    || distant.getRemovalReason() != Entity.RemovalReason.UNLOADED_TO_CHUNK) {
+                throw new AssertionError("The distant Cobbie fixture did not unload as expected: "
+                        + distant.getRemovalReason());
+            }
+            CobbieTestSupport.command(server, "kill @e[type=cobbie:cobbie]");
+            try {
+                server.waitFor(s -> CobbieTestSupport.cobbie(s).isEmpty(), 20);
+                CobbieTestSupport.elapsed(server, 100);
+            } catch (Throwable failure) {
+                throw new AssertionError("Could not queue the nearby Cobbie respawn", failure);
+            }
+            if (server.computeOnServer(s -> CobbieTestSupport.cobbie(s).isPresent())) {
+                throw new AssertionError("A living Cobbie in an unloaded chunk did not block duplicate respawn");
+            }
+            System.out.println("[gametest] respawn ok: unloaded living companion blocked a duplicate");
+        }
+    }
+
+    private static void pendingRespawnDoesNotCrossWorlds(ClientGameTestContext context) {
+        UUID firstOwner = null;
+        try (TestSingleplayerContext world = CobbieTestSupport.createFlatWorld(context,
+                Difficulty.PEACEFUL, WorldCreationUiState.SelectedGameMode.SURVIVAL)) {
+            CobbieTestSupport.awaitWorld(context);
+            TestServerContext server = world.getServer();
+            CobbieTestSupport.spawn(context, server);
+            firstOwner = server.computeOnServer(s -> CobbieTestSupport.owner(s).getUUID());
             CobbieTestSupport.command(server, "kill @e[type=cobbie:cobbie]");
             try {
                 server.waitFor(s -> CobbieTestSupport.cobbie(s).isEmpty(), 20);
@@ -127,6 +175,10 @@ public final class CobbieRespawnTest implements FabricClientGameTest {
                 Difficulty.PEACEFUL, WorldCreationUiState.SelectedGameMode.SURVIVAL)) {
             CobbieTestSupport.awaitWorld(context);
             TestServerContext server = world.getServer();
+            UUID secondOwner = server.computeOnServer(s -> CobbieTestSupport.owner(s).getUUID());
+            if (!firstOwner.equals(secondOwner)) {
+                throw new AssertionError("Cross-session fixture owner UUID changed; leak proof would be invalid");
+            }
             CobbieTestSupport.elapsed(server, 100);
             if (server.computeOnServer(s -> CobbieTestSupport.cobbie(s).isPresent())) {
                 throw new AssertionError("A pending respawn leaked into a different server session");
