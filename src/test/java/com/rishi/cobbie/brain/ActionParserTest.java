@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.List;
 
+import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -249,5 +250,18 @@ class ActionParserTest {
 		assertEquals(ActionVocabulary.DRIVE, plan.actions().get(0).action());
 		assertEquals("minecart", plan.actions().get(0).target());
 		assertTrue(plan.problems().isEmpty(), plan.problems().toString());
+	}
+
+	@Test
+	void driveRejectsTargetsThatAreNotVehicles() {
+		ActionPlan plan = ActionParser.parse("{\"answer\":\"ok\",\"actions\":["
+				+ "{\"action\":\"drive\",\"target\":\"horse\",\"x\":10,\"y\":64,\"z\":12}]}");
+
+		assertAll(
+				() -> assertTrue(plan.problems().stream()
+						.anyMatch(p -> p.contains("boat") && p.contains("minecart")),
+						plan.problems().toString()),
+				() -> assertFalse(plan.actions().stream()
+						.anyMatch(a -> a.action().equals(ActionVocabulary.DRIVE))));
 	}
 }

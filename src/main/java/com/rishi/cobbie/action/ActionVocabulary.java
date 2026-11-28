@@ -177,7 +177,7 @@ public final class ActionVocabulary {
 		for (String verb : ALLOWED) {
 			if (sb.length() > 0) sb.append(", ");
 			sb.append(verb);
-			if (needsPosition(verb)) sb.append(" (needs x,y,z)");
+			if (needsPosition(verb) && !DRIVE.equals(verb)) sb.append(" (needs x,y,z)");
 			else if (CRAFT.equals(verb)) sb.append(" (needs target = the item to make, e.g. oak_planks)");
 			else if (SMELT.equals(verb)) sb.append(" (needs x,y,z of a furnace and target = the thing to cook)");
 			else if (TAKE.equals(verb)) sb.append(" (needs x,y,z of a container and target = what to take)");

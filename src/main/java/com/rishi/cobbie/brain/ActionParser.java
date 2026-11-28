@@ -185,6 +185,11 @@ public final class ActionParser {
 			problems.add("action #" + index + " (" + verb + ") needs a non-empty \"target\"");
 			return null;
 		}
+		if (verb.equals(ActionVocabulary.DRIVE)
+				&& !target.equalsIgnoreCase("boat") && !target.equalsIgnoreCase("minecart")) {
+			problems.add("action #" + index + " (drive) target must be boat or minecart");
+			return null;
+		}
 
 		int x = 0, y = 0, z = 0;
 		if (ActionVocabulary.needsPosition(verb)) {

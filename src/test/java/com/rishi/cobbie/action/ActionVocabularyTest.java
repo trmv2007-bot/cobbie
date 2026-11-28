@@ -60,4 +60,11 @@ class ActionVocabularyTest {
 		assertTrue(ActionVocabulary.provesWorld(ActionVocabulary.STOP_VEHICLE));
 		assertTrue(ActionVocabulary.provesWorld(ActionVocabulary.DISMOUNT));
 	}
+
+	@Test
+	void driveDescriptionNamesVehicleKindAndStoppingBehavior() {
+		assertTrue(ActionVocabulary.describe().contains(
+				ActionVocabulary.DRIVE + " (needs x,y,z; target = boat|minecart; drives there and stops)"),
+				ActionVocabulary.describe());
+	}
 }
