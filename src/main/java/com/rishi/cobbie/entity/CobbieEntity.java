@@ -10,6 +10,7 @@ import com.rishi.cobbie.action.ToolChoice;
 import com.rishi.cobbie.config.CobbieConfig;
 import com.rishi.cobbie.craft.CraftChain;
 import com.rishi.cobbie.craft.CraftRecipes;
+import com.rishi.cobbie.movement.VehicleController;
 import com.rishi.cobbie.station.Brewing;
 import com.rishi.cobbie.station.Containers;
 import com.rishi.cobbie.station.Smithing;
@@ -130,6 +131,7 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 
 	private static final int WAVE_TICKS = 40;
 	private static final int STEP_DEADLINE_TICKS = 1200;  // 60s per step, then it is abandoned
+	private static final int VEHICLE_STEP_TICKS = 1200;
 	private static final double ARRIVE_RADIUS = 1.5;      // "I have walked there", not "I can touch it"
 	private static final int WALK_GRACE_TICKS = 10;       // let the navigator compute before judging it
 	private static final int MAX_WALK_REPATHS = 3;         // then repair a dropped path, a few times
@@ -249,6 +251,7 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 
 	// ---- action execution ----
 	private final TaskRunner tasks;
+	private final VehicleController vehicleController;
 	private ActionIntent active;
 	private BlockPos activeTarget;   // where he is walking to
 	private BlockPos workTarget;     // the block he intends to act on once he is in reach
@@ -421,6 +424,7 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 				CobbieConfig.getTaskRetryLimit(),
 				CobbieConfig.getTaskTimeoutSeconds() * 1000L);
 		this.tasks.setListener(this);
+		this.vehicleController = new VehicleController(this);
 		this.setPersistenceRequired(); // a companion must not despawn because you walked away
 
 		// Water is walkable for him. Without this the ground navigator refuses to plan at all while
@@ -1054,6 +1058,24 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 						? where + " is empty now"
 						: where + " has no " + wordsFor(what) + " in it now");
 			}
+			case ActionVocabulary.DRIVE -> {
+				Entity craft = getVehicle();
+				if (!(craft instanceof net.minecraft.world.entity.vehicle.boat.AbstractBoat)
+						&& !(craft instanceof net.minecraft.world.entity.vehicle.minecart.AbstractMinecart)) {
+					yield StepCheck.broken("I am not riding a boat or minecart any more");
+				}
+				if (craft.getFirstPassenger() != this) {
+					yield StepCheck.broken("I am no longer in the driving seat");
+				}
+				BlockPos destination = new BlockPos(intent.x(), intent.y(), intent.z());
+				if (!level().isLoaded(destination)) {
+					yield StepCheck.unknown("the place I was driving to is not loaded");
+				}
+				yield StepCheck.ready();
+			}
+			case ActionVocabulary.DISMOUNT -> this.isPassenger()
+					? StepCheck.ready()
+					: StepCheck.satisfied("I am already on foot");
 			default -> StepCheck.ready();
 		};
 	}
@@ -1510,6 +1532,7 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 				case ActionVocabulary.EQUIP -> "gearing up";
 				case ActionVocabulary.GIVE -> "handing over";
 				case ActionVocabulary.EXPLORE -> "exploring";
+				case ActionVocabulary.DRIVE -> "driving";
 				case ActionVocabulary.CRAFT -> "crafting";
 				default -> "busy";
 			};
@@ -2150,9 +2173,12 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		if (active != null) {
 			return ActionOutcome.fail(verb, "still busy with " + active.action());
 		}
-		// Anything else means he is done riding: a companion who cannot get out of a boat is stuck in
-		// the water for good.
-		if (this.isPassenger() && !ActionVocabulary.BOARD.equals(verb)) {
+		// Vehicle verbs keep their seat. Every other verb gets him off a craft so a companion cannot
+		// become stuck in water; stop-vehicle joins this set in Task 4.
+		if (this.isPassenger() && !ActionVocabulary.BOARD.equals(verb)
+				&& !ActionVocabulary.DRIVE.equals(verb)
+				&& !ActionVocabulary.DISMOUNT.equals(verb)) {
+			vehicleController.reset();
 			this.stopRiding();
 		}
 		if (!ActionVocabulary.ANSWER.equals(verb) && !ActionVocabulary.WAIT.equals(verb)) {
@@ -2210,6 +2236,8 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 			case ActionVocabulary.ENCHANT -> enchantFromBag(intent);
 			case ActionVocabulary.ANVIL -> anvilFromBag(intent);
 			case ActionVocabulary.BOARD -> boardCraft(intent);
+			case ActionVocabulary.DRIVE -> startDrive(intent);
+			case ActionVocabulary.DISMOUNT -> dismountCraft(intent);
 			case ActionVocabulary.BREW -> startBrew(intent);
 			case ActionVocabulary.SMITH -> smithFromBag(intent);
 			case ActionVocabulary.GRIND -> grindFromBag(intent);
@@ -2241,6 +2269,7 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 
 	@Override
 	public void interrupt() {
+		vehicleController.reset();
 		narrator.clear();
 		hunted = null;
 		huntedName = null;
@@ -2345,6 +2374,7 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		}
 
 		// Phase 2: multi-tick verbs.
+		if (ActionVocabulary.DRIVE.equals(verb)) return vehicleTick();
 		if (ActionVocabulary.ATTACK.equals(verb)) return attackTick();
 		if (ActionVocabulary.CRAFT.equals(verb) || ActionVocabulary.SMELT.equals(verb)) return workTick();
 		if (ActionVocabulary.BREW.equals(verb)) return brewTick();
@@ -3987,33 +4017,120 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 						+ kept.describe()));
 	}
 
-	/**
-	 * Get into a boat or a minecart and ride it.
-	 *
-	 * <p>Riding, not driving. A fake player cannot even board one — `startRiding` refuses and the boat
-	 * ends with no passengers — so steering is impossible by construction rather than unimplemented, and
-	 * what a companion can honestly do is sit in the craft and come along.
-	 */
+	/** Mount an empty nearby boat or minecart as a passenger. Driving is a separate action. */
 	private ActionOutcome boardCraft(ActionIntent intent) {
 		if (this.isPassenger()) {
 			Entity riding = this.getVehicle();
-			return ActionOutcome.ok("board", "already in " + (riding == null ? "something" : riding.getName().getString()),
+			return ActionOutcome.ok(ActionVocabulary.BOARD,
+					"already in " + (riding == null ? "something" : riding.getName().getString()),
 					ActionEvidence.world("i am one of the passengers of what i am riding"));
 		}
 		Entity craft = nearestCraft(intent.target());
 		if (craft == null) {
-			return ActionOutcome.fail("board", "there is no boat or minecart near me to get into");
+			return ActionOutcome.fail(ActionVocabulary.BOARD,
+					"there is no boat or minecart near me to get into");
 		}
+		vehicleController.reset();
 		if (!this.startRiding(craft, true, true)) {
-			return ActionOutcome.fail("board", "the " + craft.getName().getString() + " would not take me");
+			return ActionOutcome.fail(ActionVocabulary.BOARD,
+					"the " + craft.getName().getString() + " would not take me");
 		}
-		// Verified by the craft, not by the call: is he actually one of its passengers?
 		if (!craft.getPassengers().contains(this)) {
-			return ActionOutcome.fail("board", "I got in but the " + craft.getName().getString()
-					+ " is not carrying me");
+			return ActionOutcome.fail(ActionVocabulary.BOARD,
+					"I got in but the " + craft.getName().getString() + " is not carrying me");
 		}
-		return ActionOutcome.ok("board", "in the " + craft.getName().getString(),
+		return ActionOutcome.ok(ActionVocabulary.BOARD, "in the " + craft.getName().getString(),
 				ActionEvidence.world("i am one of the passengers of the " + craft.getName().getString()));
+	}
+
+	private ActionOutcome startDrive(ActionIntent intent) {
+		Entity craft = getVehicle();
+		if (!(craft instanceof net.minecraft.world.entity.vehicle.boat.AbstractBoat)
+				&& !(craft instanceof net.minecraft.world.entity.vehicle.minecart.AbstractMinecart)) {
+			return ActionOutcome.fail(ActionVocabulary.DRIVE, "I am not riding a boat or minecart");
+		}
+		String wanted = intent.target() == null ? "" : intent.target().toLowerCase(Locale.ROOT);
+		if (!wanted.contains("boat") && !wanted.contains("raft") && !wanted.contains("cart")) {
+			return ActionOutcome.fail(ActionVocabulary.DRIVE, "name a boat or minecart to drive");
+		}
+		if (wanted.contains("boat") && !(craft instanceof net.minecraft.world.entity.vehicle.boat.AbstractBoat)) {
+			return ActionOutcome.fail(ActionVocabulary.DRIVE, "that is not the boat I was asked to drive");
+		}
+		if ((wanted.contains("cart")) && !(craft instanceof net.minecraft.world.entity.vehicle.minecart.AbstractMinecart)) {
+			return ActionOutcome.fail(ActionVocabulary.DRIVE, "that is not the minecart I was asked to drive");
+		}
+
+		Vec3 destination = new Vec3(intent.x() + 0.5, intent.y(), intent.z() + 0.5);
+		VehicleController.Start started = vehicleController.start(craft, destination);
+		if (started.status() == VehicleController.StartStatus.REFUSED) {
+			return ActionOutcome.fail(ActionVocabulary.DRIVE, started.message());
+		}
+		String name = craft.getName().getString();
+		if (started.status() == VehicleController.StartStatus.ALREADY_THERE) {
+			return ActionOutcome.ok(ActionVocabulary.DRIVE, "already at the destination and stopped",
+					ActionEvidence.world("the " + name + " is at " + craft.position()
+							+ " and its horizontal speed is " + craft.getDeltaMovement().horizontalDistance()));
+		}
+
+		active = intent;
+		activeDeadlineTick = this.tickCount + VEHICLE_STEP_TICKS;
+		getNavigation().stop();
+		return null;
+	}
+
+	private ActionOutcome dismountCraft(ActionIntent intent) {
+		Entity craft = getVehicle();
+		if (craft == null) {
+			return ActionOutcome.ok(ActionVocabulary.DISMOUNT, "already on foot",
+					ActionEvidence.world("i am not riding a vehicle"));
+		}
+		vehicleController.reset();
+		this.stopRiding();
+		if (this.isPassenger() || craft.getPassengers().contains(this)) {
+			return ActionOutcome.fail(ActionVocabulary.DISMOUNT, "the vehicle did not let me out");
+		}
+		return ActionOutcome.ok(ActionVocabulary.DISMOUNT, "out of the " + craft.getName().getString(),
+				ActionEvidence.world("i am on foot at " + this.position() + ", "
+						+ this.position().distanceTo(craft.position()) + " block(s) from the "
+						+ craft.getName().getString()));
+	}
+
+	private ActionOutcome vehicleTick() {
+		String verb = active.action();
+		VehicleController.Tick result = vehicleController.tick();
+		if (!result.settled()) return null;
+		clearActive();
+
+		if (result.failure() != null) {
+			Entity craft = getVehicle();
+			if (craft != null && craft.isRemoved()) this.stopRiding();
+			return ActionOutcome.fail(verb, result.failure());
+		}
+		VehicleController.Observation seen = result.observation();
+		if (seen == null) {
+			return ActionOutcome.fail(verb, "the vehicle moved without an observation");
+		}
+		Entity craft = getVehicle();
+		String name = craft == null ? "vehicle" : craft.getName().getString();
+		String summary = String.format(Locale.ROOT,
+				"the %s is at %.2f, %.2f, %.2f and moving %.3f block(s) per tick",
+				name, seen.position().x, seen.position().y, seen.position().z,
+				seen.velocity().horizontalDistance());
+		return ActionOutcome.ok(verb, "drove and stopped the " + name,
+				ActionEvidence.world(summary));
+	}
+
+	public boolean cobbie$controlsBoat(net.minecraft.world.entity.vehicle.boat.AbstractBoat boat) {
+		return vehicleController.controls(boat);
+	}
+
+	public VehicleController.BoatInput cobbie$boatInput(
+			net.minecraft.world.entity.vehicle.boat.AbstractBoat boat) {
+		return vehicleController.boatInput(boat);
+	}
+
+	public com.rishi.cobbie.task.TaskPlan planById(long id) {
+		return tasks.planById(id);
 	}
 
 	/** The nearest boat or minecart, honouring a hint of which kind he was asked for. */
