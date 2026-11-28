@@ -3460,7 +3460,10 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 			gained += orb.getValue();
 			orb.discard();
 		}
-		if (gained > 0) addExperience(gained);
+		if (gained <= 0) return;
+		int remainder = com.rishi.cobbie.survival.GearMaintenance.mend(
+				(ServerLevel) level(), this, gained);
+		if (remainder > 0) addExperience(remainder);
 	}
 
 	/** Put his experience at a given level — for a save that is being restored, or an admin. */
