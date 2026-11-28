@@ -6,7 +6,9 @@ import com.rishi.cobbie.action.ActionEvidence;
 import com.rishi.cobbie.action.ActionIntent;
 import com.rishi.cobbie.action.ActionOutcome;
 import com.rishi.cobbie.action.ActionVocabulary;
+import com.rishi.cobbie.action.MiningController;
 import com.rishi.cobbie.action.ToolChoice;
+import com.rishi.cobbie.actor.FakeActor;
 import com.rishi.cobbie.config.CobbieConfig;
 import com.rishi.cobbie.craft.CraftChain;
 import com.rishi.cobbie.craft.CraftRecipes;
@@ -249,6 +251,9 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 
 	// ---- action execution ----
 	private final TaskRunner tasks;
+	private final MiningController mining = new MiningController();
+	private FakeActor.Lease miningLease;
+	private Block miningExpectedBlock;
 	private ActionIntent active;
 	private BlockPos activeTarget;   // where he is walking to
 	private BlockPos workTarget;     // the block he intends to act on once he is in reach
@@ -1641,6 +1646,7 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	 */
 	@Override
 	public void die(net.minecraft.world.damagesource.DamageSource source) {
+		interrupt();
 		ServerLevel level = this.level() instanceof ServerLevel server ? server : null;
 		ServerPlayer owner = owner();
 		super.die(source);
@@ -1704,7 +1710,7 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		if (isRetreating()) return;
 		// While a task is walking him somewhere, following must not repath him back mid-job. Any
 		// other kind of plan (talking, waving, a queued single step) must not freeze his feet.
-		if (navigatingForAction) return;
+		if (navigatingForAction || miningLease != null) return;
 		ServerPlayer owner = owner();
 		// `getPlayerByUUID` can answer with a player who is in another dimension, and distance to them
 		// is then meaningless — that is the portal case, not a reason to stand still.
@@ -2241,6 +2247,8 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 
 	@Override
 	public void interrupt() {
+		closeMiningLease();
+		mining.cancel();
 		narrator.clear();
 		hunted = null;
 		huntedName = null;
@@ -2345,6 +2353,7 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		}
 
 		// Phase 2: multi-tick verbs.
+		if (ActionVocabulary.MINE.equals(verb)) return mineTick();
 		if (ActionVocabulary.ATTACK.equals(verb)) return attackTick();
 		if (ActionVocabulary.CRAFT.equals(verb) || ActionVocabulary.SMELT.equals(verb)) return workTick();
 		if (ActionVocabulary.BREW.equals(verb)) return brewTick();
@@ -2368,11 +2377,7 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 						ActionEvidence.world("i am standing " + oneDecimal(stood) + " block(s) from "
 								+ describe(work)));
 			}
-			case ActionVocabulary.MINE -> {
-				ActionOutcome outcome = mineBlock(work);
-				clearActive();
-				yield outcome;
-			}
+			case ActionVocabulary.MINE -> beginMining(work);
 			case ActionVocabulary.PLACE -> {
 				ActionOutcome outcome = placeBlock(active.target(), work);
 				clearActive();
@@ -2418,6 +2423,8 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	}
 
 	private void clearActive() {
+		closeMiningLease();
+		mining.cancel();
 		active = null;
 		activeTarget = null;
 		workTarget = null;
@@ -2661,6 +2668,87 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		return null; // asynchronous: arrival is verified in poll()
 	}
 
+	private ActionOutcome beginMining(BlockPos pos) {
+	    if (!(level() instanceof ServerLevel serverLevel)) {
+	        return ActionOutcome.fail(ActionVocabulary.MINE, "no server world");
+	    }
+	    BlockState state = serverLevel.getBlockState(pos);
+	    if (state.isAir()) return ActionOutcome.fail(ActionVocabulary.MINE, "nothing there any more");
+	    if (PROTECTED.contains(state.getBlock())) {
+	        return ActionOutcome.fail(ActionVocabulary.MINE, "I will not break " + blockId(state));
+	    }
+	    if (this.blockPosition().distSqr(pos) > reachSquared()) {
+	        return ActionOutcome.fail(ActionVocabulary.MINE, describe(pos) + " is out of reach");
+	    }
+	    if (pos.equals(this.blockPosition().below())) {
+	        String fatal = fatalDigNote(pos);
+	        if (fatal != null) return ActionOutcome.fail(ActionVocabulary.MINE, fatal);
+	    }
+	    float hardness = state.getDestroySpeed(serverLevel, pos);
+	    if (hardness < 0) return ActionOutcome.fail(ActionVocabulary.MINE, blockId(state) + " cannot be broken");
+	    String refusal = breakRefusal(state, blockId(state), hardness);
+	    if (refusal != null) return ActionOutcome.fail(ActionVocabulary.MINE, refusal);
+
+	    ItemStack tool = equipBestToolFor(state);
+	    getNavigation().stop();
+	    mining.begin(pos);
+	    miningExpectedBlock = state.getBlock();
+	    try {
+	        miningLease = FakeActor.lease(this, serverLevel, tool, ItemStack.EMPTY, Vec3.atCenterOf(pos));
+	        state.attack(serverLevel, pos, miningLease.actor());
+	        serverLevel.destroyBlockProgress(this.getId(), pos, 0);
+	        return null;
+	    } catch (RuntimeException failure) {
+	        closeMiningLease();
+	        mining.cancel();
+	        return ActionOutcome.fail(ActionVocabulary.MINE,
+	                "could not start mining (" + failure.getClass().getSimpleName() + ")");
+	    }
+	}
+
+	private ActionOutcome mineTick() {
+	    if (!(level() instanceof ServerLevel serverLevel) || miningLease == null) {
+	        interrupt();
+	        return ActionOutcome.fail(ActionVocabulary.MINE, "lost the mining actor");
+	    }
+	    BlockPos pos = mining.snapshot().target();
+	    if (pos == null) {
+	        interrupt();
+	        return ActionOutcome.fail(ActionVocabulary.MINE, "lost the mining target");
+	    }
+	    BlockState state = serverLevel.getBlockState(pos);
+	    if (state.getBlock() != miningExpectedBlock) {
+	        interrupt();
+	        return ActionOutcome.fail(ActionVocabulary.MINE, "the block changed while I was mining it");
+	    }
+	    float delta = state.getDestroyProgress(miningLease.actor(), serverLevel, pos);
+	    int previousStage = mining.snapshot().crackStage();
+	    MiningController.Tick tick = mining.advance(delta);
+	    if (tick.crackStage() != previousStage || tick.complete()) {
+	        serverLevel.destroyBlockProgress(this.getId(), pos, tick.complete() ? -1 : tick.crackStage());
+	    }
+	    if (!tick.complete()) return null;
+
+	    ActionOutcome outcome = mineBlock(pos);
+	    clearActive();
+	    return outcome;
+	}
+
+	private void closeMiningLease() {
+	    if (miningLease != null) {
+	        try {
+	            miningLease.close();
+	        } finally {
+	            miningLease = null;
+	        }
+	    }
+	    miningExpectedBlock = null;
+	}
+
+	public MiningController.Snapshot miningSnapshot() {
+	    return mining.snapshot();
+	}
+
 	private ActionOutcome startMine(ActionIntent intent) {
 		BlockPos pos = new BlockPos(intent.x(), intent.y(), intent.z());
 		if (!level().isLoaded(pos)) return ActionOutcome.fail("mine", "that block is not loaded");
@@ -2679,7 +2767,15 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 			beginWalking(intent, stand, pos);
 			return null;
 		}
-		return mineBlock(pos);
+		ActionOutcome outcome = beginMining(pos);
+		if (outcome == null) {
+		    active = intent;
+		    activeTarget = null;
+		    workTarget = pos;
+		    navigatingForAction = false;
+		    activeDeadlineTick = this.tickCount + STEP_DEADLINE_TICKS;
+		}
+		return outcome;
 	}
 
 	/**
