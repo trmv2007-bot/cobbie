@@ -45,6 +45,9 @@ public final class ActionVocabulary {
 	public static final String ENCHANT = "enchant";
 	public static final String ANVIL = "anvil";
 	public static final String BOARD = "board";
+	public static final String DRIVE = "drive";
+	public static final String STOP_VEHICLE = "stop-vehicle";
+	public static final String DISMOUNT = "dismount";
 	public static final String BREW = "brew";
 	public static final String SMITH = "smith";
 	public static final String GRIND = "grind";
@@ -59,10 +62,10 @@ public final class ActionVocabulary {
 	public static final String WAIT = "wait";
 
 	private static final Set<String> ALLOWED = new LinkedHashSet<>(List.of(
-			ANSWER, CHAT, FOLLOW, STAY, WAVE, WALK_TO, MINE, PLACE, WRITE, ATTACK, COLLECT, EXPLORE, LIGHT, GIVE, DROP, EQUIP, CRAFT, SMELT, TAKE, PUT, USE, REPAIR, DYE, ENCHANT, ANVIL, BOARD, BREW, SMITH, GRIND, WEAVE, MAP, FARM, BREED, TRADE, REMEMBER, LOOKUP, WAIT));
+			ANSWER, CHAT, FOLLOW, STAY, WAVE, WALK_TO, MINE, PLACE, WRITE, ATTACK, COLLECT, EXPLORE, LIGHT, GIVE, DROP, EQUIP, CRAFT, SMELT, TAKE, PUT, USE, REPAIR, DYE, ENCHANT, ANVIL, BOARD, DRIVE, STOP_VEHICLE, DISMOUNT, BREW, SMITH, GRIND, WEAVE, MAP, FARM, BREED, TRADE, REMEMBER, LOOKUP, WAIT));
 
 	/** Actions that are meaningless without an explicit target position. */
-	private static final Set<String> NEEDS_POSITION = Set.of(WALK_TO, MINE, PLACE, WRITE, LIGHT, TAKE, PUT, SMELT);
+	private static final Set<String> NEEDS_POSITION = Set.of(WALK_TO, MINE, PLACE, WRITE, LIGHT, TAKE, PUT, SMELT, DRIVE);
 
 	/** Verbs the brain answers itself (it owns the network and the chat line, not the entity). */
 	private static final Set<String> BRAIN_SIDE = Set.of(LOOKUP);
@@ -74,7 +77,7 @@ public final class ActionVocabulary {
 	/** Actions that change the world and therefore need verification afterwards. */
 	private static final Set<String> WORLD_CHANGING =
 			Set.of(MINE, PLACE, WRITE, ATTACK, COLLECT, LIGHT, GIVE, DROP, EQUIP, CRAFT, SMELT, TAKE, PUT, USE,
-					REPAIR, DYE, ENCHANT, ANVIL, BREW, SMITH, GRIND, WEAVE, MAP, FARM, BREED, TRADE);
+					REPAIR, DYE, ENCHANT, ANVIL, DRIVE, STOP_VEHICLE, DISMOUNT, BREW, SMITH, GRIND, WEAVE, MAP, FARM, BREED, TRADE);
 
 	/**
 	 * The verbs that claim nothing about the world: he spoke, waved, is following, is waiting, or the brain
@@ -144,6 +147,9 @@ public final class ActionVocabulary {
 			case "enchant-item", "enchanting", "imbue" -> ENCHANT;
 			case "apply-book", "anvil-use", "book-on" -> ANVIL;
 			case "ride", "get-in", "sit", "hop-in" -> BOARD;
+			case "drive", "pilot", "steer" -> DRIVE;
+			case "stop-vehicle", "stop-driving", "brake" -> STOP_VEHICLE;
+			case "dismount", "get-off", "leave-vehicle", "exit-vehicle" -> DISMOUNT;
 			case "brew-potion", "alchemy", "make-potion", "make-potions", "potions" -> BREW;
 			case "smithing", "upgrade", "netherite", "apply-template", "trim", "smithing-table" -> SMITH;
 			case "grindstone", "disenchant", "unenchant", "strip", "strip-enchantments" -> GRIND;
@@ -184,7 +190,10 @@ public final class ActionVocabulary {
 			else if (DYE.equals(verb)) sb.append(" (target = the colour; data = what to dye)");
 			else if (ENCHANT.equals(verb)) sb.append(" (target = what to enchant; data = low|mid|high)");
 			else if (ANVIL.equals(verb)) sb.append(" (target = the item; data = the enchanted book to apply)");
-			else if (BOARD.equals(verb)) sb.append(" (target = boat|minecart; sails only if you drive)");
+			else if (BOARD.equals(verb)) sb.append(" (target = boat|minecart; rides as a passenger)");
+			else if (DRIVE.equals(verb)) sb.append(" (needs x,y,z; target = boat|minecart; drives there and stops)");
+			else if (STOP_VEHICLE.equals(verb)) sb.append(" (brakes the boat or minecart you are in)");
+			else if (DISMOUNT.equals(verb)) sb.append(" (gets out of the current boat or minecart)");
 			else if (BREW.equals(verb)) sb.append(" (target = the ingredient to brew in, e.g. nether_wart)");
 			else if (SMITH.equals(verb)) sb.append(" (target = the item to upgrade, e.g. diamond_pickaxe)");
 			else if (GRIND.equals(verb)) sb.append(" (target = the enchanted thing to take the enchantments off)");

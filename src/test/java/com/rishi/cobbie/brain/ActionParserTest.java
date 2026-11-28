@@ -220,4 +220,34 @@ class ActionParserTest {
 				+ "\"target\":\"\",\"x\":0,\"y\":0,\"z\":0}]}");
 		assertTrue(plan.answer().length() <= 4100, "answer should be capped, was " + plan.answer().length());
 	}
+
+	@Test
+	void driveNeedsAVehicleKindAndDestination() {
+		ActionPlan missingKind = ActionParser.parse("{\"answer\":\"ok\",\"actions\":["
+				+ "{\"action\":\"drive\",\"target\":\"\",\"x\":10,\"y\":64,\"z\":12}]}");
+
+		assertTrue(missingKind.problems().stream().anyMatch(p -> p.contains("non-empty")),
+				missingKind.problems().toString());
+		assertFalse(missingKind.actions().stream()
+				.anyMatch(a -> a.action().equals(ActionVocabulary.DRIVE)));
+
+		ActionPlan missingPlace = ActionParser.parse("{\"answer\":\"ok\",\"actions\":["
+				+ "{\"action\":\"drive\",\"target\":\"boat\"}]}");
+
+		assertTrue(missingPlace.problems().stream().anyMatch(p -> p.contains("missing coordinate")),
+				missingPlace.problems().toString());
+		assertFalse(missingPlace.actions().stream()
+				.anyMatch(a -> a.action().equals(ActionVocabulary.DRIVE)));
+	}
+
+	@Test
+	void driveAliasesReachTheVehicleControllerContract() {
+		ActionPlan plan = ActionParser.parse("{\"answer\":\"ok\",\"actions\":["
+				+ "{\"action\":\"pilot\",\"target\":\"minecart\",\"x\":10,\"y\":64,\"z\":12}]}");
+
+		assertEquals(1, plan.actions().size());
+		assertEquals(ActionVocabulary.DRIVE, plan.actions().get(0).action());
+		assertEquals("minecart", plan.actions().get(0).target());
+		assertTrue(plan.problems().isEmpty(), plan.problems().toString());
+	}
 }

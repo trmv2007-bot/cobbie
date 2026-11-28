@@ -507,8 +507,8 @@ public final class CobbieConfig {
 			case "brew" -> containersAllowed;
 			// Riding is how he comes along; it changes nothing he carries and nothing in the world.
 			// Remembering is a note in his own head: it changes nothing in the world and nothing he carries.
-			case "board", "follow", "stay", "wave", "chat", "answer", "wait", "walk-to", "give", "drop",
-					"equip", "remember", "lookup" -> true;
+			case "board", "drive", "stop-vehicle", "dismount", "follow", "stay", "wave", "chat",
+					"answer", "wait", "walk-to", "give", "drop", "equip", "remember", "lookup" -> true;
 			default -> false;
 		};
 	}
