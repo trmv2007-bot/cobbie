@@ -10,17 +10,23 @@ public record RangedUseRequest(int x, int y, int z, UUID entityUuid, int chargeT
         if (intent == null) throw new IllegalArgumentException("ranged intent is required");
         Integer requestedCharge = null;
         UUID entity = null;
+        boolean chargeSeen = false;
+        boolean entitySeen = false;
         String data = intent.data() == null ? "" : intent.data();
         for (String raw : data.split("[;,]")) {
             String token = raw.trim();
             if (token.isEmpty() || token.equalsIgnoreCase("ranged")) continue;
             if (token.startsWith("charge=")) {
+                if (chargeSeen) throw new IllegalArgumentException("charge must be specified only once");
+                chargeSeen = true;
                 try {
                     requestedCharge = Integer.parseInt(token.substring("charge=".length()).trim());
                 } catch (NumberFormatException failure) {
                     throw new IllegalArgumentException("charge must be a positive integer", failure);
                 }
             } else if (token.startsWith("entity=")) {
+                if (entitySeen) throw new IllegalArgumentException("entity must be specified only once");
+                entitySeen = true;
                 try {
                     entity = UUID.fromString(token.substring("entity=".length()).trim());
                 } catch (IllegalArgumentException failure) {

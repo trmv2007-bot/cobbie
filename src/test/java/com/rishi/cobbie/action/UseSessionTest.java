@@ -19,13 +19,30 @@ class UseSessionTest {
         assertEquals(71999, first.remainingTicks());
         assertFalse(first.release());
 
-        for (int i = 1; i < 20; i++) session.tick();
-        UseSession.Tick release = session.tick();
+        UseSession.Tick release = first;
+        for (int i = 2; i <= 20; i++) release = session.tick();
 
         assertEquals(20, release.elapsedTicks());
         assertEquals(71980, release.remainingTicks());
         assertTrue(release.release());
         assertEquals(UseSession.Status.READY, session.status());
+    }
+
+    @Test
+    void readyReleaseSignalFiresOnlyOnTheTransitionTick() {
+        UseSession session = new UseSession();
+        session.start(100, 2);
+
+        assertFalse(session.tick().release());
+        assertTrue(session.tick().release());
+        assertEquals(UseSession.Status.READY, session.status());
+
+        assertFalse(session.tick().release());
+        assertFalse(session.tick().release());
+        assertEquals(UseSession.Status.READY, session.status());
+
+        session.release();
+        assertFalse(session.tick().release());
     }
 
     @Test

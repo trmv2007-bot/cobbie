@@ -5,15 +5,21 @@ import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.item.BowItem;
 import net.minecraft.world.item.component.ChargedProjectiles;
 import net.minecraft.world.item.CrossbowItem;
+import net.minecraft.world.item.EggItem;
+import net.minecraft.world.item.EnderpearlItem;
+import net.minecraft.world.item.ExperienceBottleItem;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
-import net.minecraft.world.item.ProjectileItem;
+import net.minecraft.world.item.SnowballItem;
 import net.minecraft.world.item.ThrowablePotionItem;
 import net.minecraft.world.item.TridentItem;
 
 public final class RangedItems {
 
     public enum Kind { BOW, CROSSBOW, TRIDENT, THROWABLE }
+
+    private static final double EXPERIENCE_BOTTLE_SPEED = 0.7;
+    private static final double EXPERIENCE_BOTTLE_GRAVITY = 0.07;
 
     private RangedItems() {}
 
@@ -26,7 +32,7 @@ public final class RangedItems {
         if (stack.getItem() instanceof BowItem) return Kind.BOW;
         if (stack.getItem() instanceof CrossbowItem) return Kind.CROSSBOW;
         if (stack.getItem() instanceof TridentItem) return Kind.TRIDENT;
-        if (stack.getItem() instanceof ProjectileItem) return Kind.THROWABLE;
+        if (isThrowable(stack)) return Kind.THROWABLE;
         return null;
     }
 
@@ -45,7 +51,7 @@ public final class RangedItems {
             case BOW -> 3.0 * BowItem.getPowerForTime(chargeTicks);
             case CROSSBOW -> isFirework(stack) ? 1.6 : 3.15;
             case TRIDENT -> 2.5;
-            case THROWABLE -> stack.getItem() instanceof ThrowablePotionItem ? 0.5 : 1.5;
+            case THROWABLE -> throwableSpeed(stack);
         };
     }
 
@@ -53,8 +59,26 @@ public final class RangedItems {
         return switch (kind) {
             case BOW, TRIDENT -> 0.05;
             case CROSSBOW -> isFirework(stack) ? 0.0 : 0.05;
-            case THROWABLE -> 0.03;
+            case THROWABLE -> stack.getItem() instanceof ExperienceBottleItem
+                    ? EXPERIENCE_BOTTLE_GRAVITY : 0.03;
         };
+    }
+
+    private static boolean isThrowable(ItemStack stack) {
+        return stack.getItem() instanceof ThrowablePotionItem
+                || stack.getItem() instanceof EnderpearlItem
+                || stack.getItem() instanceof SnowballItem
+                || stack.getItem() instanceof EggItem
+                || stack.getItem() instanceof ExperienceBottleItem;
+    }
+
+    private static double throwableSpeed(ItemStack stack) {
+        if (stack.getItem() instanceof ThrowablePotionItem) return ThrowablePotionItem.PROJECTILE_SHOOT_POWER;
+        if (stack.getItem() instanceof ExperienceBottleItem) return EXPERIENCE_BOTTLE_SPEED;
+        if (stack.getItem() instanceof EnderpearlItem) return EnderpearlItem.PROJECTILE_SHOOT_POWER;
+        if (stack.getItem() instanceof SnowballItem) return SnowballItem.PROJECTILE_SHOOT_POWER;
+        if (stack.getItem() instanceof EggItem) return EggItem.PROJECTILE_SHOOT_POWER;
+        throw new IllegalArgumentException("not a throwable item");
     }
 
     private static boolean isFirework(ItemStack stack) {

@@ -24,7 +24,7 @@ public final class UseSession {
 
     public Tick tick() {
         if (status != Status.USING) {
-            return new Tick(elapsedTicks, Math.max(0, durationTicks - elapsedTicks), status == Status.READY);
+            return new Tick(elapsedTicks, Math.max(0, durationTicks - elapsedTicks), false);
         }
         elapsedTicks++;
         int remaining = Math.max(0, durationTicks - elapsedTicks);
