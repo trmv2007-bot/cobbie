@@ -3903,6 +3903,11 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		BlockPos anvil = findAnvil();
 		if (anvil == null) return ActionOutcome.fail("anvil", "I need an anvil and there is none near me");
 
+		String mode = intent.data() == null ? "" : intent.data().trim().toLowerCase(Locale.ROOT);
+		if (mode.equals("material") || mode.startsWith("material:")) {
+			return materialRepairFromBag(intent, mode);
+		}
+
 		// A book goes on anything the game says books go on — the ENCHANTABLE component, not
 		// `isEnchantable()`, which also demands the item carry no enchantment yet. That second half is
 		// the table's question ("is this worth offering you"), and asking it here meant a second book on
@@ -3988,6 +3993,77 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 				+ used.levelsSpent() + " level(s)",
 				ActionEvidence.world("i am carrying an enchanted " + itemId(finished) + ", "
 						+ kept.describe()));
+	}
+
+	private ActionOutcome materialRepairFromBag(ActionIntent intent, String mode) {
+		if (!CobbieConfig.permits("anvil")) {
+			return ActionOutcome.fail("anvil", "making things is switched off — /cobbie permit crafting on");
+		}
+		if (!(level() instanceof ServerLevel serverLevel)) {
+			return ActionOutcome.fail("anvil", "no server world");
+		}
+		BlockPos anvil = findAnvil();
+		if (anvil == null) return ActionOutcome.fail("anvil", "I need an anvil and there is none near me");
+
+		String asked = intent.target() == null ? "" : intent.target().trim();
+		String targetId = asked.isEmpty() ? null : resolveItemId(asked);
+		if (!asked.isEmpty() && targetId == null) {
+			return ActionOutcome.fail("anvil", "there is no item called " + asked);
+		}
+		String materialId = null;
+		if (mode.startsWith("material:")) {
+			String askedMaterial = mode.substring("material:".length()).trim();
+			materialId = resolveItemId(askedMaterial);
+			if (materialId == null) {
+				return ActionOutcome.fail("anvil", "there is no repair material called " + askedMaterial);
+			}
+		}
+
+		List<com.rishi.cobbie.survival.GearMaintenance.GearRef> refs =
+				com.rishi.cobbie.survival.GearMaintenance.scan(this);
+		var target = com.rishi.cobbie.survival.GearMaintenance.findDamaged(refs, targetId);
+		if (target.isEmpty()) {
+			return ActionOutcome.fail("anvil", asked.isEmpty()
+					? "I have no damaged gear to repair"
+					: "I have no damaged " + asked);
+		}
+		var gear = target.get();
+		var material = com.rishi.cobbie.survival.GearMaintenance.findMaterial(
+				refs, gear.stack(), materialId);
+		if (material.isEmpty()) {
+			return ActionOutcome.fail("anvil", (materialId == null ? "I have no repair material"
+					: materialId + " is not a repair material") + " for "
+					+ BuiltInRegistries.ITEM.getKey(gear.stack().getItem()).getPath());
+		}
+
+		int beforeDamage = gear.stack().getDamageValue();
+		String materialName = BuiltInRegistries.ITEM.getKey(material.get().stack().getItem()).toString();
+		com.rishi.cobbie.actor.FakeActor.AnvilOutcome used =
+				com.rishi.cobbie.actor.FakeActor.applyMaterialRepair(this, serverLevel, anvil,
+						gear.stack().copy(), material.get().stack().copyWithCount(1),
+						experienceLevel, experienceProgress);
+		if (used == null || !used.success()) {
+			return ActionOutcome.fail("anvil", used == null ? "the anvil would not take it" : used.reason());
+		}
+
+		if (used.remaining().getDamageValue() >= beforeDamage
+				|| used.remaining().getItem() != gear.stack().getItem()) {
+			return ActionOutcome.fail("anvil", "the anvil returned no verified repair");
+		}
+		ItemStack repaired = gear.replace(this, used.remaining());
+		material.get().shrinkOne(this);
+		this.experienceLevel = used.levelAfter();
+		this.experienceProgress = used.progressAfter();
+		if (repaired.getDamageValue() != used.remaining().getDamageValue()) {
+			return ActionOutcome.fail("anvil", "the repaired item did not stay in its slot");
+		}
+		com.rishi.cobbie.memory.WorldMemory.observeStation(this, anvil);
+		return ActionOutcome.ok("anvil", "repaired "
+					+ BuiltInRegistries.ITEM.getKey(repaired.getItem()).getPath()
+					+ " with one " + materialName + " for " + used.levelsSpent() + " level(s)",
+				ActionEvidence.world("the carried item now has " + repaired.getDamageValue()
+						+ " damage, one " + materialName + " is gone, and the anvil charged "
+						+ used.levelsSpent() + " level(s)"));
 	}
 
 	/**

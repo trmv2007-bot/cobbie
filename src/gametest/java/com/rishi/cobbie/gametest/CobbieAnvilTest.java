@@ -14,6 +14,8 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.world.Difficulty;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.inventory.AnvilMenu;
+import net.minecraft.world.inventory.ContainerLevelAccess;
 
 import java.util.List;
 
@@ -86,9 +88,136 @@ public final class CobbieAnvilTest implements FabricClientGameTest {
                         + ". " + lastReport(server));
             }
 
+            materialRepairMatchesVanillaMenu(server);
+            wrongRepairMaterialIsRefusedWithoutSpendingIt(server);
+
             System.out.println("[gametest] anvil ok: book applied, level " + levelBefore + " -> " + levelAfter
                     + ", book spent; a level-short attempt was refused");
         }
+    }
+
+    private void materialRepairMatchesVanillaMenu(TestServerContext server) {
+        BlockPos anvil = server.computeOnServer(s -> CobbieTestSupport.owner(s).blockPosition()
+                .offset(2, -1, 0));
+        server.computeOnServer(s -> {
+            CobbieTestSupport.command(s, "setblock " + anvil.getX() + " " + anvil.getY() + " "
+                    + anvil.getZ() + " minecraft:anvil");
+            CobbieEntity cobbie = CobbieTestSupport.cobbie(s).orElseThrow();
+            cobbie.addItem(damagedSword());
+            cobbie.addItem(new ItemStack(Items.DIAMOND, 3));
+            cobbie.addItem(new ItemStack(Items.COBBLESTONE, 2));
+            cobbie.setExperience(3, 0.25f);
+            return null;
+        });
+
+        int[] oracle = server.computeOnServer(s -> {
+            var menu = new AnvilMenu(0, CobbieTestSupport.owner(s).getInventory(),
+                    ContainerLevelAccess.create(s.overworld(), anvil));
+            menu.getSlot(0).set(damagedSword());
+            menu.getSlot(1).set(new ItemStack(Items.DIAMOND));
+            menu.createResult();
+            ItemStack offered = menu.getSlot(2).getItem().copy();
+            if (offered.isEmpty()) throw new AssertionError("Vanilla refused the material-repair oracle");
+            return new int[] {offered.getDamageValue(), menu.getCost()};
+        });
+
+        String refusal = anvilMaterial(server, "diamond_sword", "material");
+        if (refusal != null) throw new AssertionError("material anvil refused outright: " + refusal);
+        CobbieTestSupport.awaitPlanSettled(server, 300);
+
+        int damage = server.computeOnServer(s -> mostDamaged(s, Items.DIAMOND_SWORD));
+        int diamonds = server.computeOnServer(s -> CobbieTestSupport.cobbie(s).orElseThrow()
+                .countItem("minecraft:diamond"));
+        int cobble = server.computeOnServer(s -> CobbieTestSupport.cobbie(s).orElseThrow()
+                .countItem("minecraft:cobblestone"));
+        int levelAfter = server.computeOnServer(CobbieAnvilTest::level);
+        float progressAfter = server.computeOnServer(s -> CobbieTestSupport.cobbie(s).orElseThrow()
+                .experienceProgress());
+        if (damage != oracle[0]) {
+            throw new AssertionError("Material repair damage " + damage + " != vanilla menu "
+                    + oracle[0] + ". " + lastReport(server));
+        }
+        if (diamonds != 2) throw new AssertionError("One diamond was not consumed exactly once: " + diamonds);
+        if (cobble != 2) throw new AssertionError("Unrelated cobblestone changed: " + cobble);
+        if (levelAfter != 3 - oracle[1] || Math.abs(progressAfter - 0.25f) > 0.001f) {
+            throw new AssertionError("Anvil XP mismatch: level=" + levelAfter + " progress=" + progressAfter
+                    + " vanillaCost=" + oracle[1]);
+        }
+
+        server.computeOnServer(s -> {
+            CobbieEntity cobbie = CobbieTestSupport.cobbie(s).orElseThrow();
+            cobbie.addItem(damagedSword());
+            cobbie.setExperience(0, 0.0f);
+            return null;
+        });
+        String shortRefusal = anvilMaterial(server, "diamond_sword", "material");
+        if (shortRefusal != null) throw new AssertionError("level-short material anvil refused outright");
+        CobbieTestSupport.awaitPlanSettled(server, 300);
+        if (server.computeOnServer(s -> mostDamaged(s, Items.DIAMOND_SWORD)) != 100) {
+            throw new AssertionError("A level-short repair changed the sword");
+        }
+        if (server.computeOnServer(s -> CobbieTestSupport.cobbie(s).orElseThrow()
+                .countItem("minecraft:diamond")) != 2) {
+            throw new AssertionError("A level-short repair spent a diamond");
+        }
+        if (!reportSays(server, "level")) {
+            throw new AssertionError("The level-short refusal did not explain XP: " + lastReport(server));
+        }
+    }
+
+    private void wrongRepairMaterialIsRefusedWithoutSpendingIt(TestServerContext server) {
+        server.computeOnServer(s -> {
+            CobbieEntity cobbie = CobbieTestSupport.cobbie(s).orElseThrow();
+            ItemStack pickaxe = new ItemStack(Items.DIAMOND_PICKAXE);
+            pickaxe.setDamageValue(100);
+            cobbie.addItem(pickaxe);
+            cobbie.addItem(new ItemStack(Items.COBBLESTONE, 1));
+            cobbie.setExperience(5, 0.0f);
+            return null;
+        });
+        int cobbleBefore = server.computeOnServer(s -> CobbieTestSupport.cobbie(s).orElseThrow()
+                .countItem("minecraft:cobblestone"));
+        String refusal = anvilMaterial(server, "diamond_pickaxe", "material:cobblestone");
+        if (refusal != null) throw new AssertionError("wrong-material anvil refused outright");
+        CobbieTestSupport.awaitPlanSettled(server, 300);
+        if (server.computeOnServer(s -> mostDamaged(s, Items.DIAMOND_PICKAXE)) != 100) {
+            throw new AssertionError("Wrong material repaired the pickaxe");
+        }
+        if (server.computeOnServer(s -> CobbieTestSupport.cobbie(s).orElseThrow()
+                .countItem("minecraft:cobblestone")) != cobbleBefore) {
+            throw new AssertionError("Wrong material was consumed");
+        }
+        if (server.computeOnServer(CobbieAnvilTest::level) != 5) {
+            throw new AssertionError("Wrong material spent XP");
+        }
+        if (!reportSays(server, "not a repair material")) {
+            throw new AssertionError("Wrong-material refusal was not explicit: " + lastReport(server));
+        }
+    }
+
+    private static ItemStack damagedSword() {
+        ItemStack sword = new ItemStack(Items.DIAMOND_SWORD);
+        sword.setDamageValue(100);
+        return sword;
+    }
+
+    private static String anvilMaterial(TestServerContext server, String target, String mode) {
+        return server.computeOnServer(s -> CobbieTestSupport.cobbie(s).orElseThrow().offerPlan(
+                "repair my gear with material",
+                List.of(new ActionIntent(ActionVocabulary.ANVIL, target, 0, 0, 0, mode))));
+    }
+
+    private static int mostDamaged(net.minecraft.server.MinecraftServer server,
+                               net.minecraft.world.item.Item item) {
+        CobbieEntity cobbie = CobbieTestSupport.cobbie(server).orElseThrow();
+        int worst = -1;
+        for (int i = 0; i < cobbie.getInventoryContainer().getContainerSize(); i++) {
+            ItemStack stack = cobbie.getInventoryContainer().getItem(i);
+            if (!stack.isEmpty() && stack.is(item)) worst = Math.max(worst, stack.getDamageValue());
+        }
+        ItemStack hand = cobbie.getMainHandItem();
+        if (!hand.isEmpty() && hand.is(item)) worst = Math.max(worst, hand.getDamageValue());
+        return worst;
     }
 
     /**
