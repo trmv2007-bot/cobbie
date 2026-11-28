@@ -14,6 +14,7 @@ import com.rishi.cobbie.station.Brewing;
 import com.rishi.cobbie.station.Containers;
 import com.rishi.cobbie.station.Smithing;
 import com.rishi.cobbie.net.CobbiePanelPayload;
+import com.rishi.cobbie.opportunity.AutonomyMetrics;
 import com.rishi.cobbie.presence.FollowSight;
 import com.rishi.cobbie.presence.Narrator;
 import com.rishi.cobbie.presence.Sight;
@@ -351,6 +352,8 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 
 	/** True while the plan running is a project he started, so an owner instruction can cancel it. */
 	private boolean initiativePlan;
+	private long initiativePlanId;
+	private final AutonomyMetrics autonomyMetrics = new AutonomyMetrics();
 	/** When he may ask the model what to do next: changes wake it, a slow heartbeat keeps it honest. */
 	private final com.rishi.cobbie.opportunity.OpportunityCadence opportunityCadence =
 			new com.rishi.cobbie.opportunity.OpportunityCadence();
@@ -649,8 +652,10 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		// wants him. A project that outranks an instruction would make him the one in charge.
 		lastOwnerContactTick = this.tickCount;
 		if (initiativePlan && tasks.hasActiveTask()) {
+			autonomyMetrics.ownerInterrupted(initiativePlanId, System.currentTimeMillis());
 			tasks.cancel("the owner asked me for something else");
 			initiativePlan = false;
+			initiativePlanId = 0L;
 		}
 		return offerPlan(request, intents, false);
 	}
@@ -670,10 +675,17 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		String refusal = tasks.start(opportunity.request(), opportunity.steps(), false);
 		if (refusal == null) {
 			initiativePlan = true;
+			initiativePlanId = tasks.latestPlanId();
 			planOrigin = this.blockPosition().immutable();
 			interruptedPlan = opportunity.request();
+			autonomyMetrics.started(initiativePlanId, AutonomyMetrics.classify(opportunity),
+					System.currentTimeMillis());
 		}
 		return refusal;
+	}
+
+	public AutonomyMetrics autonomyMetrics() {
+		return autonomyMetrics;
 	}
 
 	/** The cadence that decides when he may ask what to do next: exposed for the cycle and its tests. */
@@ -913,7 +925,13 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	}
 
 	public boolean cancelTask(String reason) {
-		return tasks.cancel(reason);
+		boolean stopped = tasks.cancel(reason);
+		if (stopped && initiativePlan) {
+			autonomyMetrics.ownerInterrupted(initiativePlanId, System.currentTimeMillis());
+			initiativePlan = false;
+			initiativePlanId = 0L;
+		}
+		return stopped;
 	}
 
 	/** The project request saved as in flight, for whoever has to check the marker: blank when idle. */
@@ -1354,8 +1372,12 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		// learning, and the model's own feedback all hang off that single delivery).
 		String report = tasks.takeReport();
 		if (report != null) {
-			initiativePlan = false;
 			com.rishi.cobbie.task.TaskPlan settledPlan = tasks.plan();
+			if (initiativePlan && settledPlan != null && settledPlan.id() == initiativePlanId) {
+				autonomyMetrics.settled(initiativePlanId, settledPlan.status(), System.currentTimeMillis());
+				initiativePlan = false;
+				initiativePlanId = 0L;
+			}
 			com.rishi.cobbie.presence.ActionTiming.settled(System.currentTimeMillis(),
 					settledPlan == null ? 0 : settledPlan.steps().size());
 			// A plan the world took away ends with a reason, said here rather than left to the settled job

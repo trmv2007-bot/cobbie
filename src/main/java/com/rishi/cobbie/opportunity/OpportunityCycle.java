@@ -19,8 +19,8 @@ import net.minecraft.server.MinecraftServer;
  * </ul>
  *
  * <p><b>One log line per decision</b>, naming the shortlist's ids and what was chosen, so a session can be
- * read back afterwards: that line is the instrument the next slice measures against, and it is written
- * before the plan starts rather than after, so a crash mid-job still leaves the choice on record.
+ * read back afterwards. The metrics harness counts the same event, and the line is written before the
+ * plan starts rather than after, so a crash mid-job still leaves the choice on record.
  */
 public final class OpportunityCycle {
 
@@ -66,13 +66,18 @@ public final class OpportunityCycle {
 		lastDecision = line;
 		Cobbie.LOGGER.info("[opportunity] {}", line);
 
+		long nowMillis = System.currentTimeMillis();
+		cobbie.autonomyMetrics().offered(list, nowMillis);
 		int now = cobbie.tickCount;
 		if (settled.isWait()) {
+			cobbie.autonomyMetrics().waited(settled.origin(), nowMillis);
 			cobbie.opportunityCadence().waited(now);
 			return "waiting: " + settled.why();
 		}
+		cobbie.autonomyMetrics().chosen(chosen, nowMillis);
 		String refusal = cobbie.startOpportunity(chosen);
 		if (refusal != null) {
+			cobbie.autonomyMetrics().refusedStart(nowMillis);
 			lastDecision = line + " (refused: " + refusal + ")";
 			Cobbie.LOGGER.warn("[opportunity] {} refused when it started: {}", line, refusal);
 			cobbie.opportunityCadence().waited(now);
@@ -86,5 +91,6 @@ public final class OpportunityCycle {
 	public static void nothingOffered(CobbieEntity cobbie, String why) {
 		lastDecision = "nothing offered (" + why + ")";
 		Cobbie.LOGGER.info("[opportunity] nothing offered ({})", why);
+		if (cobbie != null) cobbie.autonomyMetrics().nothingOffered(System.currentTimeMillis());
 	}
 }
