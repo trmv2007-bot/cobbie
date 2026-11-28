@@ -28,6 +28,7 @@ public final class CobbieRideTest implements FabricClientGameTest {
     @Override
     public void runTest(ClientGameTestContext context) {
         boatMountMoveDismount(context);
+        boatStopAndTurn(context);
     }
 
     private void boatMountMoveDismount(ClientGameTestContext context) {
@@ -61,6 +62,69 @@ public final class CobbieRideTest implements FabricClientGameTest {
             System.out.println("[gametest] boat ok: mounted, self-drove "
                     + String.format("%.1f", horizontalDistance(before, after))
                     + " blocks, and dismounted through vanilla placement");
+        }
+    }
+
+    private void boatStopAndTurn(ClientGameTestContext context) {
+        try (TestSingleplayerContext world = createVehicleWorld(context)) {
+            CobbieTestSupport.awaitWorld(context);
+            TestServerContext server = world.getServer();
+            CobbieTestSupport.spawn(context, server);
+            BoatFixture fixture = spawnBoat(server);
+
+            offer(server, "get in the boat",
+                    new ActionIntent(ActionVocabulary.BOARD, "boat", 0, 0, 0, ""));
+            BlockPos far = fixture.anchor().offset(14, 0, 0);
+            long driveId = startPlan(server, "drive east", new ActionIntent(
+                    ActionVocabulary.DRIVE, "boat", far.getX(), far.getY(), far.getZ(), ""), false);
+            try {
+                server.waitFor(s -> {
+                    Entity craft = s.overworld().getEntity(fixture.boat().getUUID());
+                    return craft != null && craft.getDeltaMovement().horizontalDistance() > 0.05;
+                }, 200);
+            } catch (Throwable failure) {
+                throw new AssertionError("The boat never reached driving speed", failure);
+            }
+
+            long stopId = startPlan(server, "stop the boat", new ActionIntent(
+                    ActionVocabulary.STOP_VEHICLE, "boat", 0, 0, 0, ""), true);
+            awaitPlan(server, stopId, 200);
+            assertPlanCompleted(server, stopId);
+
+            String oldDrive = server.computeOnServer(s -> CobbieTestSupport.cobbie(s).orElseThrow()
+                    .planById(driveId).status().name());
+            if (!"CANCELLED".equals(oldDrive)) {
+                throw new AssertionError("A stop command left the old drive able to resume: " + oldDrive);
+            }
+
+            Vec3 stoppedAt = position(server, fixture.boat());
+            context.waitTicks(20);
+            Vec3 stillAt = position(server, fixture.boat());
+            if (horizontalDistance(stoppedAt, stillAt) > 0.2
+                    || velocity(server, fixture.boat()).horizontalDistance() > 0.01) {
+                throw new AssertionError("The stop command did not hold the boat still: "
+                        + stoppedAt + " -> " + stillAt + ", velocity "
+                        + velocity(server, fixture.boat()));
+            }
+            assertMounted(server, fixture.boat());
+
+            float yawBefore = yaw(server, fixture.boat());
+            BlockPos north = new BlockPos((int) Math.floor(stillAt.x),
+                    (int) Math.floor(stillAt.y), (int) Math.floor(stillAt.z) - 6);
+            offer(server, "drive north", new ActionIntent(
+                    ActionVocabulary.DRIVE, "boat", north.getX(), north.getY(), north.getZ(), ""));
+            Vec3 northAt = position(server, fixture.boat());
+            float yawAfter = yaw(server, fixture.boat());
+            float turned = Math.abs(net.minecraft.util.Mth.wrapDegrees(yawAfter - yawBefore));
+
+            if (northAt.z > stillAt.z - 3.0 || turned < 45.0f) {
+                throw new AssertionError("The boat did not turn and drive north: z "
+                        + stillAt.z + " -> " + northAt.z + ", yaw " + yawBefore + " -> " + yawAfter);
+            }
+            assertMounted(server, fixture.boat());
+
+            System.out.println("[gametest] boat ok: urgent stop held position, then turned "
+                    + String.format("%.0f", turned) + " degrees and drove north");
         }
     }
 
@@ -98,7 +162,7 @@ public final class CobbieRideTest implements FabricClientGameTest {
             BlockPos owner = CobbieTestSupport.owner(s).blockPosition();
             int y = owner.getY() - 1;
             CobbieTestSupport.command(s, "fill " + (owner.getX() + 2) + " " + y + " "
-                    + (owner.getZ() + 2) + " " + (owner.getX() + 20) + " " + y + " "
+                    + (owner.getZ() - 10) + " " + (owner.getX() + 20) + " " + y + " "
                     + (owner.getZ() + 20) + " minecraft:water");
 
             Entity boat = EntityTypes.OAK_BOAT.create(level, EntitySpawnReason.COMMAND);
@@ -172,6 +236,20 @@ public final class CobbieRideTest implements FabricClientGameTest {
                     && cobbie.position().distanceTo(craft.position()) <= 4.0;
         });
         if (!dismounted) throw new AssertionError("Dismount did not leave Cobbie safely on foot");
+    }
+
+    private static Vec3 velocity(TestServerContext server, Entity vehicle) {
+        return server.computeOnServer(s -> {
+            Entity current = s.overworld().getEntity(vehicle.getUUID());
+            return current == null ? null : current.getDeltaMovement();
+        });
+    }
+
+    private static float yaw(TestServerContext server, Entity vehicle) {
+        return server.computeOnServer(s -> {
+            Entity current = s.overworld().getEntity(vehicle.getUUID());
+            return current == null ? null : current.getYRot();
+        });
     }
 
     private static Vec3 position(TestServerContext server, Entity vehicle) {

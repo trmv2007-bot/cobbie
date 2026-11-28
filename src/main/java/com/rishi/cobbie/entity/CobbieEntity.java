@@ -728,6 +728,11 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	 * picks up where it stopped once the order is done — that is how you steer one body mid-job.
 	 */
 	public String offerUrgentPlan(String request, List<ActionIntent> intents) {
+		if (intents != null && intents.size() == 1 && intents.get(0) != null
+				&& (ActionVocabulary.STOP_VEHICLE.equals(intents.get(0).action())
+						|| ActionVocabulary.DISMOUNT.equals(intents.get(0).action()))) {
+			tasks.cancel("the owner asked me to stop or leave the vehicle");
+		}
 		return offerPlan(request, intents, true);
 	}
 
@@ -1070,6 +1075,17 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 				BlockPos destination = new BlockPos(intent.x(), intent.y(), intent.z());
 				if (!level().isLoaded(destination)) {
 					yield StepCheck.unknown("the place I was driving to is not loaded");
+				}
+				yield StepCheck.ready();
+			}
+			case ActionVocabulary.STOP_VEHICLE -> {
+				Entity craft = getVehicle();
+				if (!(craft instanceof net.minecraft.world.entity.vehicle.boat.AbstractBoat)
+						&& !(craft instanceof net.minecraft.world.entity.vehicle.minecart.AbstractMinecart)) {
+					yield StepCheck.broken("I am not in a boat or minecart to stop");
+				}
+				if (craft.getFirstPassenger() != this) {
+					yield StepCheck.broken("I am not in the driving seat");
 				}
 				yield StepCheck.ready();
 			}
@@ -1533,6 +1549,7 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 				case ActionVocabulary.GIVE -> "handing over";
 				case ActionVocabulary.EXPLORE -> "exploring";
 				case ActionVocabulary.DRIVE -> "driving";
+				case ActionVocabulary.STOP_VEHICLE -> "braking";
 				case ActionVocabulary.CRAFT -> "crafting";
 				default -> "busy";
 			};
@@ -2174,9 +2191,10 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 			return ActionOutcome.fail(verb, "still busy with " + active.action());
 		}
 		// Vehicle verbs keep their seat. Every other verb gets him off a craft so a companion cannot
-		// become stuck in water; stop-vehicle joins this set in Task 4.
+		// become stuck in water.
 		if (this.isPassenger() && !ActionVocabulary.BOARD.equals(verb)
 				&& !ActionVocabulary.DRIVE.equals(verb)
+				&& !ActionVocabulary.STOP_VEHICLE.equals(verb)
 				&& !ActionVocabulary.DISMOUNT.equals(verb)) {
 			vehicleController.reset();
 			this.stopRiding();
@@ -2237,6 +2255,7 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 			case ActionVocabulary.ANVIL -> anvilFromBag(intent);
 			case ActionVocabulary.BOARD -> boardCraft(intent);
 			case ActionVocabulary.DRIVE -> startDrive(intent);
+			case ActionVocabulary.STOP_VEHICLE -> startStop(intent);
 			case ActionVocabulary.DISMOUNT -> dismountCraft(intent);
 			case ActionVocabulary.BREW -> startBrew(intent);
 			case ActionVocabulary.SMITH -> smithFromBag(intent);
@@ -2374,7 +2393,9 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		}
 
 		// Phase 2: multi-tick verbs.
-		if (ActionVocabulary.DRIVE.equals(verb)) return vehicleTick();
+		if (ActionVocabulary.DRIVE.equals(verb) || ActionVocabulary.STOP_VEHICLE.equals(verb)) {
+			return vehicleTick();
+		}
 		if (ActionVocabulary.ATTACK.equals(verb)) return attackTick();
 		if (ActionVocabulary.CRAFT.equals(verb) || ActionVocabulary.SMELT.equals(verb)) return workTick();
 		if (ActionVocabulary.BREW.equals(verb)) return brewTick();
@@ -4078,6 +4099,23 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		return null;
 	}
 
+	private ActionOutcome startStop(ActionIntent intent) {
+		Entity craft = getVehicle();
+		if (!(craft instanceof net.minecraft.world.entity.vehicle.boat.AbstractBoat)
+				&& !(craft instanceof net.minecraft.world.entity.vehicle.minecart.AbstractMinecart)) {
+			return ActionOutcome.fail(ActionVocabulary.STOP_VEHICLE,
+					"I am not in a boat or minecart to stop");
+		}
+		VehicleController.Start started = vehicleController.startStop(craft);
+		if (started.status() == VehicleController.StartStatus.REFUSED) {
+			return ActionOutcome.fail(ActionVocabulary.STOP_VEHICLE, started.message());
+		}
+		active = intent;
+		activeDeadlineTick = this.tickCount + VEHICLE_STEP_TICKS;
+		getNavigation().stop();
+		return null;
+	}
+
 	private ActionOutcome dismountCraft(ActionIntent intent) {
 		Entity craft = getVehicle();
 		if (craft == null) {
@@ -4116,8 +4154,9 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 				"the %s is at %.2f, %.2f, %.2f and moving %.3f block(s) per tick",
 				name, seen.position().x, seen.position().y, seen.position().z,
 				seen.velocity().horizontalDistance());
-		return ActionOutcome.ok(verb, "drove and stopped the " + name,
-				ActionEvidence.world(summary));
+		String completed = ActionVocabulary.STOP_VEHICLE.equals(verb)
+				? "stopped the " + name : "drove and stopped the " + name;
+		return ActionOutcome.ok(verb, completed, ActionEvidence.world(summary));
 	}
 
 	public boolean cobbie$controlsBoat(net.minecraft.world.entity.vehicle.boat.AbstractBoat boat) {
