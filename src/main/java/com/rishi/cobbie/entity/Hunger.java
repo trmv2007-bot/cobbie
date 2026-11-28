@@ -25,6 +25,7 @@ import net.minecraft.world.level.storage.ValueOutput;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Collection;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -66,8 +67,12 @@ final class Hunger {
 	/** My policy: below this much health he drinks a healing potion if he is carrying one. */
 	static final float DRINK_AT_HEALTH = 8.0f;
 
-	/** One look at the bag every second, which is the cadence a person eats at. */
+	/** One look at the hand and bag every second, which is the cadence a person eats at. */
 	private static final int POLICY_INTERVAL_TICKS = 20;
+
+	/** Food-source slots: the main hand is considered before the bag, and -2 means no food. */
+	private static final int HAND_SLOT = -1;
+	private static final int NO_FOOD_SLOT = -2;
 
 	/**
 	 * A move longer than this in one tick is a teleport, not walking: the game never moves a player two
@@ -192,7 +197,7 @@ final class Hunger {
 	 */
 	boolean tryEat() {
 		int slot = worstFoodSlot();
-		return slot >= 0 && consume(slot);
+		return slot != NO_FOOD_SLOT && consume(slot);
 	}
 
 	/**
@@ -204,7 +209,7 @@ final class Hunger {
 	 * added by a mod counts and a rock does not.
 	 */
 	boolean carriesFood() {
-		return worstFoodSlot() >= 0;
+		return worstFoodSlot() != NO_FOOD_SLOT;
 	}
 
 	/**
@@ -227,22 +232,31 @@ final class Hunger {
 	private void autoConsume() {
 		if (body.isUsingItem()) return;
 		if (tryDrink()) return;
-		if (foodLevel() <= EAT_AT && !body.canPrepareRawFood()) tryEat();
+		if (foodLevel() > EAT_AT) return;
+		// A viable raw cook chain suppresses only the raw fallback, never a prepared meal. Looking for
+		// prepared food first also avoids a furnace scan on the common path where something ready to eat exists.
+		int prepared = worstFoodSlot(false);
+		if (prepared != NO_FOOD_SLOT) {
+			consume(prepared);
+		} else if (!body.canPrepareRawFood()) {
+			tryEat();
+		}
 	}
 
 	/**
-	 * Consume one item from a bag slot the way a player does.
+	 * Consume one item from the selected hand or bag slot the way a player does.
 	 *
 	 * <p>{@code ItemStack.use} is the start of the gesture and asks the game whether it is allowed
 	 * ({@code Consumable.canConsume}, which asks {@code Player.canEat} about the food bar, so a full bar
 	 * refuses bread and allows a golden apple). {@code finishUsingItem} is the end of it: nutrition,
 	 * effects, the shrink, and the item's own remainder — a bowl from stew, a bucket from milk — all come
-	 * out of the item's components. Whatever the game leaves in the actor's hand replaces the slot, and
-	 * anything the game created beside the stack (a bowl next to a stack of stew) is swept into his bag.
+	 * out of the item's components. Whatever the game leaves in the actor's hand replaces the same real
+	 * hand or bag slot it came from, and anything the game created beside the stack is swept into his bag.
 	 */
 	private boolean consume(int slot) {
 		if (!(body.level() instanceof ServerLevel level)) return false;
-		ItemStack source = body.bagStack(slot);
+		boolean fromHand = slot == HAND_SLOT;
+		ItemStack source = fromHand ? body.getMainHandItem() : body.bagStack(slot);
 		if (source.isEmpty()) return false;
 		Actor a = actor(level);
 		if (a == null) return false;
@@ -268,24 +282,32 @@ final class Hunger {
 		} finally {
 			a.setItemInHand(InteractionHand.MAIN_HAND, ItemStack.EMPTY);
 		}
-		body.setBagStack(slot, after == null ? ItemStack.EMPTY : after.copy());
+		ItemStack remaining = after == null ? ItemStack.EMPTY : after.copy();
+		if (fromHand) {
+			body.setItemInHand(InteractionHand.MAIN_HAND, remaining);
+		} else {
+			body.setBagStack(slot, remaining);
+		}
 		sweepActorBag(a);
 		return true;
 	}
 
 	private int worstFoodSlot() {
 		int prepared = worstFoodSlot(false);
-		return prepared >= 0 ? prepared : worstFoodSlot(true);
+		return prepared != NO_FOOD_SLOT ? prepared : worstFoodSlot(true);
 	}
 
 	private int worstFoodSlot(boolean allowRaw) {
-		int best = -1;
+		int best = NO_FOOD_SLOT;
 		int bestNutrition = Integer.MAX_VALUE;
 		float bestSaturation = Float.MAX_VALUE;
 		ServerLevel level = body.level() instanceof ServerLevel server ? server : null;
-		for (int i = 0; i < body.bagSize(); i++) {
-			ItemStack stack = body.bagStack(i);
-			if (stack.isEmpty()) continue;
+		IdentityHashMap<ItemStack, Boolean> seen = new IdentityHashMap<>();
+		// Hand first makes an equal hand/bag tie consume the held stack. Identity de-duplication also
+		// protects callers that deliberately expose one ItemStack through both locations.
+		for (int i = HAND_SLOT; i < body.bagSize(); i++) {
+			ItemStack stack = i == HAND_SLOT ? body.getMainHandItem() : body.bagStack(i);
+			if (stack.isEmpty() || seen.put(stack, Boolean.TRUE) != null) continue;
 			FoodProperties food = stack.get(DataComponents.FOOD);
 			if (food == null || food.nutrition() <= 0) continue;
 			if (!allowRaw && com.rishi.cobbie.survival.FoodPreparation.isRawFood(level, stack)) continue;
