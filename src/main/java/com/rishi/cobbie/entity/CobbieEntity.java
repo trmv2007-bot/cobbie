@@ -6448,6 +6448,11 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		return hunger.tryEat();
 	}
 
+	/** Whether carried raw food can reach a permitted furnace with fuel for cooking. */
+	public boolean canPrepareRawFood() {
+		return com.rishi.cobbie.survival.FoodPreparation.canPrepareRawFood(this);
+	}
+
 	/** Milk for a harmful effect, a healing potion when badly hurt; false when neither applies. */
 	public boolean drinkSomething() {
 		return hunger.tryDrink();

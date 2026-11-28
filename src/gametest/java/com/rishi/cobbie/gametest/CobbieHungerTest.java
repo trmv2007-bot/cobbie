@@ -68,6 +68,9 @@ public final class CobbieHungerTest implements FabricClientGameTest {
             CobbieTestSupport.permit(server, "mining", true);
 
             sprintRule(server);
+            rawFoodIsNotAutoEatenWhenCookChainExists(server);
+            rawFoodRemainsEmergencyFallbackWithoutCookChain(server);
+            cookedFoodIsPreferredToRawFood(server);
             mushroomStewReturnsItsBowl(server);
             regenerationIsTheGames(server);
             starvationIsTheGames(server);
@@ -115,6 +118,77 @@ public final class CobbieHungerTest implements FabricClientGameTest {
         });
         System.out.println("[gametest] hunger: sprint refused at food " + FoodConstants.SPRINT_LEVEL
                 + " and allowed at " + (FoodConstants.SPRINT_LEVEL + 1));
+    }
+
+    private void rawFoodIsNotAutoEatenWhenCookChainExists(TestServerContext server) {
+        BlockPos furnace = server.computeOnServer(s -> {
+            CobbieEntity cobbie = CobbieTestSupport.cobbie(s).orElseThrow();
+            BlockPos at = cobbie.blockPosition().offset(2, -1, 0);
+            CobbieTestSupport.command(s, "setblock " + at.getX() + " " + at.getY() + " "
+                    + at.getZ() + " minecraft:furnace");
+            cobbie.addItem(new ItemStack(Items.BEEF, 1));
+            cobbie.addItem(new ItemStack(Items.COAL, 1));
+            cobbie.setHunger(10, 0.0f);
+            return at;
+        });
+        CobbieTestSupport.permit(server, "containers", true);
+        CobbieTestSupport.elapsed(server, 25);
+        int beef = server.computeOnServer(s -> CobbieTestSupport.cobbie(s).orElseThrow()
+                .countItem("minecraft:beef"));
+        int food = server.computeOnServer(s -> CobbieTestSupport.cobbie(s).orElseThrow().foodLevel());
+        if (beef != 1 || food != 10) {
+            throw new AssertionError("Raw beef was auto-eaten while a furnace and fuel were ready:"
+                    + " beef=" + beef + " food=" + food + " furnace=" + furnace);
+        }
+    }
+
+    private void rawFoodRemainsEmergencyFallbackWithoutCookChain(TestServerContext server) {
+        BlockPos furnace = server.computeOnServer(s -> {
+            CobbieEntity cobbie = CobbieTestSupport.cobbie(s).orElseThrow();
+            BlockPos at = cobbie.blockPosition().offset(2, -1, 0);
+            CobbieTestSupport.command(s, "setblock " + at.getX() + " " + at.getY() + " "
+                    + at.getZ() + " minecraft:air");
+            cobbie.setHunger(10, 0.0f);
+            return at;
+        });
+        int before = server.computeOnServer(s -> CobbieTestSupport.cobbie(s).orElseThrow()
+                .countItem("minecraft:beef"));
+        CobbieTestSupport.elapsed(server, 25);
+        int after = server.computeOnServer(s -> CobbieTestSupport.cobbie(s).orElseThrow()
+                .countItem("minecraft:beef"));
+        int food = server.computeOnServer(s -> CobbieTestSupport.cobbie(s).orElseThrow().foodLevel());
+        if (before != 1 || after != 0 || food != 10 + foodOf(Items.BEEF).nutrition()) {
+            throw new AssertionError("Raw food was not the emergency fallback without a furnace:"
+                    + " before=" + before + " after=" + after + " food=" + food
+                    + " removedFurnace=" + furnace);
+        }
+    }
+
+    private void cookedFoodIsPreferredToRawFood(TestServerContext server) {
+        int cookedNutrition = foodOf(Items.COOKED_BEEF).nutrition();
+        server.computeOnServer(s -> {
+            CobbieEntity cobbie = CobbieTestSupport.cobbie(s).orElseThrow();
+            cobbie.setHunger(6, 0.0f);
+            cobbie.addItem(new ItemStack(Items.BEEF, 1));
+            cobbie.addItem(new ItemStack(Items.COOKED_BEEF, 1));
+            return null;
+        });
+        if (!server.computeOnServer(s -> CobbieTestSupport.cobbie(s).orElseThrow().eatSomething())) {
+            throw new AssertionError("He refused to eat with raw and cooked beef in the bag");
+        }
+        int raw = server.computeOnServer(s -> CobbieTestSupport.cobbie(s).orElseThrow()
+                .countItem("minecraft:beef"));
+        int cooked = server.computeOnServer(s -> CobbieTestSupport.cobbie(s).orElseThrow()
+                .countItem("minecraft:cooked_beef"));
+        int food = server.computeOnServer(s -> CobbieTestSupport.cobbie(s).orElseThrow().foodLevel());
+        if (raw != 1 || cooked != 0 || food != 6 + cookedNutrition) {
+            throw new AssertionError("Cooked food was not preferred: raw=" + raw + " cooked="
+                    + cooked + " food=" + food + " expectedFood=" + (6 + cookedNutrition));
+        }
+        server.computeOnServer(s -> {
+            CobbieTestSupport.cobbie(s).orElseThrow().consumeItem("minecraft:beef", 1);
+            return null;
+        });
     }
 
     // ------------------------------------------------------------------

@@ -181,7 +181,9 @@ final class Hunger {
 	// ------------------------------------------------------------------
 
 	/**
-	 * He eats the worst food he carries, in the game's terms: lowest nutrition first.
+	 * He eats prepared food first, choosing the worst by the game's terms: lowest nutrition first.
+	 * Raw food that can become food in a furnace is kept in reserve and is an emergency fallback only
+	 * when no prepared food is available.
 	 *
 	 * <p>There is no "is he full" test here on purpose. The game's {@code Consumable.canConsume} answers
 	 * that — ordinary food is refused at a full bar and a golden apple is not — and a second rule beside
@@ -225,7 +227,7 @@ final class Hunger {
 	private void autoConsume() {
 		if (body.isUsingItem()) return;
 		if (tryDrink()) return;
-		if (foodLevel() <= EAT_AT) tryEat();
+		if (foodLevel() <= EAT_AT && !body.canPrepareRawFood()) tryEat();
 	}
 
 	/**
@@ -272,14 +274,21 @@ final class Hunger {
 	}
 
 	private int worstFoodSlot() {
+		int prepared = worstFoodSlot(false);
+		return prepared >= 0 ? prepared : worstFoodSlot(true);
+	}
+
+	private int worstFoodSlot(boolean allowRaw) {
 		int best = -1;
 		int bestNutrition = Integer.MAX_VALUE;
 		float bestSaturation = Float.MAX_VALUE;
+		ServerLevel level = body.level() instanceof ServerLevel server ? server : null;
 		for (int i = 0; i < body.bagSize(); i++) {
 			ItemStack stack = body.bagStack(i);
 			if (stack.isEmpty()) continue;
 			FoodProperties food = stack.get(DataComponents.FOOD);
 			if (food == null || food.nutrition() <= 0) continue;
+			if (!allowRaw && com.rishi.cobbie.survival.FoodPreparation.isRawFood(level, stack)) continue;
 			if (food.nutrition() < bestNutrition
 					|| (food.nutrition() == bestNutrition && food.saturation() < bestSaturation)) {
 				best = i;
