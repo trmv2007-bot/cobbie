@@ -25,6 +25,17 @@ public final class GearMaintenance {
             return bagSlot >= 0;
         }
 
+        /** Read the current stack in this ref's real bag, hand, or worn slot. */
+        public ItemStack read(CobbieEntity body) {
+            if (isBag()) {
+                return body.getInventoryContainer().getItem(bagSlot);
+            }
+            if (equipmentSlot == EquipmentSlot.MAINHAND) {
+                return body.getItemInHand(InteractionHand.MAIN_HAND);
+            }
+            return body.getItemBySlot(equipmentSlot);
+        }
+
         public ItemStack replace(CobbieEntity body, ItemStack value) {
             ItemStack safe = value == null ? ItemStack.EMPTY : value.copy();
             if (isBag()) {

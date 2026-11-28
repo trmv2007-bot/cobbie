@@ -4036,32 +4036,52 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 					+ BuiltInRegistries.ITEM.getKey(gear.stack().getItem()).getPath());
 		}
 
-		int beforeDamage = gear.stack().getDamageValue();
-		String materialName = BuiltInRegistries.ITEM.getKey(material.get().stack().getItem()).toString();
+		var materialRef = material.get();
+		ItemStack gearBefore = gear.read(this).copy();
+		ItemStack materialBefore = materialRef.read(this).copy();
+		int levelBefore = experienceLevel;
+		float progressBefore = experienceProgress;
+		int beforeDamage = gearBefore.getDamageValue();
+		String materialName = BuiltInRegistries.ITEM.getKey(materialBefore.getItem()).toString();
 		com.rishi.cobbie.actor.FakeActor.AnvilOutcome used =
 				com.rishi.cobbie.actor.FakeActor.applyMaterialRepair(this, serverLevel, anvil,
-						gear.stack().copy(), material.get().stack().copyWithCount(1),
-						experienceLevel, experienceProgress);
+						gearBefore.copy(), materialBefore.copyWithCount(1),
+						levelBefore, progressBefore);
 		if (used == null || !used.success()) {
 			return ActionOutcome.fail("anvil", used == null ? "the anvil would not take it" : used.reason());
 		}
 
 		if (used.remaining().getDamageValue() >= beforeDamage
-				|| used.remaining().getItem() != gear.stack().getItem()) {
+				|| used.remaining().getItem() != gearBefore.getItem()) {
 			return ActionOutcome.fail("anvil", "the anvil returned no verified repair");
 		}
-		ItemStack repaired = gear.replace(this, used.remaining());
-		material.get().shrinkOne(this);
+		ItemStack expectedGear = used.remaining().copy();
+		ItemStack expectedMaterial = materialBefore.copyWithCount(materialBefore.getCount() - 1);
+		gear.replace(this, expectedGear);
+		materialRef.replace(this, expectedMaterial);
 		this.experienceLevel = used.levelAfter();
 		this.experienceProgress = used.progressAfter();
-		if (repaired.getDamageValue() != used.remaining().getDamageValue()) {
-			return ActionOutcome.fail("anvil", "the repaired item did not stay in its slot");
+
+		ItemStack actualGear = gear.read(this);
+		ItemStack actualMaterial = materialRef.read(this);
+		if (!ItemStack.isSameItemSameComponents(actualGear, expectedGear)
+				|| actualGear.getCount() != expectedGear.getCount()
+				|| !ItemStack.isSameItemSameComponents(actualMaterial, expectedMaterial)
+				|| actualMaterial.getCount() != expectedMaterial.getCount()
+				|| this.experienceLevel != used.levelAfter()
+				|| Float.compare(this.experienceProgress, used.progressAfter()) != 0) {
+			gear.replace(this, gearBefore);
+			materialRef.replace(this, materialBefore);
+			this.experienceLevel = levelBefore;
+			this.experienceProgress = progressBefore;
+			return ActionOutcome.fail("anvil", "the repair could not be verified in the real slots");
 		}
+		ItemStack repaired = actualGear;
 		com.rishi.cobbie.memory.WorldMemory.observeStation(this, anvil);
 		return ActionOutcome.ok("anvil", "repaired "
 					+ BuiltInRegistries.ITEM.getKey(repaired.getItem()).getPath()
 					+ " with one " + materialName + " for " + used.levelsSpent() + " level(s)",
-				ActionEvidence.world("the carried item now has " + repaired.getDamageValue()
+				ActionEvidence.world("the repaired item now has " + repaired.getDamageValue()
 						+ " damage, one " + materialName + " is gone, and the anvil charged "
 						+ used.levelsSpent() + " level(s)"));
 	}
