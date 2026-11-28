@@ -1,0 +1,65 @@
+package com.rishi.cobbie.action;
+
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.item.BowItem;
+import net.minecraft.world.item.component.ChargedProjectiles;
+import net.minecraft.world.item.CrossbowItem;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.item.ProjectileItem;
+import net.minecraft.world.item.ThrowablePotionItem;
+import net.minecraft.world.item.TridentItem;
+
+public final class RangedItems {
+
+    public enum Kind { BOW, CROSSBOW, TRIDENT, THROWABLE }
+
+    private RangedItems() {}
+
+    public static boolean isRanged(ItemStack stack) {
+        return stack != null && !stack.isEmpty() && kindOf(stack) != null;
+    }
+
+    public static Kind kindOf(ItemStack stack) {
+        if (stack == null || stack.isEmpty()) return null;
+        if (stack.getItem() instanceof BowItem) return Kind.BOW;
+        if (stack.getItem() instanceof CrossbowItem) return Kind.CROSSBOW;
+        if (stack.getItem() instanceof TridentItem) return Kind.TRIDENT;
+        if (stack.getItem() instanceof ProjectileItem) return Kind.THROWABLE;
+        return null;
+    }
+
+    public static int defaultChargeTicks(ItemStack stack, LivingEntity body) {
+        return switch (kindOf(stack)) {
+            case BOW -> BowItem.MAX_DRAW_DURATION;
+            case CROSSBOW -> CrossbowItem.getChargeDuration(stack, body);
+            case TRIDENT -> TridentItem.THROW_THRESHOLD_TIME;
+            case THROWABLE -> 1;
+            case null -> throw new IllegalArgumentException("not a ranged item");
+        };
+    }
+
+    public static double speed(Kind kind, ItemStack stack, int chargeTicks) {
+        return switch (kind) {
+            case BOW -> 3.0 * BowItem.getPowerForTime(chargeTicks);
+            case CROSSBOW -> isFirework(stack) ? 1.6 : 3.15;
+            case TRIDENT -> 2.5;
+            case THROWABLE -> stack.getItem() instanceof ThrowablePotionItem ? 0.5 : 1.5;
+        };
+    }
+
+    public static double gravity(Kind kind, ItemStack stack) {
+        return switch (kind) {
+            case BOW, TRIDENT -> 0.05;
+            case CROSSBOW -> isFirework(stack) ? 0.0 : 0.05;
+            case THROWABLE -> 0.03;
+        };
+    }
+
+    private static boolean isFirework(ItemStack stack) {
+        ChargedProjectiles charged = stack.getOrDefault(DataComponents.CHARGED_PROJECTILES,
+                ChargedProjectiles.EMPTY);
+        return charged.contains(Items.FIREWORK_ROCKET);
+    }
+}
