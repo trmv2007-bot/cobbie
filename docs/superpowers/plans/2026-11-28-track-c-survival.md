@@ -139,6 +139,11 @@ private void foodPreparationTick();
 - Consumes: vanilla `ServerLevel`, `LivingEntity`, `EquipmentSlot.VALUES`, `EnchantmentEffectComponents.REPAIR_WITH_XP`, `EnchantmentHelper.getRandomItemWith`, `EnchantmentHelper.modifyDurabilityToRepairFromXp`.
 - Produces: `GearMaintenance.mend(ServerLevel, LivingEntity, int)` returning unspent XP points; `CobbieEntity.absorbExperience` banks only that remainder.
 
+> **Execution correction (2026-11-28):** Minecraft 26.3 bytecode and the live gametest show the plan's
+> hardcoded 2:1 remainder below is wrong. The vanilla integer allocation repairs one damage and banks all
+> 3 points from a 3-point orb, or all 2 points from a 2-point orb. Final tests assert those totals and the
+> `repaired <= 0` branch returns 0. Ignore the original `progress == 6` / `progress == 1` expectations.
+
 - [ ] **Step 1: Add the failing worn/held mending tests**
 
 Add these imports to `CobbieExperienceTest.java`:
@@ -325,7 +330,7 @@ int remainder = com.rishi.cobbie.survival.GearMaintenance.mend(
 if (remainder > 0) addExperience(remainder);
 ```
 
-Do not change `addExperience` or the saved level/progress representation; this track's XP values are points, not the normalized player bar.
+Do not change `addExperience` or the saved level/progress representation; `GearMaintenance` allocates raw XP points, then `addExperience` normalizes the remainder into Cobbie's level/progress bar.
 
 - [ ] **Step 5: Run the focused test and verify green**
 
