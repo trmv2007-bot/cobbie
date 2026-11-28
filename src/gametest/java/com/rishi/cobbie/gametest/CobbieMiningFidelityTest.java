@@ -2,8 +2,10 @@ package com.rishi.cobbie.gametest;
 
 import com.rishi.cobbie.action.ActionIntent;
 import com.rishi.cobbie.action.ActionVocabulary;
+import com.rishi.cobbie.actor.FakeActor;
 import com.rishi.cobbie.entity.CobbieEntity;
 import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
+import net.fabricmc.fabric.api.entity.FakePlayer;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestSingleplayerContext;
@@ -14,7 +16,9 @@ import net.minecraft.world.InteractionHand;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.phys.Vec3;
 
+import java.util.ArrayList;
 import java.util.List;
 
 public final class CobbieMiningFidelityTest implements FabricClientGameTest {
@@ -31,8 +35,34 @@ public final class CobbieMiningFidelityTest implements FabricClientGameTest {
             CobbieTestSupport.permit(server, "collection", false);
             CobbieTestSupport.elapsed(server, 20);
 
-            blockSurvivesMidBreak(server);
-            crackStageAdvances(server);
+            List<Throwable> failures = new ArrayList<>();
+            runCase(failures, "block survives mid-break", () -> blockSurvivesMidBreak(server));
+            runCase(failures, "crack stage advances", () -> crackStageAdvances(server));
+            runCase(failures, "cancellation clears the client crack overlay",
+                    () -> cancellationClearsCrackOverlay(context, server));
+            runCase(failures, "one-shot shield use leaves mining available",
+                    () -> oneShotShieldUseDoesNotPoisonMining(server));
+            runCase(failures, "use-in-air rejects a manual actor lease",
+                    () -> useInAirRejectsManualLease(server));
+            runCase(failures, "removing an active miner releases the actor",
+                    () -> removingActiveMinerReleasesActor(server));
+            if (!failures.isEmpty()) {
+                AssertionError summary = new AssertionError(failures.size() + " MiningFidelity case(s) failed");
+                failures.forEach(summary::addSuppressed);
+                throw summary;
+            }
+        }
+    }
+
+    /** Fabric stops a client gametest at the first throw; collect failures so every required RED is visible. */
+    private static void runCase(List<Throwable> failures, String name, Runnable test) {
+        try {
+            test.run();
+            System.out.println("[MiningFidelity] PASS " + name);
+        } catch (Throwable failure) {
+            System.out.println("[MiningFidelity] RED " + name + ": " + failure);
+            failure.printStackTrace(System.out);
+            failures.add(new AssertionError(name, failure));
         }
     }
 
@@ -110,6 +140,191 @@ public final class CobbieMiningFidelityTest implements FabricClientGameTest {
         require(server.computeOnServer(s ->
                 CobbieTestSupport.cobbie(s).orElseThrow().miningSnapshot().target() == null),
                 "mining state survived completion");
+    }
+
+    private static void cancellationClearsCrackOverlay(ClientGameTestContext context,
+                                                       TestServerContext server) {
+        server.computeOnServer(s -> {
+            CobbieEntity cobbie = CobbieTestSupport.cobbie(s).orElseThrow();
+            clear(cobbie);
+            cobbie.addItem(new ItemStack(Items.STONE_PICKAXE));
+            return null;
+        });
+        BlockPos target = stoneBeside(server);
+        String refusal = server.computeOnServer(s -> CobbieTestSupport.cobbie(s).orElseThrow()
+                .offerPlan("mine before cancellation", List.of(new ActionIntent(ActionVocabulary.MINE,
+                        "minecraft:stone", target.getX(), target.getY(), target.getZ(), ""))));
+        require(refusal == null, "mine was refused: " + refusal);
+        int cobbieId = server.computeOnServer(s -> CobbieTestSupport.cobbie(s).orElseThrow().getId());
+        try {
+            server.waitFor(s -> {
+                var snapshot = CobbieTestSupport.cobbie(s).orElseThrow().miningSnapshot();
+                return snapshot.target() != null && snapshot.crackStage() > 0;
+            }, 60);
+            context.waitFor(mc -> mc.level != null && hasCrack(mc.level, cobbieId, target), 40);
+            server.computeOnServer(s -> {
+                CobbieTestSupport.cobbie(s).orElseThrow().interrupt();
+                return null;
+            });
+            context.waitFor(mc -> mc.level != null && !hasCrack(mc.level, cobbieId, target), 40);
+        } catch (Throwable failure) {
+            throw new AssertionError("cancelled mining left a client crack overlay", failure);
+        }
+    }
+
+    private static boolean hasCrack(net.minecraft.client.multiplayer.ClientLevel level,
+                                    int cobbieId, BlockPos target) {
+        for (var byPosition : level.destructionProgress().values()) {
+            for (var progress : byPosition) {
+                if (progress.getId() == cobbieId && target.equals(progress.getPos())) return true;
+            }
+        }
+        return false;
+    }
+
+    private static void oneShotShieldUseDoesNotPoisonMining(TestServerContext server) {
+        server.computeOnServer(s -> {
+            CobbieEntity cobbie = CobbieTestSupport.cobbie(s).orElseThrow();
+            clear(cobbie);
+            cobbie.addItem(new ItemStack(Items.STONE_PICKAXE));
+            FakeActor.actorFor(s.overworld()).stopUsingItem();
+            return null;
+        });
+        BlockPos target = stoneBeside(server);
+        try {
+            ShieldUse aftermath = server.computeOnServer(s -> {
+                CobbieEntity cobbie = CobbieTestSupport.cobbie(s).orElseThrow();
+                FakePlayer actor = FakeActor.actorFor(s.overworld());
+                FakeActor.useInAir(cobbie, new ItemStack(Items.SHIELD), null);
+                boolean usingItem = actor.isUsingItem();
+                String refusal = cobbie.offerPlan("mine after one-shot shield use",
+                        List.of(new ActionIntent(ActionVocabulary.MINE, "minecraft:stone",
+                                target.getX(), target.getY(), target.getZ(), "")));
+                return new ShieldUse(usingItem, refusal);
+            });
+
+            try {
+                server.waitFor(s -> CobbieTestSupport.cobbie(s).orElseThrow()
+                        .miningSnapshot().target() != null, 40);
+            } catch (Throwable waitFailure) {
+                throw new AssertionError("subsequent mine did not start after shield use: " + aftermath,
+                        waitFailure);
+            }
+            boolean started = server.computeOnServer(s ->
+                    CobbieTestSupport.cobbie(s).orElseThrow().miningSnapshot().target() != null);
+            require(aftermath.refusal() == null && !aftermath.usingItem() && started,
+                    "after one-shot shield use: refusal=" + aftermath.refusal()
+                            + ", actor.isUsingItem=" + aftermath.usingItem()
+                            + ", subsequentMineStarted=" + started);
+        } finally {
+            server.computeOnServer(s -> {
+                CobbieTestSupport.cobbie(s).ifPresent(cobbie -> {
+                    cobbie.interrupt();
+                    FakeActor.actorFor(s.overworld()).stopUsingItem();
+                });
+                return null;
+            });
+        }
+    }
+
+    private static void useInAirRejectsManualLease(TestServerContext server) {
+        server.computeOnServer(s -> {
+            CobbieEntity cobbie = CobbieTestSupport.cobbie(s).orElseThrow();
+            clear(cobbie);
+            FakePlayer actor = FakeActor.actorFor(s.overworld());
+            actor.stopUsingItem();
+            actor.getAbilities().instabuild = true;
+
+            LeaseProbe probe;
+            try (FakeActor.Lease lease = FakeActor.lease(cobbie, s.overworld(),
+                    new ItemStack(Items.STONE_PICKAXE), new ItemStack(Items.SHIELD), null)) {
+                FakePlayer leased = lease.actor();
+                lease.aim(123.0F, -23.0F);
+                ItemStack mainBefore = leased.getMainHandItem().copy();
+                ItemStack offBefore = leased.getItemInHand(InteractionHand.OFF_HAND).copy();
+                Vec3 positionBefore = leased.position();
+                float yawBefore = leased.getYRot();
+                float pitchBefore = leased.getXRot();
+                boolean onGroundBefore = leased.onGround();
+                boolean instabuildBefore = leased.getAbilities().instabuild;
+
+                boolean rejected = false;
+                try {
+                    FakeActor.useInAir(cobbie, new ItemStack(Items.SHIELD), null);
+                } catch (IllegalStateException expected) {
+                    rejected = true;
+                }
+                boolean unchanged = !leased.isUsingItem()
+                        && ItemStack.isSameItemSameComponents(mainBefore, leased.getMainHandItem())
+                        && ItemStack.isSameItemSameComponents(offBefore,
+                                leased.getItemInHand(InteractionHand.OFF_HAND))
+                        && positionBefore.equals(leased.position())
+                        && Float.compare(yawBefore, leased.getYRot()) == 0
+                        && Float.compare(pitchBefore, leased.getXRot()) == 0
+                        && onGroundBefore == leased.onGround()
+                        && instabuildBefore == leased.getAbilities().instabuild;
+                probe = new LeaseProbe(rejected, unchanged, leased.isUsingItem(),
+                        leased.getMainHandItem().copy(), leased.getAbilities().instabuild);
+            }
+
+            require(probe.rejected(), "useInAir did not throw IllegalStateException while a manual"
+                    + " lease was open: " + probe);
+            require(probe.unchanged(), "useInAir mutated the leased actor: " + probe);
+            require(actor.getAbilities().instabuild,
+                    "closing the manual lease did not restore instabuild");
+            return null;
+        });
+    }
+
+    private static void removingActiveMinerReleasesActor(TestServerContext server) {
+        server.computeOnServer(s -> {
+            CobbieEntity cobbie = CobbieTestSupport.cobbie(s).orElseThrow();
+            clear(cobbie);
+            cobbie.addItem(new ItemStack(Items.STONE_PICKAXE));
+            FakeActor.actorFor(s.overworld()).stopUsingItem();
+            return null;
+        });
+        BlockPos target = stoneBeside(server);
+        String refusal = server.computeOnServer(s -> CobbieTestSupport.cobbie(s).orElseThrow()
+                .offerPlan("mine before removal", List.of(new ActionIntent(ActionVocabulary.MINE,
+                        "minecraft:stone", target.getX(), target.getY(), target.getZ(), ""))));
+        require(refusal == null, "mine was refused before removal: " + refusal);
+        try {
+            server.waitFor(s -> CobbieTestSupport.cobbie(s).orElseThrow()
+                    .miningSnapshot().target() != null, 40);
+        } catch (Throwable failure) {
+            throw new AssertionError("mining never became active before removal", failure);
+        }
+        require(server.computeOnServer(s -> s.overworld().getBlockState(target).is(Blocks.STONE)),
+                "the stone vanished before Cobbie could be removed mid-mine");
+
+        server.computeOnServer(s -> {
+            CobbieEntity cobbie = CobbieTestSupport.cobbie(s).orElseThrow();
+            require(cobbie.miningSnapshot().target() != null, "the mine was no longer active at removal");
+            try {
+                cobbie.discard();
+                require(cobbie.isRemoved(), "Cobbie was not removed");
+                try (FakeActor.Lease ignored = FakeActor.lease(cobbie, s.overworld(),
+                        ItemStack.EMPTY, ItemStack.EMPTY, null)) {
+                    require(ignored.actor() != null, "the replacement lease had no actor");
+                }
+            } finally {
+                // If the regression is red, clean up the leaked mining lease after proving it leaked.
+                cobbie.interrupt();
+            }
+            return null;
+        });
+    }
+
+    private record ShieldUse(boolean usingItem, String refusal) {}
+
+    private record LeaseProbe(boolean rejected, boolean unchanged, boolean usingItem,
+                              ItemStack mainHand, boolean instabuild) {
+        @Override
+        public String toString() {
+            return "rejected=" + rejected + ", unchanged=" + unchanged + ", usingItem=" + usingItem
+                    + ", mainHand=" + mainHand + ", instabuild=" + instabuild;
+        }
     }
 
     private static BlockPos stoneBeside(TestServerContext server) {

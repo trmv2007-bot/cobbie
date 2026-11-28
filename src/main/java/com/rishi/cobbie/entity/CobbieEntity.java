@@ -1637,6 +1637,12 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		return sb.toString();
 	}
 
+	@Override
+	public void remove(Entity.RemovalReason reason) {
+		interrupt();
+		super.remove(reason);
+	}
+
 	/**
 	 * A dying companion leaves his things behind. Vanilla deletes a mob's inventory, which for a body
 	 * that carries what you gave him is silent data loss.
@@ -2735,14 +2741,23 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	}
 
 	private void closeMiningLease() {
-	    if (miningLease != null) {
+	    try {
+	        if (miningLease != null) {
+	            BlockPos target = mining.snapshot().target();
+	            if (target != null && level() instanceof ServerLevel serverLevel) {
+	                serverLevel.destroyBlockProgress(getId(), target, -1);
+	            }
+	        }
+	    } finally {
 	        try {
-	            miningLease.close();
+	            if (miningLease != null) {
+	                miningLease.close();
+	            }
 	        } finally {
 	            miningLease = null;
+	            miningExpectedBlock = null;
 	        }
 	    }
-	    miningExpectedBlock = null;
 	}
 
 	public MiningController.Snapshot miningSnapshot() {

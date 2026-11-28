@@ -471,6 +471,9 @@ public final class FakeActor {
 	private static FakePlayer place(CobbieEntity body, ServerLevel level, ItemStack held, BlockPos aimAt) {
 		if (level == null) return null;
 		FakePlayer actor = FakePlayer.get(level, PROFILE);
+		if (ACTIVE_LEASES.contains(actor) || actor.isUsingItem()) {
+			throw new IllegalStateException("the Cobbie actor is already in use");
+		}
 		actor.setPos(body.getX(), body.getY(), body.getZ());
 		if (aimAt == null) {
 			actor.setYRot(body.getYRot());
@@ -491,7 +494,11 @@ public final class FakeActor {
 	}
 
 	private static void clearHand(FakePlayer actor) {
-		actor.setItemInHand(InteractionHand.MAIN_HAND, ItemStack.EMPTY);
+		try {
+			actor.stopUsingItem();
+		} finally {
+			actor.setItemInHand(InteractionHand.MAIN_HAND, ItemStack.EMPTY);
+		}
 	}
 
 	private static final java.util.Set<FakePlayer> ACTIVE_LEASES =
