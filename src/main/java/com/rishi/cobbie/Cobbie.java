@@ -39,11 +39,14 @@ public class Cobbie implements ModInitializer {
 						com.rishi.cobbie.net.CobbieSpeechPayload.CODEC);
 		SpawnCobbieCommand.register();
 		CobbieCommands.register();
+		net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents.AFTER_DEATH.register(
+				(living, source) -> com.rishi.cobbie.lifecycle.RespawnController.onDeath(living, source));
 		try {
 			net.fabricmc.fabric.api.message.v1.ServerMessageEvents.CHAT_MESSAGE.register(
 					(message, sender, params) -> CobbieBrain.handleChat(message, sender));
 			ServerTickEvents.END_SERVER_TICK.register(server -> {
 				CobbieBrain.onServerTick(server);
+				com.rishi.cobbie.lifecycle.RespawnController.tick(server);
 				// A companion whose chunk is unloaded does not tick, so a pending portal crossing has to
 				// be driven from here rather than from his own tick.
 				com.rishi.cobbie.entity.CrossDimensionFollow.tick(server);

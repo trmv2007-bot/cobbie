@@ -33,6 +33,7 @@ public final class CobbieGameTests implements FabricClientGameTest {
             new CobbieCapabilityTest(),
             new CobbieAbilitiesTest(),
             new CobbieDeathLootTest(),
+            new CobbieRespawnTest(),
             new CobbieImperativeTest(),
             new CobbiePlanTest(),
             new CobbieStatusTest(),
