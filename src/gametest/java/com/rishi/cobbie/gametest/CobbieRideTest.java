@@ -11,10 +11,13 @@ import net.minecraft.client.gui.screens.worldselection.WorldCreationContext;
 import net.minecraft.client.gui.screens.worldselection.WorldCreationUiState;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.Difficulty;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntitySpawnReason;
 import net.minecraft.world.entity.EntityTypes;
+import net.minecraft.world.entity.player.Input;
+import net.minecraft.world.entity.vehicle.boat.AbstractBoat;
 import net.minecraft.world.entity.vehicle.minecart.AbstractMinecart;
 import net.minecraft.world.entity.vehicle.minecart.NewMinecartBehavior;
 import net.minecraft.world.flag.FeatureFlagSet;
@@ -32,6 +35,7 @@ public final class CobbieRideTest implements FabricClientGameTest {
         boatMountMoveDismount(context);
         boatStopAndTurn(context);
         minecartRailDrive(context);
+        playerDrivenVehiclesKeepVanillaControl(context);
     }
 
     private void boatMountMoveDismount(ClientGameTestContext context) {
@@ -150,15 +154,26 @@ public final class CobbieRideTest implements FabricClientGameTest {
             float yawBefore = yaw(server, fixture.cart());
             BlockPos firstStop = fixture.end().offset(0, 0, 10);
 
-            offer(server, "follow the rails north", new ActionIntent(
+            long curveDriveId = startPlan(server, "follow the rails north", new ActionIntent(
                     ActionVocabulary.DRIVE, "minecart", firstStop.getX(), firstStop.getY(),
-                    firstStop.getZ(), ""));
+                    firstStop.getZ(), ""), false);
+            try {
+                server.waitFor(s -> {
+                    Entity craft = s.overworld().getEntity(fixture.cart().getUUID());
+                    return craft != null && horizontalDistance(craft.position(),
+                            Vec3.atCenterOf(fixture.corner())) < 1.5;
+                }, 200);
+            } catch (Throwable failure) {
+                throw new AssertionError("The minecart never passed the curved rail corner", failure);
+            }
+            awaitPlan(server, curveDriveId, 1200);
+            assertPlanCompleted(server, curveDriveId);
             Vec3 afterCurve = position(server, fixture.cart());
             float yawAfterCurve = yaw(server, fixture.cart());
             float curveTurn = Math.abs(net.minecraft.util.Mth.wrapDegrees(yawAfterCurve - yawBefore));
 
             if (horizontalDistance(before, afterCurve) < 7.0
-                    || afterCurve.z > before.z - 4.0 || curveTurn < 30.0f) {
+                    || afterCurve.z > before.z - 4.0 || curveTurn < 60.0f) {
                 throw new AssertionError("The minecart did not follow the curved rail: "
                         + before + " -> " + afterCurve + ", yaw " + yawBefore + " -> " + yawAfterCurve);
             }
@@ -207,6 +222,96 @@ public final class CobbieRideTest implements FabricClientGameTest {
             System.out.println("[gametest] minecart ok: self-drove around a "
                     + String.format("%.0f", curveTurn)
                     + " degree rail turn, stayed on rails, stopped, and dismounted");
+        }
+    }
+
+    private void playerDrivenVehiclesKeepVanillaControl(ClientGameTestContext context) {
+        try (TestSingleplayerContext world = createVehicleWorld(context)) {
+            CobbieTestSupport.awaitWorld(context);
+            TestServerContext server = world.getServer();
+            CobbieTestSupport.spawn(context, server);
+            BoatFixture boat = spawnBoat(server);
+            CartFixture cart = spawnCart(server);
+
+            float boatYaw = server.computeOnServer(s -> {
+                ServerPlayer owner = CobbieTestSupport.owner(s);
+                Entity craft = s.overworld().getEntity(boat.boat().getUUID());
+                if (!(craft instanceof AbstractBoat boatEntity) || !owner.startRiding(boatEntity)) {
+                    throw new AssertionError("The owner could not take the driving seat of the boat");
+                }
+                owner.setLastClientInput(Input.EMPTY);
+                owner.setYRot(0.0f);
+                boatEntity.setInput(true, false, true, false);
+                return boatEntity.getYRot();
+            });
+            context.waitTicks(10);
+
+            boolean boatUntouched = server.computeOnServer(s -> {
+                ServerPlayer owner = CobbieTestSupport.owner(s);
+                Entity craft = s.overworld().getEntity(boat.boat().getUUID());
+                return craft != null && owner.getVehicle() == craft
+                        && craft.getControllingPassenger() == owner
+                        && Math.abs(net.minecraft.util.Mth.wrapDegrees(craft.getYRot() - boatYaw)) < 0.001f
+                        && craft.getDeltaMovement().horizontalDistance() < 1.0E-9;
+            });
+            if (!boatUntouched) {
+                throw new AssertionError("Cobbie's boat hook changed a player-authoritative boat");
+            }
+            server.computeOnServer(s -> {
+                CobbieTestSupport.owner(s).setLastClientInput(Input.EMPTY);
+                CobbieTestSupport.owner(s).stopRiding();
+                return null;
+            });
+
+            Vec3 cartBefore = server.computeOnServer(s -> {
+                ServerPlayer owner = CobbieTestSupport.owner(s);
+                Entity craft = s.overworld().getEntity(cart.cart().getUUID());
+                if (craft == null || !owner.startRiding(craft)) {
+                    throw new AssertionError("The owner could not take the driving seat of the minecart");
+                }
+                owner.setYRot(-90.0f);
+                owner.setLastClientInput(new Input(true, false, false, false,
+                        false, false, false));
+                return craft.position();
+            });
+            server.computeOnServer(s -> {
+                Entity craft = s.overworld().getEntity(cart.cart().getUUID());
+                if (!(craft instanceof AbstractMinecart minecart)) {
+                    throw new AssertionError("The player minecart fixture disappeared");
+                }
+                ServerPlayer owner = CobbieTestSupport.owner(s);
+                for (int i = 0; i < 40; i++) {
+                    owner.setYRot(-90.0f);
+                    owner.setLastClientInput(new Input(true, false, false, false,
+                            false, false, false));
+                    minecart.getBehavior().tick();
+                }
+                if (craft.getX() <= cartBefore.x + 0.5) {
+                    throw new AssertionError("Vanilla ServerPlayer input no longer drives the minecart");
+                }
+                return null;
+            });
+            Vec3 cartAfter = position(server, cart.cart());
+            if (horizontalDistance(cartBefore, cartAfter) < 0.5) {
+                throw new AssertionError("The player-driven minecart did not move far enough");
+            }
+            boolean cobbieClear = server.computeOnServer(s -> {
+                ServerPlayer owner = CobbieTestSupport.owner(s);
+                CobbieEntity cobbie = CobbieTestSupport.cobbie(s).orElseThrow();
+                return owner.getVehicle() == s.overworld().getEntity(cart.cart().getUUID())
+                        && cobbie.getVehicle() == null;
+            });
+            if (!cobbieClear) {
+                throw new AssertionError("The player-driven cart and Cobbie share vehicle control");
+            }
+            server.computeOnServer(s -> {
+                CobbieTestSupport.owner(s).setLastClientInput(Input.EMPTY);
+                CobbieTestSupport.owner(s).stopRiding();
+                return null;
+            });
+
+            System.out.println("[gametest] vehicle isolation ok: player-first boat and minecart "
+                    + "kept vanilla control");
         }
     }
 
