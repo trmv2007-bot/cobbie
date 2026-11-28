@@ -4168,6 +4168,16 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		return vehicleController.boatInput(boat);
 	}
 
+	public boolean cobbie$controlsMinecart(
+			net.minecraft.world.entity.vehicle.minecart.AbstractMinecart cart) {
+		return vehicleController.controls(cart);
+	}
+
+	public Vec3 cobbie$minecartInput(
+			net.minecraft.world.entity.vehicle.minecart.AbstractMinecart cart) {
+		return vehicleController.minecartInput(cart);
+	}
+
 	public com.rishi.cobbie.task.TaskPlan planById(long id) {
 		return tasks.planById(id);
 	}

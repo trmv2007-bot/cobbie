@@ -15,6 +15,8 @@ import net.minecraft.world.Difficulty;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntitySpawnReason;
 import net.minecraft.world.entity.EntityTypes;
+import net.minecraft.world.entity.vehicle.minecart.AbstractMinecart;
+import net.minecraft.world.entity.vehicle.minecart.NewMinecartBehavior;
 import net.minecraft.world.flag.FeatureFlagSet;
 import net.minecraft.world.flag.FeatureFlags;
 import net.minecraft.world.level.levelgen.presets.WorldPresets;
@@ -29,6 +31,7 @@ public final class CobbieRideTest implements FabricClientGameTest {
     public void runTest(ClientGameTestContext context) {
         boatMountMoveDismount(context);
         boatStopAndTurn(context);
+        minecartRailDrive(context);
     }
 
     private void boatMountMoveDismount(ClientGameTestContext context) {
@@ -128,7 +131,122 @@ public final class CobbieRideTest implements FabricClientGameTest {
         }
     }
 
+    private void minecartRailDrive(ClientGameTestContext context) {
+        try (TestSingleplayerContext world = createVehicleWorld(context)) {
+            CobbieTestSupport.awaitWorld(context);
+            TestServerContext server = world.getServer();
+            CobbieTestSupport.spawn(context, server);
+            CartFixture fixture = spawnCart(server);
+
+            if (!(fixture.cart() instanceof AbstractMinecart cart)
+                    || !(cart.getBehavior() instanceof NewMinecartBehavior)) {
+                throw new AssertionError("The fixture did not enable NewMinecartBehavior: "
+                        + fixture.cart().getClass().getName());
+            }
+
+            offer(server, "get in the minecart",
+                    new ActionIntent(ActionVocabulary.BOARD, "minecart", 0, 0, 0, ""));
+            Vec3 before = position(server, fixture.cart());
+            float yawBefore = yaw(server, fixture.cart());
+            BlockPos firstStop = fixture.end().offset(0, 0, 10);
+
+            offer(server, "follow the rails north", new ActionIntent(
+                    ActionVocabulary.DRIVE, "minecart", firstStop.getX(), firstStop.getY(),
+                    firstStop.getZ(), ""));
+            Vec3 afterCurve = position(server, fixture.cart());
+            float yawAfterCurve = yaw(server, fixture.cart());
+            float curveTurn = Math.abs(net.minecraft.util.Mth.wrapDegrees(yawAfterCurve - yawBefore));
+
+            if (horizontalDistance(before, afterCurve) < 7.0
+                    || afterCurve.z > before.z - 4.0 || curveTurn < 30.0f) {
+                throw new AssertionError("The minecart did not follow the curved rail: "
+                        + before + " -> " + afterCurve + ", yaw " + yawBefore + " -> " + yawAfterCurve);
+            }
+            if (!onRails(server, fixture.cart())) {
+                throw new AssertionError("The driven minecart left the rail fixture");
+            }
+            assertMounted(server, fixture.cart());
+
+            long driveId = startPlan(server, "continue north", new ActionIntent(
+                    ActionVocabulary.DRIVE, "minecart", fixture.end().getX(), fixture.end().getY(),
+                    fixture.end().getZ(), ""), false);
+            try {
+                server.waitFor(s -> {
+                    Entity craft = s.overworld().getEntity(fixture.cart().getUUID());
+                    return craft != null && craft.getDeltaMovement().horizontalDistance() > 0.05;
+                }, 200);
+            } catch (Throwable failure) {
+                throw new AssertionError("The minecart never reached driving speed", failure);
+            }
+
+            long stopId = startPlan(server, "stop the minecart", new ActionIntent(
+                    ActionVocabulary.STOP_VEHICLE, "minecart", 0, 0, 0, ""), true);
+            awaitPlan(server, stopId, 200);
+            assertPlanCompleted(server, stopId);
+            String oldDrive = server.computeOnServer(s -> CobbieTestSupport.cobbie(s).orElseThrow()
+                    .planById(driveId).status().name());
+            if (!"CANCELLED".equals(oldDrive)) {
+                throw new AssertionError("The minecart stop left the old drive able to resume: " + oldDrive);
+            }
+
+            Vec3 stoppedAt = position(server, fixture.cart());
+            context.waitTicks(20);
+            if (horizontalDistance(stoppedAt, position(server, fixture.cart())) > 0.2
+                    || velocity(server, fixture.cart()).horizontalDistance() > 0.01) {
+                throw new AssertionError("The minecart stop did not hold its position");
+            }
+            if (!onRails(server, fixture.cart())) {
+                throw new AssertionError("The stopped minecart is not on rails");
+            }
+            assertMounted(server, fixture.cart());
+
+            offer(server, "get out of the minecart",
+                    new ActionIntent(ActionVocabulary.DISMOUNT, "minecart", 0, 0, 0, ""));
+            assertDismounted(server, fixture.cart());
+
+            System.out.println("[gametest] minecart ok: self-drove around a "
+                    + String.format("%.0f", curveTurn)
+                    + " degree rail turn, stayed on rails, stopped, and dismounted");
+        }
+    }
+
     private record BoatFixture(Entity boat, BlockPos anchor) {}
+
+    private record CartFixture(Entity cart, BlockPos start, BlockPos corner, BlockPos end) {}
+
+    private static CartFixture spawnCart(TestServerContext server) {
+        return server.computeOnServer(s -> {
+            ServerLevel level = s.overworld();
+            BlockPos owner = CobbieTestSupport.owner(s).blockPosition();
+            int x = owner.getX();
+            int y = owner.getY() - 1;
+            int z = owner.getZ() - 5;
+
+            CobbieTestSupport.command(s, "fill " + (x - 2) + " " + y + " " + z + " "
+                    + (x + 9) + " " + y + " " + z + " minecraft:rail[shape=east_west]");
+            CobbieTestSupport.command(s, "setblock " + (x + 10) + " " + y + " " + z
+                    + " minecraft:rail[shape=north_east]");
+            CobbieTestSupport.command(s, "fill " + (x + 10) + " " + y + " " + (z - 1) + " "
+                    + (x + 10) + " " + y + " " + (z - 20)
+                    + " minecraft:rail[shape=north_south]");
+
+            Entity cart = EntityTypes.MINECART.create(level, EntitySpawnReason.COMMAND);
+            if (cart == null) throw new AssertionError("The world refused to create a minecart");
+            cart.setPos(x + 1.5, y + 1.0, z + 0.5);
+            cart.setDeltaMovement(Vec3.ZERO);
+            if (!level.addFreshEntity(cart)) throw new AssertionError("The world refused the cart fixture");
+
+            return new CartFixture(cart, cart.blockPosition(), new BlockPos(x + 10, y, z),
+                    new BlockPos(x + 10, y, z - 20));
+        });
+    }
+
+    private static boolean onRails(TestServerContext server, Entity vehicle) {
+        return server.computeOnServer(s -> {
+            Entity current = s.overworld().getEntity(vehicle.getUUID());
+            return current instanceof AbstractMinecart cart && cart.isOnRails();
+        });
+    }
 
     private static TestSingleplayerContext createVehicleWorld(ClientGameTestContext context) {
         return context.worldBuilder()
