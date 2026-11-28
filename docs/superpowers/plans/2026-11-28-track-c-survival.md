@@ -1031,14 +1031,11 @@ with:
 if (foodLevel() <= EAT_AT && !body.canPrepareRawFood()) tryEat();
 ```
 
-Add the field beside `hunger` in `CobbieEntity` and the public query beside the other hunger methods:
+Add the public query beside the other hunger methods. `FoodPreparation` is a static utility with a private constructor, so do not add an instance field:
 
 ```java
-private final com.rishi.cobbie.survival.FoodPreparation foodPreparation =
-        new com.rishi.cobbie.survival.FoodPreparation();
-
 public boolean canPrepareRawFood() {
-    return foodPreparation.canPrepareRawFood(this);
+    return com.rishi.cobbie.survival.FoodPreparation.canPrepareRawFood(this);
 }
 ```
 
