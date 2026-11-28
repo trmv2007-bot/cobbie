@@ -4,7 +4,7 @@
 
 **Goal:** Turn every cheap unproven parity path into a named gametest fact and make potion-effect/thorns transitions visible through Cobbie's throttled narrator.
 
-**Architecture:** Existing item/block verbs remain unchanged except sugar cane's support gate, which delegates to vanilla `BlockState.canSurvive`. New gametests assert world or body receipts. Effect and thorns hooks feed the existing `Narrator` queue; no per-tick chat spam is introduced.
+**Architecture:** Existing item/block verbs remain unchanged except the generic support gate, which delegates to vanilla `BlockState.canSurvive`. New gametests assert world or body receipts. Effect and thorns hooks feed the existing `Narrator` queue; no per-tick chat spam is introduced.
 
 **Tech Stack:** Java 25, Fabric 26.3, Fabric entity events, JUnit 5, Fabric client gametests.
 
@@ -21,7 +21,7 @@
 
 ---
 
-### Task D2.1: Use vanilla survival rules for sugar cane placement
+### Task D2.1: Use vanilla survival rules for hanging-vine placement
 
 **Files:**
 
@@ -31,14 +31,15 @@
 **Interfaces:**
 
 - Consumes: `BlockState.canSurvive(Level, BlockPos)` and existing `placementRefusal`.
-- Produces: placement acceptance that matches vanilla for adjacent-water sugar cane.
+- Produces: placement acceptance that matches vanilla for a vine hanging from side support.
 
 - [ ] **Step 1: Add a failing placement oracle case**
 
-Add a case that places water adjacent to the target, leaves the block below the target air, asks vanilla
-`Blocks.SUGAR_CANE.defaultBlockState().canSurvive(level, target)`, and only proceeds when vanilla returns
-true. Offer a `PLACE` plan for `minecraft:sugar_cane`; assert the target becomes sugar cane. The current
-hardcoded below-block gate refuses this valid vanilla case.
+Add a case that leaves the block below the target air, places stone on one horizontal side, asks vanilla
+`Blocks.VINE.defaultBlockState().canSurvive(level, target)`, and only proceeds when vanilla returns true.
+Offer a `PLACE` plan for `minecraft:vine`; assert the target becomes a vine. The current hardcoded
+below-block gate refuses this valid vanilla case. Minecraft 26.3 sugar cane cannot be used for this
+red because its own `canSurvive` also requires a supporting block below.
 
 - [ ] **Step 2: Verify red**
 
@@ -46,7 +47,7 @@ hardcoded below-block gate refuses this valid vanilla case.
 JAVA_HOME=C:/Users/rishi/jdk25 ./gradlew runClientGameTest -PcobbieTests=BlockState --no-build-cache --rerun-tasks
 ```
 
-Expected: the new sugar-cane case fails with `nothing to support a block`.
+Expected: the new hanging-vine case fails with `nothing to support a block`.
 
 - [ ] **Step 3: Replace the support heuristic**
 
@@ -62,7 +63,7 @@ Keep the world-border, occupancy, reach, and `supportComing` behavior unchanged.
 
 - [ ] **Step 4: Verify green**
 
-Run `BlockState` again and require the vanilla-oracle sugar-cane case plus all existing placement cases to pass.
+Run `BlockState` again and require the vanilla-oracle hanging-vine case plus all existing placement cases to pass.
 
 ### Task D2.2: Prove the remaining cheap item and placement paths
 
