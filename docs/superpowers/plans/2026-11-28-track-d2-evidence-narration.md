@@ -21,7 +21,7 @@
 
 ---
 
-### Task D2.1: Use vanilla survival rules for hanging-vine placement
+### Task D2.1: Use vanilla survival rules for hanging-lantern placement
 
 **Files:**
 
@@ -31,15 +31,16 @@
 **Interfaces:**
 
 - Consumes: `BlockState.canSurvive(Level, BlockPos)` and existing `placementRefusal`.
-- Produces: placement acceptance that matches vanilla for a vine hanging from side support.
+- Produces: placement acceptance that matches vanilla for a lantern hanging from the ceiling.
 
 - [ ] **Step 1: Add a failing placement oracle case**
 
-Add a case that leaves the block below the target air, places stone on one horizontal side, asks vanilla
-`Blocks.VINE.defaultBlockState().canSurvive(level, target)`, and only proceeds when vanilla returns true.
-Offer a `PLACE` plan for `minecraft:vine`; assert the target becomes a vine. The current hardcoded
-below-block gate refuses this valid vanilla case. Minecraft 26.3 sugar cane cannot be used for this
-red because its own `canSurvive` also requires a supporting block below.
+Add a case that leaves the block below the target air, places stone on the ceiling, asks vanilla
+`Blocks.LANTERN.defaultBlockState().canSurvive(level, target)`, and only proceeds when vanilla returns
+true. Offer a `PLACE` plan for `minecraft:lantern`; assert the target becomes a lantern. The current
+hardcoded below-block gate refuses this valid vanilla case. Minecraft 26.3 sugar cane cannot be used for
+this red because its own `canSurvive` also requires a supporting block below; a default vine has no
+attached face and likewise cannot prove the generic gate.
 
 - [ ] **Step 2: Verify red**
 
@@ -47,7 +48,7 @@ red because its own `canSurvive` also requires a supporting block below.
 JAVA_HOME=C:/Users/rishi/jdk25 ./gradlew runClientGameTest -PcobbieTests=BlockState --no-build-cache --rerun-tasks
 ```
 
-Expected: the new hanging-vine case fails with `nothing to support a block`.
+Expected: the new hanging-lantern case fails with `nothing to support a block`.
 
 - [ ] **Step 3: Replace the support heuristic**
 
@@ -55,15 +56,28 @@ Expected: the new hanging-vine case fails with `nothing to support a block`.
 if (!supportComing && !NO_SUPPORT_NEEDED.contains(wanted.getBlock())) {
     BlockPos below = pos.below();
     if (!level().isLoaded(below)) return "the ground under " + describe(pos) + " is not loaded";
-    if (!wanted.canSurvive(level(), pos)) return "that block cannot survive at " + describe(pos);
+    if (!wanted.canSurvive(level(), pos) && !canSurviveAsAnyState(wanted, pos)) {
+        return "that block cannot survive at " + describe(pos);
+    }
 }
 ```
 
-Keep the world-border, occupancy, reach, and `supportComing` behavior unchanged.
+The click chooses orientation, so a default state that cannot survive does not prove every state cannot.
+`canSurviveAsAnyState` asks vanilla about each state in the block's state definition and returns true on
+the first survivable orientation. Keep world-border, occupancy, reach, and `supportComing` behavior unchanged.
+
+```java
+private boolean canSurviveAsAnyState(BlockState wanted, BlockPos pos) {
+    for (BlockState state : wanted.getBlock().getStateDefinition().getPossibleStates()) {
+        if (state.canSurvive(level(), pos)) return true;
+    }
+    return false;
+}
+```
 
 - [ ] **Step 4: Verify green**
 
-Run `BlockState` again and require the vanilla-oracle hanging-vine case plus all existing placement cases to pass.
+Run `BlockState` again and require the vanilla-oracle hanging-lantern case plus all existing placement cases to pass.
 
 ### Task D2.2: Prove the remaining cheap item and placement paths
 
