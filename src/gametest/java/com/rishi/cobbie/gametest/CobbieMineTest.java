@@ -8,9 +8,14 @@ import net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestSingleplayerContext;
 import net.minecraft.client.gui.screens.worldselection.WorldCreationUiState;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.core.registries.Registries;
 import net.minecraft.world.Difficulty;
 import net.minecraft.world.entity.Mob;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.item.enchantment.Enchantments;
+import net.minecraft.world.item.enchantment.ItemEnchantments;
 import net.minecraft.world.level.block.Blocks;
 
 import java.util.List;
@@ -105,9 +110,57 @@ public final class CobbieMineTest implements FabricClientGameTest {
                 throw new AssertionError("Block was mined from " + distance + " blocks away");
             }
 
+            // Stage 3: the same world receipt with an enchanted tool. Silk Touch must put stone in
+            // the bag, not cobblestone, and the mined square must be air.
+            BlockPos silkTarget = target.offset(2, 0, 0);
+            int stoneBefore = carried(server, "minecraft:stone");
+            int cobblestoneBefore = carried(server, "minecraft:cobblestone");
+            server.computeOnServer(s -> {
+                CobbieTestSupport.command(s, "setblock " + silkTarget.getX() + " " + silkTarget.getY()
+                        + " " + silkTarget.getZ() + " minecraft:stone");
+                ItemStack pickaxe = new ItemStack(Items.DIAMOND_PICKAXE, 1);
+                ItemEnchantments.Mutable enchants = new ItemEnchantments.Mutable(ItemEnchantments.EMPTY);
+                enchants.set(s.registryAccess().lookupOrThrow(Registries.ENCHANTMENT)
+                        .getOrThrow(Enchantments.SILK_TOUCH), 1);
+                pickaxe.set(DataComponents.ENCHANTMENTS, enchants.toImmutable());
+                CobbieTestSupport.cobbie(s).orElseThrow().addItem(pickaxe);
+                return null;
+            });
+            if (!server.computeOnServer(s -> s.overworld().getBlockState(silkTarget).is(Blocks.STONE))) {
+                throw new AssertionError("Test setup failed: no silk-touch stone at " + silkTarget);
+            }
+            String silkRefusal = server.computeOnServer(s -> CobbieTestSupport.cobbie(s).orElseThrow()
+                    .offerPlan("mine the stone with silk touch",
+                            List.of(new ActionIntent(ActionVocabulary.MINE, Items.STONE.toString(),
+                                    silkTarget.getX(), silkTarget.getY(), silkTarget.getZ(), ""))));
+            if (silkRefusal != null) throw new AssertionError("Silk-touch mine plan refused: " + silkRefusal);
+            try {
+                server.waitFor(s -> s.overworld().getBlockState(silkTarget).isAir(), 900);
+            } catch (Throwable t) {
+                throw new AssertionError("Silk-touch stone at " + silkTarget + " was not mined. "
+                        + diagnostics(server), t);
+            }
+            CobbieTestSupport.awaitPlanSettled(server, 400);
+            int stoneAfter = carried(server, "minecraft:stone");
+            int cobblestoneAfter = carried(server, "minecraft:cobblestone");
+            if (stoneAfter != stoneBefore + 1) {
+                throw new AssertionError("Silk Touch should add exactly one stone: " + stoneBefore
+                        + " -> " + stoneAfter + "; " + diagnostics(server));
+            }
+            if (cobblestoneAfter != cobblestoneBefore) {
+                throw new AssertionError("Silk Touch must not drop cobblestone: " + cobblestoneBefore
+                        + " -> " + cobblestoneAfter + "; " + diagnostics(server));
+            }
+
             System.out.println("[gametest] mine ok: block at " + target.toShortString()
-                    + " broke, final distance=" + String.format("%.2f", distance));
+                    + " broke, final distance=" + String.format("%.2f", distance)
+                    + "; silk touch put stone in the bag and left " + silkTarget.toShortString() + " air");
         }
+    }
+
+    private static int carried(TestServerContext server, String id) {
+        return server.computeOnServer(s -> CobbieTestSupport.cobbie(s)
+                .map(cobbie -> cobbie.countItem(id)).orElse(-1));
     }
 
     private static String diagnostics(TestServerContext server) {

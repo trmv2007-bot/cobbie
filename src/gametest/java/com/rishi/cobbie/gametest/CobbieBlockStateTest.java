@@ -14,7 +14,9 @@ import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.SlabBlock;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.SlabType;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -110,13 +112,118 @@ public final class CobbieBlockStateTest implements FabricClientGameTest {
             // 10. The control: a block with no state at all, so "nothing to assert" is proved rather
             //     than assumed, and the stack still shrinks by exactly one.
             expect(server, lanes, "dirt", Items.DIRT, "minecraft:dirt", Map.of(), true);
+            saplingPlacementShrinksBag(server, lanes);
+            doubleSlabMerges(server, lanes);
+            expect(server, lanes, "sunflower", Items.SUNFLOWER, "minecraft:sunflower",
+                    Map.of("half", "lower"), true);
             hangingLanternUsesVanillaSurvivalRules(server);
+            wallSignUsesAlternateBlockSurvival(server);
+            unsupportedAttachedBlocksAreRefused(server);
 
             System.out.println("[gametest] blockstate ok: " + lanes.count
                     + " placements match the owner's own right-click, property by property"
                     + " (stairs, slab, torch on floor and on wall, ladder, door both halves, bed both"
-                    + " halves, sign, chest, dirt, hanging lantern)");
+                    + " halves, sign, chest, dirt, oak sapling, double slab, sunflower both halves,"
+                    + " hanging lantern, wall sign)");
         }
+    }
+
+    private static void saplingPlacementShrinksBag(TestServerContext server, Lanes lanes) {
+        CobbieTestSupport.Spot subject = lanes.next(server, true, false);
+        CobbieTestSupport.Spot oracle = subject.moved(Lanes.OracleDistance, 0);
+        BlockState byPlayer = CobbieTestSupport.playerUseOnBlock(server, oracle, Items.OAK_SAPLING);
+        if (byPlayer.isAir()) {
+            throw new AssertionError("oak sapling: the owner's own right-click placed nothing at "
+                    + oracle.square() + " either, so this case cannot be measured");
+        }
+        int before = carried(server, "minecraft:oak_sapling");
+        server.computeOnServer(s -> {
+            CobbieTestSupport.cobbie(s).orElseThrow().addItem(new ItemStack(Items.OAK_SAPLING, 2));
+            return null;
+        });
+        int stocked = carried(server, "minecraft:oak_sapling");
+        if (stocked != before + 2) {
+            throw new AssertionError("oak sapling fixture expected " + (before + 2)
+                    + " saplings, got " + stocked);
+        }
+        CobbieTestSupport.stand(server, subject.feet());
+        String refusal = CobbieTestSupport.offerPlace(server, subject.square(), Items.OAK_SAPLING);
+        if (refusal != null) throw new AssertionError("oak sapling: the plan was refused — " + refusal);
+        try {
+            server.waitFor(s -> s.overworld().getBlockState(subject.square()).is(Blocks.OAK_SAPLING), 400);
+        } catch (Throwable ignored) {
+            // the state and plan report below carry the failure
+        }
+        CobbieTestSupport.awaitPlanSettled(server, 400);
+        BlockState placed = server.computeOnServer(s -> s.overworld().getBlockState(subject.square()));
+        if (!placed.is(Blocks.OAK_SAPLING)) {
+            throw new AssertionError("oak sapling: nothing was placed at " + subject.square() + ". "
+                    + CobbieTestSupport.lastReport(server));
+        }
+        if (!placed.equals(byPlayer)) {
+            throw new AssertionError("oak sapling: a player standing where he stood gets "
+                    + CobbieTestSupport.stateText(byPlayer) + ", and he built "
+                    + CobbieTestSupport.stateText(placed) + ". " + CobbieTestSupport.lastReport(server));
+        }
+        String text = server.computeOnServer(s -> CobbieTestSupport.stateText(
+                s.overworld().getBlockState(subject.square())));
+        if (!text.contains("stage=0")) {
+            throw new AssertionError("oak sapling: " + subject.square() + " should read stage=0 and reads "
+                    + text);
+        }
+        int after = carried(server, "minecraft:oak_sapling");
+        if (after != stocked - 1) {
+            throw new AssertionError("oak sapling placed but the stack went from " + stocked + " to " + after);
+        }
+        lanes.count++;
+    }
+
+    private static void doubleSlabMerges(TestServerContext server, Lanes lanes) {
+        CobbieTestSupport.Spot subject = lanes.next(server, true, false);
+        CobbieTestSupport.Spot oracle = subject.moved(Lanes.OracleDistance, 0);
+        CobbieTestSupport.placedLikeAPlayer(server, "stone slab", Items.STONE_SLAB, subject, oracle,
+                "minecraft:stone_slab", Map.of("type", "bottom"));
+        lanes.count++;
+
+        int before = carried(server, "minecraft:stone_slab");
+        server.computeOnServer(s -> {
+            CobbieTestSupport.cobbie(s).orElseThrow().addItem(new ItemStack(Items.STONE_SLAB, 1));
+            return null;
+        });
+        int stocked = carried(server, "minecraft:stone_slab");
+        if (stocked != before + 1) {
+            throw new AssertionError("second-slab fixture expected " + (before + 1)
+                    + " stone slabs, got " + stocked);
+        }
+        CobbieTestSupport.stand(server, subject.feet());
+        String refusal = CobbieTestSupport.offerPlace(server, subject.square(), Items.STONE_SLAB);
+        if (refusal != null) {
+            throw new AssertionError("second slab on the same square was refused — " + refusal);
+        }
+        try {
+            server.waitFor(s -> {
+                BlockState state = s.overworld().getBlockState(subject.square());
+                return state.is(Blocks.STONE_SLAB) && state.getValue(SlabBlock.TYPE) == SlabType.DOUBLE;
+            }, 400);
+        } catch (Throwable t) {
+            throw new AssertionError("two slabs did not become a double slab at " + subject.square()
+                    + ": " + CobbieTestSupport.lastReport(server), t);
+        }
+        CobbieTestSupport.awaitPlanSettled(server, 400);
+        BlockState placed = server.computeOnServer(s -> s.overworld().getBlockState(subject.square()));
+        if (!placed.is(Blocks.STONE_SLAB) || placed.getValue(SlabBlock.TYPE) != SlabType.DOUBLE) {
+            throw new AssertionError("second slab left " + CobbieTestSupport.stateText(placed)
+                    + " instead of minecraft:stone_slab[type=double]");
+        }
+        int after = carried(server, "minecraft:stone_slab");
+        if (after != stocked - 1) {
+            throw new AssertionError("double slab placed but the stack went from " + stocked + " to " + after);
+        }
+    }
+
+    private static int carried(TestServerContext server, String id) {
+        return server.computeOnServer(s -> CobbieTestSupport.cobbie(s)
+                .map(cobbie -> cobbie.countItem(id)).orElse(-1));
     }
 
     private static void hangingLanternUsesVanillaSurvivalRules(TestServerContext server) {
@@ -161,6 +268,53 @@ public final class CobbieBlockStateTest implements FabricClientGameTest {
         if (!server.computeOnServer(s -> s.overworld().getBlockState(target).is(Blocks.LANTERN))) {
             throw new AssertionError("Vanilla-valid lantern did not appear at " + target);
         }
+    }
+
+    private static void wallSignUsesAlternateBlockSurvival(TestServerContext server) {
+        BlockPos target = server.computeOnServer(s -> {
+            CobbieEntity cobbie = CobbieTestSupport.cobbie(s).orElseThrow();
+            for (net.minecraft.core.Direction direction : List.of(net.minecraft.core.Direction.EAST,
+                    net.minecraft.core.Direction.WEST, net.minecraft.core.Direction.NORTH,
+                    net.minecraft.core.Direction.SOUTH)) {
+                BlockPos candidate = cobbie.blockPosition().relative(direction, 2);
+                for (BlockPos clearing : List.of(candidate, candidate.below(), candidate.above())) {
+                    s.overworld().setBlockAndUpdate(clearing, Blocks.AIR.defaultBlockState());
+                }
+                s.overworld().setBlockAndUpdate(candidate.south(), Blocks.STONE.defaultBlockState());
+                if (Blocks.OAK_WALL_SIGN.defaultBlockState().canSurvive(s.overworld(), candidate)) {
+                    cobbie.addItem(new ItemStack(Items.OAK_SIGN, 1));
+                    return candidate;
+                }
+            }
+            throw new AssertionError("Could not build a vanilla-valid wall sign fixture");
+        });
+        String refusal = server.computeOnServer(s -> CobbieTestSupport.cobbie(s).orElseThrow()
+                .offerPlan("place a wall sign", List.of(new ActionIntent(
+                        ActionVocabulary.PLACE, "minecraft:oak_sign", target.getX(), target.getY(),
+                        target.getZ(), ""))));
+        if (refusal != null) throw new AssertionError("Vanilla-valid wall sign was refused: " + refusal);
+        CobbieTestSupport.awaitPlanSettled(server, 120);
+        if (!server.computeOnServer(s -> s.overworld().getBlockState(target).is(Blocks.OAK_WALL_SIGN))) {
+            throw new AssertionError("The sign item did not place its vanilla wall variant: "
+                    + CobbieTestSupport.lastReport(server));
+        }
+    }
+
+    private static void unsupportedAttachedBlocksAreRefused(TestServerContext server) {
+        server.computeOnServer(s -> {
+            CobbieEntity cobbie = CobbieTestSupport.cobbie(s).orElseThrow();
+            BlockPos target = cobbie.blockPosition().east(2);
+            for (BlockPos clearing : List.of(target, target.below(), target.above(), target.north(),
+                    target.south(), target.east(), target.west())) {
+                s.overworld().setBlockAndUpdate(clearing, Blocks.AIR.defaultBlockState());
+            }
+            cobbie.addItem(new ItemStack(Items.LADDER, 1));
+            cobbie.addItem(new ItemStack(Items.LANTERN, 1));
+            if (cobbie.canPlace("minecraft:ladder", target) || cobbie.canPlace("minecraft:lantern", target)) {
+                throw new AssertionError("Unsupported attached blocks passed placement preflight");
+            }
+            return null;
+        });
     }
 
     /** Lanes of clear ground, allocated one per case, so no two cases share a square or a neighbour. */
@@ -227,6 +381,15 @@ public final class CobbieBlockStateTest implements FabricClientGameTest {
                     throw new AssertionError(what + ": " + beside + " should read " + property.getKey() + "="
                             + property.getValue() + " and reads " + text);
                 }
+            }
+        }
+        if (blockId.equals("minecraft:sunflower")) {
+            BlockPos upper = subject.square().above();
+            String text = server.computeOnServer(s -> CobbieTestSupport.stateText(
+                    s.overworld().getBlockState(upper)));
+            if (!text.startsWith(blockId) || !text.contains("half=upper")) {
+                throw new AssertionError(what + ": " + upper + " should read " + blockId
+                        + "[half=upper] and reads " + text);
             }
         }
     }

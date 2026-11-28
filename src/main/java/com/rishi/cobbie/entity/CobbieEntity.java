@@ -70,6 +70,8 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.SlabBlock;
+import net.minecraft.world.level.block.state.properties.SlabType;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.entity.AbstractFurnaceBlockEntity;
@@ -226,10 +228,9 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 			Blocks.CHAIN_COMMAND_BLOCK, Blocks.REPEATING_COMMAND_BLOCK, Blocks.JIGSAW,
 			Blocks.END_PORTAL_FRAME);
 
-	/** Blocks that legitimately hang off a wall or lie on the floor. */
+	/** Torches may select their wall variant from the clicked face. */
 	private static final Set<Block> NO_SUPPORT_NEEDED = Set.of(
-			Blocks.TORCH, Blocks.WALL_TORCH, Blocks.SOUL_TORCH, Blocks.LADDER, Blocks.SNOW,
-			Blocks.TRIPWIRE_HOOK, Blocks.LEVER);
+			Blocks.TORCH, Blocks.WALL_TORCH, Blocks.SOUL_TORCH, Blocks.SOUL_WALL_TORCH);
 
 	/** Saved with the entity. ItemStack.OPTIONAL_CODEC tolerates empty slots. */
 	private static final Codec<List<ItemStack>> ITEM_LIST = ItemStack.OPTIONAL_CODEC.listOf();
@@ -1021,9 +1022,11 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 				if (wanted == null) yield StepCheck.unknown("i do not know a block called " + intent.target());
 				BlockState standing = level().getBlockState(pos);
 				if (standing.is(wanted.getBlock())) {
-					yield StepCheck.satisfied("the " + blockId(wanted) + " is already standing at " + describe(pos));
+					yield canMergeSlab(standing, wanted)
+							? StepCheck.ready()
+							: StepCheck.satisfied("the " + blockId(wanted) + " is already standing at " + describe(pos));
 				}
-				yield !standing.isAir() && !standing.canBeReplaced()
+				yield !standing.isAir() && !standing.canBeReplaced() && !canMergeSlab(standing, wanted)
 						? StepCheck.broken(describe(pos) + " is " + blockId(standing) + " now, where i was going to build")
 						: StepCheck.ready();
 			}
@@ -5090,6 +5093,18 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 
 	/** The nearest living thing of a named type that it is sane to point an item at. */
 	private LivingEntity namedEntity(String raw) {
+		if (raw == null || raw.isBlank()) return null;
+		try {
+			UUID id = UUID.fromString(raw.trim());
+			Entity exact = level().getEntity(id);
+			if (exact instanceof LivingEntity other && other != this && !(other instanceof Player)
+					&& other.isAlive() && other.distanceToSqr(this) <= ENTITY_USE_REACH * ENTITY_USE_REACH) {
+				return other;
+			}
+			return null;
+		} catch (IllegalArgumentException notUuid) {
+			// A registry id such as "minecraft:cat" is the other accepted form.
+		}
 		Identifier id = entityId(raw);
 		if (id == null) return null;
 		EntityType<?> type = BuiltInRegistries.ENTITY_TYPE.getOptional(id).orElse(null);
@@ -5533,6 +5548,11 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		return placeBlock(intent.target(), pos);
 	}
 
+	private static boolean canMergeSlab(BlockState standing, BlockState wanted) {
+		return standing.is(wanted.getBlock()) && standing.getBlock() instanceof SlabBlock
+				&& standing.getValue(SlabBlock.TYPE) != SlabType.DOUBLE;
+	}
+
 	/**
 	 * Validated in the order the mission demands: permissions (checked by the caller), border,
 	 * loaded chunk, reach, replacement rules, support, collision, materials.
@@ -5561,10 +5581,13 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 			return "I would be standing there";
 		}
 		BlockState existing = level().getBlockState(pos);
-		if (!existing.isAir() && !existing.canBeReplaced()) {
+		if (!existing.isAir() && !existing.canBeReplaced() && !canMergeSlab(existing, wanted)) {
 			return describe(pos) + " is occupied by " + blockId(existing);
 		}
-		if (!supportComing && !NO_SUPPORT_NEEDED.contains(wanted.getBlock())) {
+		// A standing sign item may place its wall block, which is absent from this state definition.
+		boolean selectsAlternateBlock = wanted.getBlock().asItem()
+				instanceof net.minecraft.world.item.StandingAndWallBlockItem;
+		if (!supportComing && !selectsAlternateBlock && !NO_SUPPORT_NEEDED.contains(wanted.getBlock())) {
 			BlockPos below = pos.below();
 			if (!level().isLoaded(below)) return "the ground under " + describe(pos) + " is not loaded";
 			if (!wanted.canSurvive(level(), pos) && !canSurviveAsAnyState(wanted, pos)) {

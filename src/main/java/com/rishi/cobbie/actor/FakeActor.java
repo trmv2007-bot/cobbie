@@ -170,7 +170,7 @@ public final class FakeActor {
 		FakePlayer actor = place(body, level, held, pos);
 		try {
 			BlockState before = level.getBlockState(pos);
-			for (BlockHitResult where : clicksFor(level, pos, body)) {
+			for (BlockHitResult where : clicksFor(level, pos, body, held)) {
 				InteractionResult result = actor.gameMode.useItemOn(actor, level,
 						actor.getItemInHand(InteractionHand.MAIN_HAND), InteractionHand.MAIN_HAND, where);
 				ItemStack left = actor.getItemInHand(InteractionHand.MAIN_HAND).copy();
@@ -190,10 +190,13 @@ public final class FakeActor {
 	 * game would replace sends the block to the square beside it rather than this one — which would
 	 * make a placement report success over a block that landed somewhere he was not asked to build.
 	 */
-	private static java.util.List<BlockHitResult> clicksFor(ServerLevel level, BlockPos pos, CobbieEntity body) {
+	private static java.util.List<BlockHitResult> clicksFor(ServerLevel level, BlockPos pos,
+	                                                       CobbieEntity body, ItemStack held) {
 		java.util.List<BlockHitResult> clicks = new java.util.ArrayList<>();
 		BlockState at = level.getBlockState(pos);
-		if (!at.isAir() && at.canBeReplaced()) clicks.add(clickOn(pos, Direction.UP));
+		if (!at.isAir() && (at.canBeReplaced() || canMergeSlab(at, held))) {
+			clicks.add(clickOn(pos, Direction.UP));
+		}
 		if (solid(level, pos.below())) clicks.add(clickOn(pos.below(), Direction.UP));
 		java.util.List<Direction> sides = new java.util.ArrayList<>(
 				java.util.List.of(Direction.NORTH, Direction.SOUTH, Direction.EAST, Direction.WEST));
@@ -206,6 +209,14 @@ public final class FakeActor {
 		}
 		if (solid(level, pos.above())) clicks.add(clickOn(pos.above(), Direction.DOWN));
 		return clicks;
+	}
+
+	private static boolean canMergeSlab(BlockState at, ItemStack held) {
+		return at.getBlock() instanceof net.minecraft.world.level.block.SlabBlock
+				&& at.getValue(net.minecraft.world.level.block.SlabBlock.TYPE)
+						!= net.minecraft.world.level.block.state.properties.SlabType.DOUBLE
+				&& held.getItem() instanceof net.minecraft.world.item.BlockItem item
+				&& item.getBlock() == at.getBlock();
 	}
 
 	private static boolean solid(ServerLevel level, BlockPos pos) {
