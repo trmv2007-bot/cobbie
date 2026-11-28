@@ -5567,12 +5567,22 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		if (!supportComing && !NO_SUPPORT_NEEDED.contains(wanted.getBlock())) {
 			BlockPos below = pos.below();
 			if (!level().isLoaded(below)) return "the ground under " + describe(pos) + " is not loaded";
-			if (level().getBlockState(below).isAir()) return "nothing to support a block at " + describe(pos);
+			if (!wanted.canSurvive(level(), pos) && !canSurviveAsAnyState(wanted, pos)) {
+				return "that block cannot survive at " + describe(pos);
+			}
 		}
 		List<LivingEntity> occupants = level().getEntitiesOfClass(LivingEntity.class, new AABB(pos),
 				e -> e.isAlive() && e != this);
 		if (!occupants.isEmpty()) return "something is standing in " + describe(pos);
 		return null;
+	}
+
+	/** The click chooses orientation, so the default state is not always the state that will be placed. */
+	private boolean canSurviveAsAnyState(BlockState wanted, BlockPos pos) {
+		for (BlockState state : wanted.getBlock().getStateDefinition().getPossibleStates()) {
+			if (state.canSurvive(level(), pos)) return true;
+		}
+		return false;
 	}
 
 	/**

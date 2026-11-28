@@ -1,5 +1,8 @@
 package com.rishi.cobbie.gametest;
 
+import com.rishi.cobbie.action.ActionIntent;
+import com.rishi.cobbie.action.ActionVocabulary;
+import com.rishi.cobbie.entity.CobbieEntity;
 import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext;
@@ -10,9 +13,11 @@ import net.minecraft.world.Difficulty;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -105,11 +110,56 @@ public final class CobbieBlockStateTest implements FabricClientGameTest {
             // 10. The control: a block with no state at all, so "nothing to assert" is proved rather
             //     than assumed, and the stack still shrinks by exactly one.
             expect(server, lanes, "dirt", Items.DIRT, "minecraft:dirt", Map.of(), true);
+            hangingLanternUsesVanillaSurvivalRules(server);
 
             System.out.println("[gametest] blockstate ok: " + lanes.count
                     + " placements match the owner's own right-click, property by property"
                     + " (stairs, slab, torch on floor and on wall, ladder, door both halves, bed both"
-                    + " halves, sign, chest, dirt)");
+                    + " halves, sign, chest, dirt, hanging lantern)");
+        }
+    }
+
+    private static void hangingLanternUsesVanillaSurvivalRules(TestServerContext server) {
+        BlockPos target = server.computeOnServer(s -> {
+            CobbieEntity cobbie = CobbieTestSupport.cobbie(s).orElseThrow();
+            for (net.minecraft.core.Direction direction : List.of(net.minecraft.core.Direction.EAST,
+                    net.minecraft.core.Direction.WEST, net.minecraft.core.Direction.NORTH,
+                    net.minecraft.core.Direction.SOUTH)) {
+                BlockPos candidate = cobbie.blockPosition().relative(direction, 2);
+                for (BlockPos clearing : List.of(candidate, candidate.below())) {
+                    s.overworld().setBlockAndUpdate(clearing, Blocks.AIR.defaultBlockState());
+                }
+                BlockPos support = candidate.above();
+                s.overworld().setBlockAndUpdate(support, Blocks.STONE.defaultBlockState());
+                var lantern = Blocks.LANTERN.defaultBlockState().setValue(
+                        net.minecraft.world.level.block.LanternBlock.HANGING, true);
+                if (lantern.canSurvive(s.overworld(), candidate)) {
+                    cobbie.addItem(new ItemStack(Items.LANTERN, 1));
+                    return candidate;
+                }
+            }
+            throw new AssertionError("Could not build a vanilla-valid hanging lantern fixture");
+        });
+        String refusal = server.computeOnServer(s -> CobbieTestSupport.cobbie(s).orElseThrow()
+                .offerPlan("place a hanging lantern", List.of(new ActionIntent(
+                        ActionVocabulary.PLACE, "minecraft:lantern", target.getX(), target.getY(),
+                        target.getZ(), ""))));
+        if (refusal != null) throw new AssertionError("Vanilla-valid lantern was refused: " + refusal);
+        try {
+            server.waitFor(s -> {
+                var plan = CobbieTestSupport.cobbie(s).orElseThrow().lastPlan();
+                return plan != null && plan.isFinished();
+            }, 120);
+        } catch (Throwable failure) {
+            throw new AssertionError("Lantern placement did not settle", failure);
+        }
+        String state = server.computeOnServer(s -> {
+            var plan = CobbieTestSupport.cobbie(s).orElseThrow().lastPlan();
+            return plan.status() + ": " + plan.report();
+        });
+        if (!state.startsWith("COMPLETED")) throw new AssertionError("Lantern placement failed: " + state);
+        if (!server.computeOnServer(s -> s.overworld().getBlockState(target).is(Blocks.LANTERN))) {
+            throw new AssertionError("Vanilla-valid lantern did not appear at " + target);
         }
     }
 
