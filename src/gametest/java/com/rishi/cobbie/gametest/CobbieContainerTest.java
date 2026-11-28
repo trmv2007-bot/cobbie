@@ -3,6 +3,7 @@ package com.rishi.cobbie.gametest;
 import com.rishi.cobbie.action.ActionIntent;
 import com.rishi.cobbie.action.ActionVocabulary;
 import com.rishi.cobbie.entity.CobbieEntity;
+import com.rishi.cobbie.station.Containers;
 import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext;
@@ -11,9 +12,13 @@ import net.minecraft.client.gui.screens.worldselection.WorldCreationUiState;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.world.Difficulty;
+import net.minecraft.world.Container;
+import net.minecraft.world.InteractionHand;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.level.block.entity.AbstractFurnaceBlockEntity;
 
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -131,11 +136,163 @@ public final class CobbieContainerTest implements FabricClientGameTest {
                         + "going in his bag — that is the nine-slot overflow coming back");
             }
 
+            smeltPlanningRegressions(server, furnace);
+
             System.out.println("[gametest] container ok: chest round-trip of 16 cobblestone, then "
                     + "40 more taken in one go with nothing spilled, then "
                     + carried(server, "minecraft:iron_ingot") + " iron ingot(s) smelted from raw ore; "
                     + lastReport(server));
         }
+    }
+
+    private static void smeltPlanningRegressions(TestServerContext server, BlockPos originalFurnace) {
+        List<String> failures = new ArrayList<>();
+        reviewSmeltCase(failures, "main-hand fuel is loaded by the real smelt executor", ()
+                -> mainHandFuelIsLoadedByRealSmelt(server, originalFurnace));
+        reviewSmeltCase(failures, "real smelt uses the fuel candidate that frees extraction space", ()
+                -> realSmeltUsesFuelCandidateThatFreesSpace(server, originalFurnace));
+        reviewSmeltCase(failures, "generic smelt chooses the farther fully viable furnace", ()
+                -> genericSmeltChoosesFartherViableFurnace(server, originalFurnace));
+        resetSmeltFixtures(server, originalFurnace);
+        if (!failures.isEmpty()) {
+            throw new AssertionError("Smelt planning regressions:\n - " + String.join("\n - ", failures));
+        }
+        System.out.println("[gametest] smelt planning regressions: all 3 cases passed");
+    }
+
+    private static void reviewSmeltCase(List<String> failures, String name, Runnable test) {
+        try {
+            test.run();
+            System.out.println("[gametest] smelt planning: ok - " + name);
+        } catch (AssertionError | RuntimeException failure) {
+            System.out.println("[gametest] smelt planning: RED - " + name + " - " + failure);
+            failure.printStackTrace(System.out);
+            failures.add(name + ": " + failure);
+        }
+    }
+
+    private static void mainHandFuelIsLoadedByRealSmelt(TestServerContext server, BlockPos originalFurnace) {
+        resetSmeltFixtures(server, originalFurnace);
+        BlockPos furnace = server.computeOnServer(s -> {
+            CobbieEntity cobbie = CobbieTestSupport.cobbie(s).orElseThrow();
+            BlockPos at = cobbie.blockPosition().offset(2, -1, 0);
+            placeFurnace(s, at);
+            cobbie.addItem(new ItemStack(Items.RAW_IRON));
+            cobbie.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Items.COAL));
+            return at;
+        });
+        String refusal = offer(server, ActionVocabulary.CRAFT, "iron_ingot", BlockPos.ZERO, "1");
+        if (refusal != null) throw new AssertionError("generic smelt refused: " + refusal);
+        try {
+            server.waitFor(s -> carried(s, "minecraft:iron_ingot") >= 1, 900);
+        } catch (Throwable t) {
+            throw new AssertionError("Main-hand coal was not loaded by the real executor. Furnace input="
+                    + furnaceSlot(server, furnace, 0) + " fuel=" + furnaceSlot(server, furnace, 1)
+                    + " result=" + furnaceSlot(server, furnace, 2) + "; " + lastReport(server), t);
+        }
+    }
+
+    private static void realSmeltUsesFuelCandidateThatFreesSpace(TestServerContext server,
+                                                                  BlockPos originalFurnace) {
+        resetSmeltFixtures(server, originalFurnace);
+        BlockPos furnace = server.computeOnServer(s -> {
+            CobbieEntity cobbie = CobbieTestSupport.cobbie(s).orElseThrow();
+            BlockPos at = cobbie.blockPosition().offset(2, -1, 0);
+            placeFurnace(s, at);
+            Container bag = cobbie.getInventoryContainer();
+            for (int slot = 0; slot < bag.getContainerSize(); slot++) {
+                bag.setItem(slot, new ItemStack(Items.STONE, 64));
+            }
+            bag.setItem(0, new ItemStack(Items.RAW_IRON, 64));
+            bag.setItem(1, new ItemStack(Items.COAL, 64));
+            bag.setItem(2, new ItemStack(Items.COAL));
+            return at;
+        });
+        String refusal = offer(server, ActionVocabulary.CRAFT, "iron_ingot", BlockPos.ZERO, "1");
+        if (refusal != null) throw new AssertionError("generic smelt refused: " + refusal);
+        try {
+            server.waitFor(s -> carried(s, "minecraft:iron_ingot") >= 1, 900);
+        } catch (Throwable t) {
+            throw new AssertionError("The executor did not choose the one-coal stack that frees bag space."
+                    + " Furnace input=" + furnaceSlot(server, furnace, 0)
+                    + " fuel=" + furnaceSlot(server, furnace, 1)
+                    + " result=" + furnaceSlot(server, furnace, 2) + "; " + lastReport(server), t);
+        }
+    }
+
+    private static void genericSmeltChoosesFartherViableFurnace(TestServerContext server,
+                                                                 BlockPos originalFurnace) {
+        resetSmeltFixtures(server, originalFurnace);
+        BlockPos[] furnaces = server.computeOnServer(s -> {
+            CobbieEntity cobbie = CobbieTestSupport.cobbie(s).orElseThrow();
+            BlockPos origin = cobbie.blockPosition();
+            BlockPos near = origin.offset(2, -1, 0);
+            BlockPos far = origin.offset(5, -1, 0);
+            placeFurnace(s, near).setItem(Containers.FURNACE_FUEL, new ItemStack(Items.STONE));
+            placeFurnace(s, far).setItem(Containers.FURNACE_FUEL, new ItemStack(Items.COAL));
+            cobbie.addItem(new ItemStack(Items.RAW_IRON));
+            cobbie.addItem(new ItemStack(Items.COAL));
+            return new BlockPos[] {near, far};
+        });
+        BlockPos near = furnaces[0];
+        BlockPos far = furnaces[1];
+        String refusal = offer(server, ActionVocabulary.CRAFT, "iron_ingot", BlockPos.ZERO, "1");
+        if (refusal != null) throw new AssertionError("generic smelt refused: " + refusal);
+        try {
+            server.waitFor(s -> carried(s, "minecraft:iron_ingot") >= 1, 900);
+        } catch (Throwable t) {
+            throw new AssertionError("Generic smelt did not choose the farther viable furnace. Near input="
+                    + furnaceSlot(server, near, 0) + " fuel=" + furnaceSlot(server, near, 1)
+                    + "; far input=" + furnaceSlot(server, far, 0)
+                    + " fuel=" + furnaceSlot(server, far, 1) + "; " + lastReport(server), t);
+        }
+        if (!"empty".equals(furnaceSlot(server, near, 0))) {
+            throw new AssertionError("The unusable nearer furnace was used: near input="
+                    + furnaceSlot(server, near, 0));
+        }
+        if (!"empty".equals(furnaceSlot(server, far, 0))) {
+            throw new AssertionError("The farther furnace did not cook the ore: far input="
+                    + furnaceSlot(server, far, 0));
+        }
+    }
+
+    private static void resetSmeltFixtures(TestServerContext server, BlockPos originalFurnace) {
+        CobbieTestSupport.permit(server, "containers", true);
+        CobbieTestSupport.permit(server, "crafting", true);
+        CobbieTestSupport.permit(server, "collect", false);
+        server.computeOnServer(s -> {
+            CobbieEntity cobbie = CobbieTestSupport.cobbie(s).orElseThrow();
+            cobbie.interrupt();
+            Container bag = cobbie.getInventoryContainer();
+            for (int slot = 0; slot < bag.getContainerSize(); slot++) {
+                bag.setItem(slot, ItemStack.EMPTY);
+            }
+            cobbie.setItemInHand(InteractionHand.MAIN_HAND, ItemStack.EMPTY);
+            removeFurnace(s, originalFurnace);
+            BlockPos origin = cobbie.blockPosition();
+            int[][] offsets = {{2, -1, 0}, {5, -1, 0}, {-2, -1, 0}, {2, -1, 2}};
+            for (int[] offset : offsets) {
+                removeFurnace(s, origin.offset(offset[0], offset[1], offset[2]));
+            }
+            return null;
+        });
+    }
+
+    private static AbstractFurnaceBlockEntity placeFurnace(MinecraftServer server, BlockPos at) {
+        var level = server.overworld();
+        level.setBlockAndUpdate(at, net.minecraft.world.level.block.Blocks.FURNACE.defaultBlockState());
+        if (!(level.getBlockEntity(at) instanceof AbstractFurnaceBlockEntity furnace)) {
+            throw new AssertionError("Furnace setup failed at " + at);
+        }
+        return furnace;
+    }
+
+    private static void removeFurnace(MinecraftServer server, BlockPos at) {
+        var level = server.overworld();
+        if (level.getBlockEntity(at) instanceof Container container) {
+            container.clearContent();
+        }
+        level.setBlockAndUpdate(at, net.minecraft.world.level.block.Blocks.AIR.defaultBlockState());
     }
 
     private static String offer(TestServerContext server, String verb, String target, BlockPos at, String data) {

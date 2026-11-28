@@ -6,6 +6,7 @@ import com.rishi.cobbie.station.Containers;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.nbt.CompoundTag;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.Container;
@@ -49,45 +50,55 @@ public final class FoodPreparation {
             List.of(RecipeType.SMELTING, RecipeType.SMOKING, RecipeType.BLASTING);
 
     public record RawFood(String rawId, String cookedId) {}
+    public record SmeltRequest(String inputId, String resultId) {}
 
-    private record RawCandidate(RawFood food, ItemStack stack, int bagSlot, boolean inHand) {
-        ItemStack sample() {
-            return stack.copyWithCount(1);
+    /** A real inventory location. {@link #NONE} means the item is already in the furnace. */
+    public record ItemSource(int bagSlot, boolean inHand) {
+        public static final ItemSource NONE = new ItemSource(-1, false);
+
+        public boolean inBag() {
+            return !inHand && bagSlot >= 0;
         }
     }
 
-    private record FurnaceCandidate(AbstractFurnaceBlockEntity furnace, double distance) {}
+    /** The nearest fully viable furnace and the exact sources its executor must spend. */
+    public record SmeltPlan(BlockPos furnace, ItemSource inputSource, ItemSource fuelSource,
+                            String inputId, String resultId) {}
 
-    /** The carried source that supplies fuel; a negative bag slot with no hand means the furnace itself. */
-    private record FuelChoice(int bagSlot, boolean inHand, boolean freesHand) {
-        static final FuelChoice IN_FURNACE = new FuelChoice(-1, false, false);
-    }
+    private record RawCandidate(RawFood food, ItemStack stack, ItemSource source) {}
+
+    private record FurnaceCandidate(AbstractFurnaceBlockEntity furnace, double distance) {}
+    private record InputOption(ItemSource source, ItemStack sample) {}
+    private record CookingMatch(AbstractCookingRecipe recipe, ItemStack result) {}
+    private record FuelValues(int burnTicks, float speedMultiplier) {}
+    private record FuelOption(ItemSource source) {}
+    private record FurnaceState(int litTimeRemaining, float speedMultiplier) {}
 
     /** Raw means: a real cooking recipe turns it into something with positive FOOD nutrition. */
     public static Optional<RawFood> cookedVersion(ServerLevel level, ItemStack stack) {
         for (RecipeType<? extends AbstractCookingRecipe> type : COOKING_TYPES) {
-            var food = cookedVersion(level, stack, type);
-            if (food.isPresent()) return food;
+            var match = cookingMatch(level, stack, type);
+            if (match.isEmpty()) continue;
+            ItemStack made = match.get().result();
+            var food = made.get(DataComponents.FOOD);
+            if (food == null || food.nutrition() <= 0) continue;
+            return Optional.of(new RawFood(itemId(stack), itemId(made)));
         }
         return Optional.empty();
     }
 
-    private static Optional<RawFood> cookedVersion(ServerLevel level, ItemStack stack,
-                                                    RecipeType<? extends AbstractCookingRecipe> type) {
-        if (level == null || stack == null || stack.isEmpty()
+    private static Optional<CookingMatch> cookingMatch(ServerLevel level, ItemStack sample,
+                                                       RecipeType<? extends AbstractCookingRecipe> type) {
+        if (level == null || sample == null || sample.isEmpty()
                 || !(level.recipeAccess() instanceof RecipeManager manager)) {
             return Optional.empty();
         }
-        var input = new SingleRecipeInput(stack.copyWithCount(1));
+        var input = new SingleRecipeInput(sample.copyWithCount(1));
         var found = manager.getRecipeFor(type, input, level);
         if (found.isEmpty()) return Optional.empty();
         ItemStack made = found.get().value().assemble(input);
         if (made.isEmpty()) return Optional.empty();
-        var food = made.get(DataComponents.FOOD);
-        if (food == null || food.nutrition() <= 0) return Optional.empty();
-        return Optional.of(new RawFood(
-                BuiltInRegistries.ITEM.getKey(stack.getItem()).toString(),
-                BuiltInRegistries.ITEM.getKey(made.getItem()).toString()));
+        return Optional.of(new CookingMatch(found.get().value(), made));
     }
 
     public static boolean isRawFood(ServerLevel level, ItemStack stack) {
@@ -110,10 +121,10 @@ public final class FoodPreparation {
     private static List<RawCandidate> rawCandidates(ServerLevel level, Container bag, ItemStack hand) {
         Map<String, Optional<RawFood>> classifications = new HashMap<>();
         List<RawCandidate> candidates = new ArrayList<>();
-        addRawCandidate(candidates, classifications, level, hand, -1, true);
+        addRawCandidate(candidates, classifications, level, hand, new ItemSource(-1, true));
         if (bag != null) {
             for (int slot = 0; slot < bag.getContainerSize(); slot++) {
-                addRawCandidate(candidates, classifications, level, bag.getItem(slot), slot, false);
+                addRawCandidate(candidates, classifications, level, bag.getItem(slot), new ItemSource(slot, false));
             }
         }
         return List.copyOf(candidates);
@@ -121,51 +132,114 @@ public final class FoodPreparation {
 
     private static void addRawCandidate(List<RawCandidate> candidates,
                                         Map<String, Optional<RawFood>> classifications, ServerLevel level,
-                                        ItemStack stack, int bagSlot, boolean inHand) {
+                                        ItemStack stack, ItemSource source) {
         if (stack == null || stack.isEmpty()) return;
-        String rawId = BuiltInRegistries.ITEM.getKey(stack.getItem()).toString();
+        String rawId = itemId(stack);
         Optional<RawFood> food = classifications.computeIfAbsent(rawId,
                 ignored -> cookedVersion(level, stack));
         if (food.isEmpty()) return;
-        candidates.add(new RawCandidate(food.get(), stack, bagSlot, inHand));
+        candidates.add(new RawCandidate(food.get(), stack, source));
     }
 
     /**
-     * Nearest loaded furnace that can cook this food with fuel already in the furnace. Carried fuel and bag
-     * extraction space are evaluated by the full companion query below.
+     * Legacy find-then-check query: nearest furnace whose current input/result fit and whose own fuel can
+     * cook the food. Use the carried-inventory overload when extraction space and carried fuel matter.
      */
     public static Optional<BlockPos> findFurnace(ServerLevel level, BlockPos origin, RawFood food) {
         if (level == null || origin == null || food == null) return Optional.empty();
         ItemStack sample = BuiltInRegistries.ITEM.getOptional(Identifier.parse(food.rawId()))
                 .map(ItemStack::new).orElse(ItemStack.EMPTY);
         if (sample.isEmpty()) return Optional.empty();
-        return findFurnace(level, origin,
-                List.of(new RawCandidate(food, sample, -1, false)), new SimpleContainer(0),
-                ItemStack.EMPTY, false);
-    }
-
-    private static Optional<BlockPos> findFurnace(ServerLevel level, BlockPos origin,
-                                                  List<RawCandidate> rawFoods, Container bag,
-                                                  ItemStack hand, boolean requireExtractionSpace) {
-        if (rawFoods.isEmpty()) return Optional.empty();
         for (FurnaceCandidate candidate : nearbyFurnaces(level, origin)) {
             AbstractFurnaceBlockEntity furnace = candidate.furnace();
-            RecipeType<? extends AbstractCookingRecipe> recipeType = recipeTypeOf(furnace);
-            if (recipeType == null) continue;
-            LootContext lootContext = lootContext(level, furnace);
-            for (RawCandidate raw : rawFoods) {
-                ItemStack made = cookingResult(level, recipeType, raw.sample());
-                if (made.isEmpty() || !inputFits(furnace, raw.sample())
-                        || !resultFits(furnace, made)) {
-                    continue;
-                }
-                var fuel = findFuel(furnace, bag, hand, lootContext);
-                if (fuel.isEmpty()) continue;
-                if (requireExtractionSpace
-                        && !hasExtractionSpace(bag, raw, fuel.get(), made)) {
-                    continue;
-                }
+            RecipeType<? extends AbstractCookingRecipe> type = recipeTypeOf(furnace);
+            if (type == null) continue;
+            var match = cookingMatch(level, sample, type);
+            if (match.isEmpty() || !itemId(match.get().result()).equals(food.cookedId())
+                    || !inputFits(furnace, sample) || !resultFits(furnace, match.get().result())) {
+                continue;
+            }
+            if (!fuelOptions(level, furnace, match.get().recipe().cookingTime(),
+                    null, ItemStack.EMPTY, lootContext(level, furnace)).isEmpty()) {
                 return Optional.of(furnace.getBlockPos().immutable());
+            }
+        }
+        return Optional.empty();
+    }
+
+    /**
+     * Nearest loaded furnace viable with the carried bag and main hand. Kept alongside {@link #hasFuel}
+     * so callers can use the public find-then-check pattern without losing carried-fuel candidates.
+     */
+    public static Optional<BlockPos> findFurnace(ServerLevel level, BlockPos origin, RawFood food,
+                                                 Container bag, ItemStack hand) {
+        if (level == null || origin == null || food == null) return Optional.empty();
+        return findSmeltPlan(level, origin,
+                List.of(new SmeltRequest(food.rawId(), food.cookedId())), bag, hand)
+                .map(SmeltPlan::furnace);
+    }
+
+    /** Nearest fully viable furnace for one generic furnace recipe. */
+    public static Optional<SmeltPlan> findSmeltPlan(ServerLevel level, BlockPos origin,
+                                                    Container bag, ItemStack hand,
+                                                    String inputId, String resultId) {
+        return findSmeltPlan(level, origin, List.of(new SmeltRequest(inputId, resultId)), bag, hand);
+    }
+
+    /** Nearest fully viable furnace for any of the requested input/result pairs. */
+    public static Optional<SmeltPlan> findSmeltPlan(ServerLevel level, BlockPos origin,
+                                                    List<SmeltRequest> requests, Container bag, ItemStack hand) {
+        if (level == null || origin == null || requests == null || requests.isEmpty()) return Optional.empty();
+        for (FurnaceCandidate candidate : nearbyFurnaces(level, origin)) {
+            for (SmeltRequest request : requests) {
+                if (request == null || request.inputId() == null || request.resultId() == null) continue;
+                var plan = planAt(level, candidate.furnace(), bag, hand,
+                        request.inputId(), request.resultId());
+                if (plan.isPresent()) return plan;
+            }
+        }
+        return Optional.empty();
+    }
+
+    /** Full viability and exact source plan for one already-selected furnace. */
+    public static Optional<SmeltPlan> planSmeltAt(ServerLevel level, BlockPos furnacePos,
+                                                  Container bag, ItemStack hand,
+                                                  String inputId, String resultId) {
+        if (level == null || furnacePos == null || !level.isLoaded(furnacePos)
+                || inputId == null || resultId == null) {
+            return Optional.empty();
+        }
+        if (!(level.getBlockEntity(furnacePos) instanceof AbstractFurnaceBlockEntity furnace)) {
+            return Optional.empty();
+        }
+        return planAt(level, furnace, bag, hand, inputId, resultId);
+    }
+
+    private static Optional<SmeltPlan> planAt(ServerLevel level, AbstractFurnaceBlockEntity furnace,
+                                              Container bag, ItemStack hand,
+                                              String inputId, String resultId) {
+        RecipeType<? extends AbstractCookingRecipe> recipeType = recipeTypeOf(furnace);
+        if (recipeType == null) return Optional.empty();
+        ItemStack existingInput = furnace.getItem(Containers.FURNACE_INPUT);
+        List<InputOption> inputs = inputOptions(furnace, existingInput, inputId, bag, hand);
+        if (inputs.isEmpty()) return Optional.empty();
+        LootContext lootContext = lootContext(level, furnace);
+        for (InputOption input : inputs) {
+            if (existingInput.isEmpty() && !furnace.canPlaceItem(Containers.FURNACE_INPUT, input.sample())) {
+                continue;
+            }
+            var match = cookingMatch(level, input.sample(), recipeType);
+            if (match.isEmpty() || !itemId(match.get().result()).equals(resultId)) continue;
+            ItemStack made = match.get().result();
+            for (FuelOption fuel : fuelOptions(level, furnace, match.get().recipe().cookingTime(),
+                    bag, hand, lootContext)) {
+                Optional<SimpleContainer> afterLoading = afterLoadingBag(
+                        bag, existingInput, inputId, input.source(), fuel.source());
+                if (afterLoading.isEmpty()) continue;
+                if (resultAndExtractionViable(furnace, resultId, made, afterLoading.get())) {
+                    return Optional.of(new SmeltPlan(furnace.getBlockPos().immutable(),
+                            input.source(), fuel.source(), inputId, resultId));
+                }
             }
         }
         return Optional.empty();
@@ -213,17 +287,32 @@ public final class FoodPreparation {
         return null; // an unknown modded furnace needs its own recipe-type contract
     }
 
-    private static ItemStack cookingResult(ServerLevel level,
-                                           RecipeType<? extends AbstractCookingRecipe> type, ItemStack sample) {
-        if (sample.isEmpty() || !(level.recipeAccess() instanceof RecipeManager manager)) {
-            return ItemStack.EMPTY;
+    private static List<InputOption> inputOptions(AbstractFurnaceBlockEntity furnace,
+                                                  ItemStack existing, String inputId,
+                                                  Container bag, ItemStack hand) {
+        List<InputOption> options = new ArrayList<>();
+        if (!existing.isEmpty() && itemId(existing).equals(inputId)) {
+            // The real executor treats a same-ID input as correct and will not replace bad components.
+            if (inputFits(furnace, existing)) {
+                options.add(new InputOption(ItemSource.NONE, existing.copyWithCount(1)));
+            }
+            return options;
         }
-        var input = new SingleRecipeInput(sample);
-        var found = manager.getRecipeFor(type, input, level);
-        if (found.isEmpty()) return ItemStack.EMPTY;
-        ItemStack made = found.get().value().assemble(input);
-        var food = made.get(DataComponents.FOOD);
-        return food != null && food.nutrition() > 0 ? made : ItemStack.EMPTY;
+        addCarriedInputOptions(options, bag, inputId);
+        if (!hand.isEmpty() && itemId(hand).equals(inputId)) {
+            options.add(new InputOption(new ItemSource(-1, true), hand.copyWithCount(1)));
+        }
+        return options;
+    }
+
+    private static void addCarriedInputOptions(List<InputOption> options, Container bag, String inputId) {
+        if (bag == null) return;
+        for (int slot = 0; slot < bag.getContainerSize(); slot++) {
+            ItemStack stack = bag.getItem(slot);
+            if (!stack.isEmpty() && itemId(stack).equals(inputId)) {
+                options.add(new InputOption(new ItemSource(slot, false), stack.copyWithCount(1)));
+            }
+        }
     }
 
     private static boolean inputFits(AbstractFurnaceBlockEntity furnace, ItemStack sample) {
@@ -240,34 +329,173 @@ public final class FoodPreparation {
         return (long) result.getCount() + made.getCount() <= limit;
     }
 
-    private static Optional<FuelChoice> findFuel(AbstractFurnaceBlockEntity furnace,
-                                                 Container bag, ItemStack hand, LootContext lootContext) {
-        if (isBurning(furnace)) return Optional.of(FuelChoice.IN_FURNACE);
+    private static List<FuelOption> fuelOptions(ServerLevel level, AbstractFurnaceBlockEntity furnace,
+                                                int cookingTime, Container bag, ItemStack hand,
+                                                LootContext lootContext) {
+        List<FuelOption> options = new ArrayList<>();
+        FurnaceState state = furnaceState(level, furnace);
         ItemStack inFurnace = furnace.getItem(Containers.FURNACE_FUEL);
-        if (hasUsableFuel(inFurnace, lootContext)) return Optional.of(FuelChoice.IN_FURNACE);
-        if (!inFurnace.isEmpty()) return Optional.empty(); // carried fuel cannot replace an occupied slot
-        if (bag != null) {
-            for (int slot = 0; slot < bag.getContainerSize(); slot++) {
-                if (hasUsableFuel(bag.getItem(slot), lootContext)) {
-                    return Optional.of(new FuelChoice(slot, false, false));
+        FuelValues inFurnaceFuel = fuelValues(inFurnace, lootContext);
+        int remaining = Math.max(0, state.litTimeRemaining());
+        float currentSpeed = speed(state.speedMultiplier());
+
+        if (remaining > 0) {
+            if (burnCovers(remaining, currentSpeed, cookingTime)
+                    || inFurnaceFuel.burnTicks() > 0
+                    && combinedBurnCovers(remaining, currentSpeed, inFurnaceFuel, cookingTime)) {
+                options.add(new FuelOption(ItemSource.NONE));
+            }
+            if (inFurnace.isEmpty()) {
+                addCarriedFuelOptions(options, furnace, bag, cookingTime, lootContext,
+                        remaining, currentSpeed);
+                if (!hand.isEmpty()) {
+                    addCarriedFuelOption(options, furnace, hand, new ItemSource(-1, true),
+                            cookingTime, lootContext, remaining, currentSpeed);
                 }
             }
+            return options;
         }
-        if (hasUsableFuel(hand, lootContext)) {
-            return Optional.of(new FuelChoice(-1, true, hand.getCount() == 1));
+
+        if (inFurnaceFuel.burnTicks() > 0 && burnCovers(inFurnaceFuel, cookingTime)) {
+            options.add(new FuelOption(ItemSource.NONE));
+            return options;
         }
-        return Optional.empty();
+        if (!inFurnace.isEmpty()) return options; // carried fuel cannot replace an occupied slot
+        addCarriedFuelOptions(options, furnace, bag, cookingTime, lootContext, 0, 1.0f);
+        if (!hand.isEmpty()) {
+            addCarriedFuelOption(options, furnace, hand, new ItemSource(-1, true),
+                    cookingTime, lootContext, 0, 1.0f);
+        }
+        return options;
     }
 
-    private static boolean hasUsableFuel(ItemStack stack, LootContext lootContext) {
-        if (stack == null || stack.isEmpty()) return false;
+    private static void addCarriedFuelOptions(List<FuelOption> options, AbstractFurnaceBlockEntity furnace,
+                                              Container bag, int cookingTime, LootContext lootContext,
+                                              int remainingBurn, float currentSpeed) {
+        if (bag == null) return;
+        for (int slot = 0; slot < bag.getContainerSize(); slot++) {
+            addCarriedFuelOption(options, furnace, bag.getItem(slot), new ItemSource(slot, false),
+                    cookingTime, lootContext, remainingBurn, currentSpeed);
+        }
+    }
+
+    private static void addCarriedFuelOption(List<FuelOption> options, AbstractFurnaceBlockEntity furnace,
+                                             ItemStack stack, ItemSource source, int cookingTime,
+                                             LootContext lootContext, int remainingBurn, float currentSpeed) {
+        if (stack.isEmpty() || !furnace.canPlaceItem(Containers.FURNACE_FUEL, stack)) return;
+        FuelValues fuel = fuelValues(stack, lootContext);
+        if (fuel.burnTicks() <= 0) return;
+        boolean enough = remainingBurn > 0
+                ? combinedBurnCovers(remainingBurn, currentSpeed, fuel, cookingTime)
+                : burnCovers(fuel, cookingTime);
+        if (enough) options.add(new FuelOption(source));
+    }
+
+    private static FuelValues fuelValues(ItemStack stack, LootContext lootContext) {
+        if (stack == null || stack.isEmpty()) return new FuelValues(0, 1.0f);
         CookingFuel fuel = stack.get(DataComponents.COOKING_FUEL);
-        return fuel != null && fuel.burnTime().get(lootContext, 0) > 0;
+        if (fuel == null) return new FuelValues(0, 1.0f);
+        int burnPerItem = fuel.burnTime().get(lootContext, 0);
+        int availableBurn = burnPerItem <= 0 ? burnPerItem
+                : (int) Math.min(Integer.MAX_VALUE, (long) burnPerItem * stack.getCount());
+        return new FuelValues(availableBurn, fuel.speedMultiplier().get(lootContext, 1.0f));
+    }
+
+    private static boolean burnCovers(FuelValues fuel, int cookingTime) {
+        return burnCovers(fuel.burnTicks(), fuel.speedMultiplier(), cookingTime);
+    }
+
+    private static boolean burnCovers(int burnTicks, float speedMultiplier, int cookingTime) {
+        if (burnTicks <= 0) return false;
+        int required = (int) Math.ceil(cookingTime / (double) speed(speedMultiplier));
+        return burnTicks >= required;
+    }
+
+    /** Mirrors vanilla's proportional cooking-timer rescale when one fuel gives way to the next. */
+    private static boolean combinedBurnCovers(int remainingBurn, float currentSpeed,
+                                               FuelValues nextFuel, int cookingTime) {
+        if (remainingBurn <= 0) return burnCovers(nextFuel, cookingTime);
+        float firstSpeed = speed(currentSpeed);
+        int firstTotal = (int) Math.ceil(cookingTime / (double) firstSpeed);
+        int used = Math.min(remainingBurn, firstTotal);
+        if (used >= firstTotal) return true;
+        int nextTotal = (int) Math.ceil(cookingTime / (double) speed(nextFuel.speedMultiplier()));
+        int nextSpent = (int) Math.ceil((used / (double) firstTotal) * nextTotal);
+        return nextFuel.burnTicks() >= nextTotal - nextSpent;
+    }
+
+    private static float speed(float speedMultiplier) {
+        return speedMultiplier > 0.0f ? speedMultiplier : 1.0f;
+    }
+
+    private static FurnaceState furnaceState(ServerLevel level, AbstractFurnaceBlockEntity furnace) {
+        CompoundTag data = furnace.saveCustomOnly(level.registryAccess());
+        return new FurnaceState(data.getIntOr("lit_time_remaining", 0),
+                data.getFloatOr("speed_multiplier", 1.0f));
+    }
+
+    private static Optional<SimpleContainer> afterLoadingBag(Container bag, ItemStack existingInput,
+                                                             String inputId, ItemSource inputSource,
+                                                             ItemSource fuelSource) {
+        int bagSize = bag == null ? 0 : bag.getContainerSize();
+        SimpleContainer afterLoading = new SimpleContainer(bagSize);
+        if (bag != null) {
+            for (int slot = 0; slot < bagSize; slot++) {
+                afterLoading.setItem(slot, bag.getItem(slot).copy());
+            }
+        }
+        if (!removeOne(afterLoading, inputSource)) return Optional.empty();
+        if (!removeOne(afterLoading, fuelSource)) return Optional.empty();
+        if (!existingInput.isEmpty() && !itemId(existingInput).equals(inputId)) {
+            ItemStack returned = existingInput.copy();
+            int count = returned.getCount();
+            if (Containers.insert(afterLoading, returned) != count) return Optional.empty();
+        }
+        return Optional.of(afterLoading);
+    }
+
+    private static boolean removeOne(Container container, ItemSource source) {
+        if (source == null || source.equals(ItemSource.NONE) || source.inHand()) return true;
+        if (!source.inBag() || source.bagSlot() >= container.getContainerSize()) return false;
+        ItemStack stack = container.getItem(source.bagSlot());
+        if (stack.isEmpty()) return false;
+        stack.shrink(1);
+        if (stack.isEmpty()) container.setItem(source.bagSlot(), ItemStack.EMPTY);
+        return true;
+    }
+
+    private static boolean resultAndExtractionViable(AbstractFurnaceBlockEntity furnace, String resultId,
+                                                      ItemStack made, Container bagAfterLoading) {
+        SimpleContainer resultGhost = new SimpleContainer(3);
+        resultGhost.setItem(Containers.FURNACE_RESULT, furnace.getItem(Containers.FURNACE_RESULT).copy());
+
+        // The real job extracts matching results before it loads fuel or input.
+        Containers.extract(resultGhost, resultId, Integer.MAX_VALUE, bagAfterLoading);
+        ItemStack remaining = resultGhost.getItem(Containers.FURNACE_RESULT);
+        if (!remaining.isEmpty() && !ItemStack.isSameItemSameComponents(remaining, made)) return false;
+        int limit = Math.min(furnace.getMaxStackSize(), made.getMaxStackSize());
+        if ((long) remaining.getCount() + made.getCount() > limit) return false;
+        if (remaining.isEmpty()) {
+            resultGhost.setItem(Containers.FURNACE_RESULT, made.copy());
+        } else {
+            remaining.grow(made.getCount());
+        }
+
+        // A cooked result is useful only if the real bag destination can take at least one of it.
+        return Containers.extract(resultGhost, resultId, Integer.MAX_VALUE, bagAfterLoading) > 0;
     }
 
     private static boolean isBurning(AbstractFurnaceBlockEntity furnace) {
         var state = furnace.getBlockState();
         return state.hasProperty(AbstractFurnaceBlock.LIT) && state.getValue(AbstractFurnaceBlock.LIT);
+    }
+
+    private static boolean hasRemainingBurn(AbstractFurnaceBlockEntity furnace) {
+        if (!isBurning(furnace)) return false;
+        if (furnace.getLevel() instanceof ServerLevel level) {
+            return furnaceState(level, furnace).litTimeRemaining() > 0;
+        }
+        return true; // context-free unit fixture; its NBT is populated with real remaining burn
     }
 
     private static LootContext lootContext(ServerLevel level, AbstractFurnaceBlockEntity furnace) {
@@ -280,35 +508,13 @@ public final class FoodPreparation {
         return new LootContext.Builder(params).create(Optional.empty());
     }
 
-    private static boolean hasExtractionSpace(Container bag, RawCandidate raw, FuelChoice fuel,
-                                              ItemStack made) {
-        int bagSize = bag.getContainerSize();
-        boolean handFreed = (raw.inHand() && raw.stack().getCount() == 1)
-                || (fuel.inHand() && fuel.freesHand());
-        SimpleContainer afterLoading = new SimpleContainer(bagSize + (handFreed ? 1 : 0));
-        for (int slot = 0; slot < bagSize; slot++) {
-            afterLoading.setItem(slot, bag.getItem(slot).copy());
-        }
-        if (!raw.inHand() && raw.bagSlot() >= 0) shrinkOne(afterLoading, raw.bagSlot());
-        if (!fuel.inHand() && fuel.bagSlot() >= 0) shrinkOne(afterLoading, fuel.bagSlot());
-        ItemStack result = made.copy();
-        int resultCount = result.getCount();
-        return Containers.insert(afterLoading, result) == resultCount;
-    }
-
-    private static void shrinkOne(Container container, int slot) {
-        ItemStack stack = container.getItem(slot);
-        if (stack.isEmpty()) return;
-        stack.shrink(1);
-        if (stack.isEmpty()) container.setItem(slot, ItemStack.EMPTY);
-    }
-
     /**
      * Context-free fuel query retained for callers that only have containers. It rejects non-fuel and
-     * zero-burn constant providers; the server query above resolves context-dependent burn providers exactly.
+     * zero-burn constant providers; the server-aware planner resolves context-dependent providers and
+     * compares the available burn with the actual recipe time.
      */
     public static boolean hasFuel(Container furnace, Container bag, ItemStack hand) {
-        if (furnace instanceof AbstractFurnaceBlockEntity blockEntity && isBurning(blockEntity)) {
+        if (furnace instanceof AbstractFurnaceBlockEntity blockEntity && hasRemainingBurn(blockEntity)) {
             return true;
         }
         ItemStack inFurnace = furnace == null ? ItemStack.EMPTY
@@ -330,7 +536,7 @@ public final class FoodPreparation {
         if (fuel.burnTime() instanceof ResolvableInt.Constant constant) {
             return constant.value() > 0;
         }
-        return true; // resolved by the server-aware overload when a furnace is actually evaluated
+        return true; // resolved by the server-aware planner when a furnace is actually evaluated
     }
 
     /** True only when some carried raw food can reach a permitted, fully viable furnace. */
@@ -340,8 +546,14 @@ public final class FoodPreparation {
         }
         Container bag = body.getInventoryContainer();
         ItemStack hand = body.getMainHandItem();
-        var rawFoods = rawCandidates(level, bag, hand);
-        if (rawFoods.isEmpty()) return false;
-        return findFurnace(level, body.blockPosition(), rawFoods, bag, hand, true).isPresent();
+        List<SmeltRequest> requests = rawFoodsIn(level, bag, hand).stream()
+                .map(food -> new SmeltRequest(food.rawId(), food.cookedId()))
+                .toList();
+        if (requests.isEmpty()) return false;
+        return findSmeltPlan(level, body.blockPosition(), requests, bag, hand).isPresent();
+    }
+
+    private static String itemId(ItemStack stack) {
+        return BuiltInRegistries.ITEM.getKey(stack.getItem()).toString();
     }
 }

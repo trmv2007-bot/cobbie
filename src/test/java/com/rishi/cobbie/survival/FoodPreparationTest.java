@@ -6,7 +6,9 @@ import net.minecraft.core.component.DataComponentInitializers;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.data.registries.VanillaRegistries;
+import net.minecraft.nbt.CompoundTag;
 import net.minecraft.server.Bootstrap;
+import net.minecraft.util.ProblemReporter;
 import net.minecraft.world.Container;
 import net.minecraft.world.SimpleContainer;
 import net.minecraft.world.item.ItemStack;
@@ -15,11 +17,13 @@ import net.minecraft.world.item.component.CookingFuel;
 import net.minecraft.world.level.block.AbstractFurnaceBlock;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.entity.FurnaceBlockEntity;
+import net.minecraft.world.level.storage.TagValueInput;
 import net.minecraft.world.level.storage.loot.providers.number.floats.ResolvableFloat;
 import net.minecraft.world.level.storage.loot.providers.number.ints.ResolvableInt;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -61,6 +65,15 @@ class FoodPreparationTest {
     void aLitFurnaceHasRemainingBurnEvenWithAnEmptyFuelSlot() {
         FurnaceBlockEntity furnace = new FurnaceBlockEntity(BlockPos.ZERO,
                 Blocks.FURNACE.defaultBlockState().setValue(AbstractFurnaceBlock.LIT, true));
+        CompoundTag burn = new CompoundTag();
+        burn.putInt("lit_time_remaining", 40);
+        burn.putInt("lit_total_time", 80);
+        burn.putFloat("speed_multiplier", 1.0f);
+        furnace.loadCustomOnly(TagValueInput.create(ProblemReporter.DISCARDING,
+                VanillaRegistries.createWorldLookup(), burn));
+        assertEquals(40, furnace.saveCustomOnly(VanillaRegistries.createWorldLookup())
+                .getIntOr("lit_time_remaining", 0),
+                "The fixture must contain real remaining burn, not only LIT");
 
         assertTrue(FoodPreparation.hasFuel(furnace, new SimpleContainer(0), ItemStack.EMPTY),
                 "Vanilla LIT means the furnace still has burn time remaining");

@@ -18,6 +18,7 @@ import com.rishi.cobbie.opportunity.AutonomyMetrics;
 import com.rishi.cobbie.presence.FollowSight;
 import com.rishi.cobbie.presence.Narrator;
 import com.rishi.cobbie.presence.Sight;
+import com.rishi.cobbie.survival.FoodPreparation;
 import com.rishi.cobbie.task.StepCheck;
 import com.rishi.cobbie.task.TaskPlan;
 import com.rishi.cobbie.task.TaskRunner;
@@ -72,7 +73,6 @@ import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.world.level.block.entity.AbstractFurnaceBlockEntity;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.pathfinder.PathType;
@@ -3343,13 +3343,18 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 			return abortWork("craft", "I need a furnace to make " + step.result()
 					+ " and I am not allowed to use one — /cobbie permit containers on");
 		}
+		if (!(level() instanceof ServerLevel serverLevel)) return abortWork("craft", "no server world");
+		String ingredient = step.consumes().isEmpty() ? null : step.consumes().get(0);
+		if (ingredient == null) return abortWork("craft", "I do not know what to put in the furnace");
 		if (job.station == null) {
-			job.station = findFurnace();
-			if (job.station == null) {
-				return abortWork("craft", "I need a furnace for " + step.result() + " and there is none near me");
+			var selected = FoodPreparation.findSmeltPlan(serverLevel, blockPosition(), inventory,
+					getMainHandItem(), ingredient, step.result());
+			if (selected.isEmpty()) {
+				return abortWork("craft", "I need a usable furnace for " + step.result() + " and there is none near me");
 			}
+			job.station = selected.get().furnace();
 		}
-		Container furnace = Containers.resolve((ServerLevel) level(), job.station, owner(),
+		Container furnace = Containers.resolve(serverLevel, job.station, owner(),
 				CobbieConfig.isEnderChestAllowed());
 		if (furnace == null || !Containers.isFurnace(furnace)) {
 			job.station = null;
@@ -3371,23 +3376,30 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 			return null;
 		}
 
+		var planned = FoodPreparation.planSmeltAt(serverLevel, job.station, inventory,
+				getMainHandItem(), ingredient, step.result());
+		if (planned.isEmpty()) {
+			return abortWork("craft", "the furnace is no longer usable for " + step.result());
+		}
+		FoodPreparation.SmeltPlan plan = planned.get();
+
 		ItemStack fuel = furnace.getItem(Containers.FURNACE_FUEL);
-		if (fuel.isEmpty()) {
-			ItemStack fromBag = takeFuelFromBag();
-			if (fromBag.isEmpty()) return abortWork("craft", "I have no fuel for the furnace");
-			if (Containers.insert(furnace, fromBag) <= 0) {
-				addItem(fromBag);
+		if (fuel.isEmpty() && !plan.fuelSource().equals(FoodPreparation.ItemSource.NONE)) {
+			ItemStack fromCarried = takeFromSource(plan.fuelSource());
+			if (fromCarried.isEmpty()) return abortWork("craft", "I have no fuel for the furnace");
+			if (!furnace.canPlaceItem(Containers.FURNACE_FUEL, fromCarried)) {
+				addItem(fromCarried);
 				return abortWork("craft", "the furnace would not take my fuel");
 			}
+			furnace.setItem(Containers.FURNACE_FUEL, fromCarried);
+			furnace.setChanged();
 			job.waitingSince = this.tickCount;
 		}
 
 		ItemStack inFurnace = furnace.getItem(Containers.FURNACE_INPUT);
-		boolean inputRight = !inFurnace.isEmpty() && step.consumes().contains(itemId(inFurnace));
+		boolean inputRight = !inFurnace.isEmpty() && ingredient.equals(itemId(inFurnace));
 		if (!inputRight) {
-			String ingredient = step.consumes().isEmpty() ? null : step.consumes().get(0);
-			if (ingredient == null) return abortWork("craft", "I do not know what to put in the furnace");
-			ItemStack one = takeOne(ingredient);
+			ItemStack one = takeFromSource(plan.inputSource());
 			if (one.isEmpty()) return abortWork("craft", "I have no " + ingredient + " left to cook");
 			if (!inFurnace.isEmpty()) {
 				// Something else is in there; put it back in the bag rather than destroying it.
@@ -3493,34 +3505,22 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		pendingSpill.clear();
 	}
 
-	/** A fuel item out of his bag, or empty. Judged by the component the furnace itself reads. */
-	private ItemStack takeFuelFromBag() {
-		for (int i = 0; i < inventory.getContainerSize(); i++) {
-			ItemStack stack = inventory.getItem(i);
-			if (!Containers.isFuel(stack)) continue;
-			ItemStack one = stack.split(1);
-			if (stack.isEmpty()) inventory.setItem(i, ItemStack.EMPTY);
-			return one;
-		}
-		return ItemStack.EMPTY;
-	}
-
-	/** One item of a registry id out of his bag, components and all. */
-	private ItemStack takeOne(String registryId) {
-		for (int i = 0; i < inventory.getContainerSize(); i++) {
-			ItemStack stack = inventory.getItem(i);
-			if (stack.isEmpty() || !registryId.equalsIgnoreCase(itemId(stack))) continue;
-			ItemStack one = stack.split(1);
-			if (stack.isEmpty()) inventory.setItem(i, ItemStack.EMPTY);
-			return one;
-		}
-		ItemStack hand = this.getMainHandItem();
-		if (!hand.isEmpty() && registryId.equalsIgnoreCase(itemId(hand))) {
+	/** Spend one item from the exact bag or main-hand source chosen by the shared furnace plan. */
+	private ItemStack takeFromSource(FoodPreparation.ItemSource source) {
+		if (source == null || source.equals(FoodPreparation.ItemSource.NONE)) return ItemStack.EMPTY;
+		if (source.inHand()) {
+			ItemStack hand = getMainHandItem();
+			if (hand.isEmpty()) return ItemStack.EMPTY;
 			ItemStack one = hand.split(1);
-			if (hand.isEmpty()) this.setItemInHand(InteractionHand.MAIN_HAND, ItemStack.EMPTY);
+			if (hand.isEmpty()) setItemInHand(InteractionHand.MAIN_HAND, ItemStack.EMPTY);
 			return one;
 		}
-		return ItemStack.EMPTY;
+		if (!source.inBag() || source.bagSlot() >= inventory.getContainerSize()) return ItemStack.EMPTY;
+		ItemStack stack = inventory.getItem(source.bagSlot());
+		if (stack.isEmpty()) return ItemStack.EMPTY;
+		ItemStack one = stack.split(1);
+		if (stack.isEmpty()) inventory.setItem(source.bagSlot(), ItemStack.EMPTY);
+		return one;
 	}
 
 	/**
@@ -3541,16 +3541,6 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 			if (level().getBlockState(probe).getBlock() instanceof net.minecraft.world.level.block.StonecutterBlock) {
 				return probe.immutable();
 			}
-		}
-		return null;
-	}
-
-	private BlockPos findFurnace() {
-		BlockPos base = this.blockPosition();
-		for (BlockPos probe : BlockPos.betweenClosed(
-				base.offset(-FURNACE_SEARCH, -6, -FURNACE_SEARCH),
-				base.offset(FURNACE_SEARCH, 6, FURNACE_SEARCH))) {
-			if (level().getBlockEntity(probe) instanceof AbstractFurnaceBlockEntity) return probe.immutable();
 		}
 		return null;
 	}
@@ -6450,7 +6440,7 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 
 	/** Whether carried raw food can reach a permitted furnace with fuel for cooking. */
 	public boolean canPrepareRawFood() {
-		return com.rishi.cobbie.survival.FoodPreparation.canPrepareRawFood(this);
+		return FoodPreparation.canPrepareRawFood(this);
 	}
 
 	/** Milk for a harmful effect, a healing potion when badly hurt; false when neither applies. */

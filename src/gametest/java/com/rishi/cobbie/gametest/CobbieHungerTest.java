@@ -15,6 +15,7 @@ import net.minecraft.nbt.CompoundTag;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.util.ProblemReporter;
 import net.minecraft.world.Difficulty;
+import net.minecraft.world.Container;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.effect.MobEffectInstance;
 import net.minecraft.world.effect.MobEffects;
@@ -25,6 +26,10 @@ import net.minecraft.world.item.Items;
 import net.minecraft.world.item.alchemy.PotionContents;
 import net.minecraft.world.item.alchemy.Potions;
 import net.minecraft.world.item.component.CookingFuel;
+import net.minecraft.world.item.crafting.AbstractCookingRecipe;
+import net.minecraft.world.item.crafting.RecipeManager;
+import net.minecraft.world.item.crafting.RecipeType;
+import net.minecraft.world.item.crafting.SingleRecipeInput;
 import net.minecraft.world.level.block.AbstractFurnaceBlock;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
@@ -227,20 +232,36 @@ public final class CobbieHungerTest implements FabricClientGameTest {
                 -> zeroBurnFuelIsRejected(server));
         reviewCase(failures, "remaining burn keeps an unfuelled furnace viable", ()
                 -> remainingBurnKeepsFurnaceViable(server));
-        reviewCase(failures, "a full result slot makes the furnace unviable", ()
-                -> fullResultSlotIsRejected(server));
+        reviewCase(failures, "positive burn shorter than the recipe is rejected", ()
+                -> shortPositiveBurnIsRejected(server));
+        reviewCase(failures, "fuel speed multiplier can cover the recipe with shorter burn", ()
+                -> fuelSpeedMultiplierCanCoverRecipe(server));
+        reviewCase(failures, "a fuel stack can cover the recipe across multiple items", ()
+                -> fuelStackCanCoverRecipeAcrossItems(server));
+        reviewCase(failures, "a full compatible result is viable after executor extraction", ()
+                -> fullResultSlotIsAcceptedAfterExtraction(server));
+        reviewCase(failures, "a full result without bag extraction space is rejected", ()
+                -> fullResultWithoutBagSpaceIsRejected(server));
         reviewCase(failures, "a partial result stack still has capacity", ()
                 -> partialResultStackIsAccepted(server));
         reviewCase(failures, "a full bag with no freed raw slot has no extraction space", ()
                 -> fullBagWithoutExtractionSpaceIsRejected(server));
         reviewCase(failures, "consuming the only raw item frees extraction space", ()
                 -> singleRawItemFreesExtractionSpace(server));
+        reviewCase(failures, "main-hand raw food does not create synthetic bag space", ()
+                -> mainHandRawFoodDoesNotCreateBagSpace(server));
+        reviewCase(failures, "main-hand fuel does not create synthetic bag space", ()
+                -> mainHandFuelDoesNotCreateBagSpace(server));
         reviewCase(failures, "a duplicate one-item bag stack can supply extraction space", ()
                 -> duplicateRawItemUsesTheStackThatFreesSpace(server));
+        reviewCase(failures, "all fuel candidates are evaluated for extraction space", ()
+                -> allFuelCandidatesAreEvaluatedForExtractionSpace(server));
         reviewCase(failures, "an unfuelled nearer furnace cannot mask a farther viable one", ()
                 -> fartherViableFurnaceIsNotMasked(server));
         reviewCase(failures, "furnace selection chooses the nearest fully viable furnace", ()
                 -> nearestViableFurnaceIsSelected(server));
+        reviewCase(failures, "public findFurnace plus hasFuel keeps carried fuel", ()
+                -> publicFindThenCheckIncludesCarriedFuel(server));
         reviewCase(failures, "all distinct raw foods are evaluated", ()
                 -> secondRawFoodCandidateKeepsCookChainAlive(server));
         reviewCase(failures, "main-hand food is explicitly eaten from the hand", ()
@@ -252,7 +273,7 @@ public final class CobbieHungerTest implements FabricClientGameTest {
             throw new AssertionError("Track C Task 3 review regressions:\n - "
                     + String.join("\n - ", failures));
         }
-        System.out.println("[gametest] hunger review regressions: all 16 cases passed");
+        System.out.println("[gametest] hunger review regressions: all 24 cases passed");
     }
 
     private static void reviewCase(List<String> failures, String name, Runnable test) {
@@ -344,20 +365,64 @@ public final class CobbieHungerTest implements FabricClientGameTest {
             CobbieEntity cobbie = CobbieTestSupport.cobbie(s).orElseThrow();
             BlockPos at = cobbie.blockPosition().offset(2, -1, 0);
             AbstractFurnaceBlockEntity furnace = placeFurnace(s, at, Blocks.FURNACE);
+            int cookTicks = cookingTime(s, Items.BEEF);
             CompoundTag burn = new CompoundTag();
-            burn.putInt("lit_time_remaining", 40);
-            burn.putInt("lit_total_time", 80);
+            burn.putInt("lit_time_remaining", cookTicks);
+            burn.putInt("lit_total_time", cookTicks);
+            burn.putFloat("speed_multiplier", 1.0f);
             furnace.loadCustomOnly(TagValueInput.create(
                     ProblemReporter.DISCARDING, s.overworld().registryAccess(), burn));
             s.overworld().setBlockAndUpdate(at,
                     Blocks.FURNACE.defaultBlockState().setValue(AbstractFurnaceBlock.LIT, true));
             cobbie.addItem(new ItemStack(Items.BEEF));
-            assertCanPrepare(cobbie, true, "lit furnace with forty ticks of burn and no fuel item");
+            assertCanPrepare(cobbie, true, "lit furnace with enough real remaining burn and no fuel item");
             return null;
         });
     }
 
-    private void fullResultSlotIsRejected(TestServerContext server) {
+    private void shortPositiveBurnIsRejected(TestServerContext server) {
+        resetFoodFixtures(server);
+        server.computeOnServer(s -> {
+            CobbieEntity cobbie = CobbieTestSupport.cobbie(s).orElseThrow();
+            BlockPos at = cobbie.blockPosition().offset(2, -1, 0);
+            placeFurnace(s, at, Blocks.FURNACE).setItem(1, coalWithBurn(1, 1.0f));
+            cobbie.addItem(new ItemStack(Items.BEEF));
+            assertCanPrepare(cobbie, false, "one tick of positive burn cannot finish the recipe");
+            return null;
+        });
+    }
+
+    private void fuelSpeedMultiplierCanCoverRecipe(TestServerContext server) {
+        resetFoodFixtures(server);
+        server.computeOnServer(s -> {
+            CobbieEntity cobbie = CobbieTestSupport.cobbie(s).orElseThrow();
+            BlockPos at = cobbie.blockPosition().offset(2, -1, 0);
+            int cookTicks = cookingTime(s, Items.BEEF);
+            float speed = 4.0f;
+            int burnTicks = Math.max(1, (int) Math.ceil(cookTicks / (double) speed));
+            placeFurnace(s, at, Blocks.FURNACE).setItem(1, coalWithBurn(burnTicks, speed));
+            cobbie.addItem(new ItemStack(Items.BEEF));
+            assertCanPrepare(cobbie, true, "four-times-speed fuel with exactly enough adjusted burn");
+            return null;
+        });
+    }
+
+    private void fuelStackCanCoverRecipeAcrossItems(TestServerContext server) {
+        resetFoodFixtures(server);
+        server.computeOnServer(s -> {
+            CobbieEntity cobbie = CobbieTestSupport.cobbie(s).orElseThrow();
+            BlockPos at = cobbie.blockPosition().offset(2, -1, 0);
+            int cookTicks = cookingTime(s, Items.BEEF);
+            int burnPerItem = Math.max(1, (int) Math.ceil(cookTicks / 2.0));
+            placeFurnace(s, at, Blocks.FURNACE).setItem(1,
+                    coalWithBurn(burnPerItem, 1.0f).copyWithCount(2));
+            cobbie.addItem(new ItemStack(Items.BEEF));
+            assertCanPrepare(cobbie, true, "two fuel items together cover the recipe");
+            return null;
+        });
+    }
+
+    private void fullResultSlotIsAcceptedAfterExtraction(TestServerContext server) {
         resetFoodFixtures(server);
         server.computeOnServer(s -> {
             CobbieEntity cobbie = CobbieTestSupport.cobbie(s).orElseThrow();
@@ -366,7 +431,21 @@ public final class CobbieHungerTest implements FabricClientGameTest {
             furnace.setItem(1, new ItemStack(Items.COAL));
             furnace.setItem(2, new ItemStack(Items.COOKED_BEEF, 64));
             cobbie.addItem(new ItemStack(Items.BEEF));
-            assertCanPrepare(cobbie, false, "full cooked-beef result stack");
+            assertCanPrepare(cobbie, true, "full cooked-beef result stack with empty bag extraction space");
+            return null;
+        });
+    }
+
+    private void fullResultWithoutBagSpaceIsRejected(TestServerContext server) {
+        resetFoodFixtures(server);
+        server.computeOnServer(s -> {
+            CobbieEntity cobbie = CobbieTestSupport.cobbie(s).orElseThrow();
+            BlockPos at = cobbie.blockPosition().offset(2, -1, 0);
+            AbstractFurnaceBlockEntity furnace = placeFurnace(s, at, Blocks.FURNACE);
+            furnace.setItem(1, new ItemStack(Items.COAL));
+            furnace.setItem(2, new ItemStack(Items.COOKED_BEEF, 64));
+            fillBagExceptSlotZero(cobbie, new ItemStack(Items.BEEF, 64));
+            assertCanPrepare(cobbie, false, "full result stack and full bag with no freed source slot");
             return null;
         });
     }
@@ -405,6 +484,48 @@ public final class CobbieHungerTest implements FabricClientGameTest {
             placeFurnace(s, at, Blocks.FURNACE).setItem(1, new ItemStack(Items.COAL));
             fillBagExceptSlotZero(cobbie, new ItemStack(Items.BEEF));
             assertCanPrepare(cobbie, true, "the raw item's bag slot becomes extraction space");
+            return null;
+        });
+    }
+
+    private void mainHandRawFoodDoesNotCreateBagSpace(TestServerContext server) {
+        resetFoodFixtures(server);
+        server.computeOnServer(s -> {
+            CobbieEntity cobbie = CobbieTestSupport.cobbie(s).orElseThrow();
+            BlockPos at = cobbie.blockPosition().offset(2, -1, 0);
+            placeFurnace(s, at, Blocks.FURNACE).setItem(1, new ItemStack(Items.COAL));
+            fillBagExceptSlotZero(cobbie, new ItemStack(Items.STONE, 64));
+            cobbie.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Items.BEEF));
+            assertCanPrepare(cobbie, false, "emptying the main hand is not a bag extraction slot");
+            return null;
+        });
+    }
+
+    private void mainHandFuelDoesNotCreateBagSpace(TestServerContext server) {
+        resetFoodFixtures(server);
+        server.computeOnServer(s -> {
+            CobbieEntity cobbie = CobbieTestSupport.cobbie(s).orElseThrow();
+            BlockPos at = cobbie.blockPosition().offset(2, -1, 0);
+            placeFurnace(s, at, Blocks.FURNACE);
+            fillBagExceptSlotZero(cobbie, new ItemStack(Items.BEEF, 64));
+            cobbie.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Items.COAL));
+            assertCanPrepare(cobbie, false, "emptying a main-hand fuel stack is not a bag extraction slot");
+            return null;
+        });
+    }
+
+    private void allFuelCandidatesAreEvaluatedForExtractionSpace(TestServerContext server) {
+        resetFoodFixtures(server);
+        server.computeOnServer(s -> {
+            CobbieEntity cobbie = CobbieTestSupport.cobbie(s).orElseThrow();
+            BlockPos at = cobbie.blockPosition().offset(2, -1, 0);
+            placeFurnace(s, at, Blocks.FURNACE);
+            fillBagExceptSlotZero(cobbie, new ItemStack(Items.BEEF, 64));
+            Container bag = cobbie.getInventoryContainer();
+            bag.setItem(1, new ItemStack(Items.COAL, 64));
+            bag.setItem(2, new ItemStack(Items.COAL));
+            assertCanPrepare(cobbie, true,
+                    "the second fuel candidate frees a bag slot even though the first does not");
             return null;
         });
     }
@@ -452,6 +573,34 @@ public final class CobbieHungerTest implements FabricClientGameTest {
             if (found.isEmpty() || !found.get().equals(far)) {
                 throw new AssertionError("Nearest viable furnace was " + found.orElse(null)
                         + ", expected the farther fuelled furnace " + far);
+            }
+            return null;
+        });
+    }
+
+    private void publicFindThenCheckIncludesCarriedFuel(TestServerContext server) {
+        resetFoodFixtures(server);
+        server.computeOnServer(s -> {
+            CobbieEntity cobbie = CobbieTestSupport.cobbie(s).orElseThrow();
+            var level = s.overworld();
+            BlockPos origin = cobbie.blockPosition();
+            BlockPos near = origin.offset(2, -1, 0);
+            BlockPos far = origin.offset(5, -1, 0);
+            placeFurnace(s, near, Blocks.FURNACE);
+            placeFurnace(s, far, Blocks.FURNACE);
+            Container bag = cobbie.getInventoryContainer();
+            bag.setItem(0, new ItemStack(Items.BEEF));
+            bag.setItem(1, new ItemStack(Items.COAL));
+            FoodPreparation.RawFood raw = FoodPreparation.cookedVersion(
+                    level, new ItemStack(Items.BEEF)).orElseThrow();
+            var found = FoodPreparation.findFurnace(level, origin, raw, bag, cobbie.getMainHandItem());
+            if (found.isEmpty() || !found.get().equals(near)) {
+                throw new AssertionError("Public findFurnace did not keep carried fuel: found="
+                        + found.orElse(null) + ", expected " + near);
+            }
+            if (!(level.getBlockEntity(near) instanceof Container furnace)
+                    || !FoodPreparation.hasFuel(furnace, bag, cobbie.getMainHandItem())) {
+                throw new AssertionError("Public hasFuel lost the carried coal after findFurnace");
             }
             return null;
         });
@@ -582,10 +731,27 @@ public final class CobbieHungerTest implements FabricClientGameTest {
     }
 
     private static ItemStack zeroBurnCoal() {
+        return coalWithBurn(0, 1.0f);
+    }
+
+    private static ItemStack coalWithBurn(int burnTicks, float speedMultiplier) {
         ItemStack coal = new ItemStack(Items.COAL);
         coal.set(DataComponents.COOKING_FUEL, new CookingFuel(
-                new ResolvableInt.Constant(0), new ResolvableFloat.Constant(1.0f)));
+                new ResolvableInt.Constant(burnTicks), new ResolvableFloat.Constant(speedMultiplier)));
         return coal;
+    }
+
+    private static int cookingTime(MinecraftServer server, net.minecraft.world.item.Item input) {
+        var level = server.overworld();
+        if (!(level.recipeAccess() instanceof RecipeManager manager)) {
+            throw new AssertionError("Server recipe access is not a RecipeManager");
+        }
+        var found = manager.getRecipeFor(RecipeType.SMELTING,
+                new SingleRecipeInput(new ItemStack(input)), level);
+        if (found.isEmpty()) {
+            throw new AssertionError("No SMELTING recipe for test input " + input);
+        }
+        return ((AbstractCookingRecipe) found.get().value()).cookingTime();
     }
 
     // ------------------------------------------------------------------
