@@ -170,10 +170,11 @@ public final class CobbieStationTest implements FabricClientGameTest {
                     return null;
                 });
                 standBeside(server, anvil, SIDES.get(side));
+                long beforeAnvil = latestPlanId(server);
                 String refusal = offer(server, ActionVocabulary.ANVIL, "diamond_sword", BlockPos.ZERO, "");
                 if (refusal != null) throw new AssertionError("anvil from the " + side
                         + " side was refused: " + refusal);
-                CobbieTestSupport.awaitPlanSettled(server, 400);
+                awaitPlanAfter(server, beforeAnvil, 400);
                 int now = swordLevel(server);
                 if (now <= level) {
                     throw new AssertionError("The anvil at his " + side + " side put nothing on the sword:"
@@ -193,11 +194,12 @@ public final class CobbieStationTest implements FabricClientGameTest {
                 // nothing at all, so each side asks for one more than he has.
                 int before = carried(server, Items.STONE_STAIRS);
                 standBeside(server, stonecutter, SIDES.get(side));
+                long beforeCut = latestPlanId(server);
                 String refusal = offer(server, ActionVocabulary.CRAFT, "stone_stairs", BlockPos.ZERO,
                         String.valueOf(before + 1));
                 if (refusal != null) throw new AssertionError("stonecutting from the " + side
                         + " side was refused: " + refusal);
-                CobbieTestSupport.awaitPlanSettled(server, 400);
+                awaitPlanAfter(server, beforeCut, 400);
                 if (carried(server, Items.STONE_STAIRS) <= before) {
                     throw new AssertionError("No stairs came out of the stonecutter's " + side + " side. "
                             + CobbieTestSupport.lastReport(server));
@@ -214,11 +216,12 @@ public final class CobbieStationTest implements FabricClientGameTest {
             for (String side : List.of("north", "east")) {
                 int before = carried(server, Items.WOODEN_PICKAXE);
                 standBeside(server, table, SIDES.get(side));
+                long beforeCraft = latestPlanId(server);
                 String refusal = offer(server, ActionVocabulary.CRAFT, "wooden_pickaxe", BlockPos.ZERO,
                         String.valueOf(before + 1));
                 if (refusal != null) throw new AssertionError("crafting at the table's " + side
                         + " side was refused: " + refusal);
-                CobbieTestSupport.awaitPlanSettled(server, 400);
+                awaitPlanAfter(server, beforeCraft, 400);
                 if (carried(server, Items.WOODEN_PICKAXE) <= before) {
                     throw new AssertionError("No pickaxe came out of the table's " + side + " side. "
                             + CobbieTestSupport.lastReport(server));
@@ -227,10 +230,11 @@ public final class CobbieStationTest implements FabricClientGameTest {
 
             // ---- 6. And the claim a menu block must not make.
             standBeside(server, table, SIDES.get("west"));
+            long beforeUse = latestPlanId(server);
             String useRefusal = offer(server, ActionVocabulary.USE, "", table, "");
             if (useRefusal != null) throw new AssertionError("use on the table was refused outright: "
                     + useRefusal);
-            CobbieTestSupport.awaitPlanSettled(server, 400);
+            awaitPlanAfter(server, beforeUse, 400);
             String report = CobbieTestSupport.lastReport(server);
             if (!report.toLowerCase(java.util.Locale.ROOT).contains("menu")) {
                 throw new AssertionError("Using a crafting table, whose only answer to a right-click is a"
@@ -250,6 +254,21 @@ public final class CobbieStationTest implements FabricClientGameTest {
 
     private static void standBeside(TestServerContext server, BlockPos station, int[] offset) {
         CobbieTestSupport.stand(server, station.above().offset(offset[0], 0, offset[1]));
+    }
+
+    private static long latestPlanId(TestServerContext server) {
+        return server.computeOnServer(s -> CobbieTestSupport.cobbie(s).orElseThrow().latestPlanId());
+    }
+
+    private static void awaitPlanAfter(TestServerContext server, long before, int ticks) {
+        try {
+            server.waitFor(s -> CobbieTestSupport.cobbie(s).map(c -> {
+                var plan = c.planAfter(before);
+                return plan != null && plan.isFinished();
+            }).orElse(false), ticks);
+        } catch (Throwable t) {
+            throw new AssertionError("The station plan never settled: " + CobbieTestSupport.lastReport(server), t);
+        }
     }
 
     private static String offer(TestServerContext server, String verb, String target, BlockPos at, String data) {
