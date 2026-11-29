@@ -1368,9 +1368,6 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		swimTick();
 		climbTick();
 
-		ActionOutcome settled = driveActiveStep();
-		if (settled != null) pendingOutcome = settled;
-
 		tasks.tick(System.currentTimeMillis());
 
 		// Push the finished plan's verified report to the brain (chat, memory, skill credit,

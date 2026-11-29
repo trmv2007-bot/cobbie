@@ -238,6 +238,7 @@ public final class CobbieMiningFidelityTest implements FabricClientGameTest {
             return null;
         });
         BlockPos target = stoneBeside(server);
+        int expected = expectedMineTicks(server, target, tool);
         int started = server.computeOnServer(net.minecraft.server.MinecraftServer::getTickCount);
         offerMine(server, target);
         try {
@@ -246,7 +247,25 @@ public final class CobbieMiningFidelityTest implements FabricClientGameTest {
         } catch (Throwable failure) {
             throw new AssertionError("mining with " + tool + " never settled", failure);
         }
-        return server.computeOnServer(net.minecraft.server.MinecraftServer::getTickCount) - started;
+        int elapsed = server.computeOnServer(net.minecraft.server.MinecraftServer::getTickCount) - started;
+        require(Math.abs(elapsed - expected) <= 1,
+                "mining with " + tool + " took " + elapsed + " ticks; vanilla needs " + expected);
+        return elapsed;
+    }
+
+    private static int expectedMineTicks(TestServerContext server, BlockPos target, Item tool) {
+        return server.computeOnServer(s -> {
+            var owner = CobbieTestSupport.owner(s);
+            ItemStack saved = owner.getMainHandItem().copy();
+            try {
+                owner.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(tool));
+                float perTick = s.overworld().getBlockState(target)
+                        .getDestroyProgress(owner, s.overworld(), target);
+                return Math.max(1, (int) Math.ceil(1.0F / perTick));
+            } finally {
+                owner.setItemInHand(InteractionHand.MAIN_HAND, saved);
+            }
+        });
     }
 
     private static void offerMine(TestServerContext server, BlockPos target) {
