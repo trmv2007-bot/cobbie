@@ -13,6 +13,7 @@ import net.minecraft.client.gui.screens.worldselection.WorldCreationUiState;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.Difficulty;
 import net.minecraft.world.InteractionHand;
+import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Blocks;
@@ -38,6 +39,10 @@ public final class CobbieMiningFidelityTest implements FabricClientGameTest {
             List<Throwable> failures = new ArrayList<>();
             runCase(failures, "block survives mid-break", () -> blockSurvivesMidBreak(server));
             runCase(failures, "crack stage advances", () -> crackStageAdvances(server));
+            runCase(failures, "correct tool changes duration", () -> correctToolChangesDuration(server));
+            runCase(failures, "cancellation resets progress", () -> cancellationResetsProgress(server));
+            runCase(failures, "completion wears the tool exactly once",
+                    () -> completionWearsTheToolExactlyOnce(server));
             runCase(failures, "cancellation clears the client crack overlay",
                     () -> cancellationClearsCrackOverlay(context, server));
             runCase(failures, "one-shot shield use leaves mining available",
@@ -140,6 +145,115 @@ public final class CobbieMiningFidelityTest implements FabricClientGameTest {
         require(server.computeOnServer(s ->
                 CobbieTestSupport.cobbie(s).orElseThrow().miningSnapshot().target() == null),
                 "mining state survived completion");
+    }
+
+    private static void correctToolChangesDuration(TestServerContext server) {
+        int woodenTicks = mineWith(server, Items.WOODEN_PICKAXE);
+        int diamondTicks = mineWith(server, Items.DIAMOND_PICKAXE);
+        require(diamondTicks < woodenTicks,
+                "diamond pickaxe took " + diamondTicks + " ticks; wooden took " + woodenTicks);
+    }
+
+    private static void cancellationResetsProgress(TestServerContext server) {
+        server.computeOnServer(s -> {
+            CobbieEntity cobbie = CobbieTestSupport.cobbie(s).orElseThrow();
+            clear(cobbie);
+            cobbie.addItem(new ItemStack(Items.STONE_PICKAXE));
+            return null;
+        });
+        BlockPos target = stoneBeside(server);
+        offerMine(server, target);
+
+        try {
+            server.waitFor(s -> {
+                var snapshot = CobbieTestSupport.cobbie(s).orElseThrow().miningSnapshot();
+                return snapshot.target() != null && snapshot.progress() > 0.20F;
+            }, 60);
+        } catch (Throwable failure) {
+            throw new AssertionError("mining did not reach a cancellable partial state", failure);
+        }
+        server.computeOnServer(s -> {
+            CobbieTestSupport.cobbie(s).orElseThrow().cancelTask("owner interrupted mining");
+            return null;
+        });
+        try {
+            server.waitFor(s -> !CobbieTestSupport.cobbie(s).orElseThrow().isBusy(), 40);
+        } catch (Throwable failure) {
+            throw new AssertionError("mining stayed busy after cancellation", failure);
+        }
+        require(server.computeOnServer(s -> s.overworld().getBlockState(target).is(Blocks.STONE)),
+                "cancellation broke the block");
+        require(server.computeOnServer(s ->
+                CobbieTestSupport.cobbie(s).orElseThrow().miningSnapshot().target() == null),
+                "cancellation retained a mining target");
+
+        offerMine(server, target);
+        try {
+            server.waitFor(s -> {
+                var snapshot = CobbieTestSupport.cobbie(s).orElseThrow().miningSnapshot();
+                return snapshot.target() != null;
+            }, 40);
+        } catch (Throwable failure) {
+            throw new AssertionError("the restarted mine never began", failure);
+        }
+        float restarted = server.computeOnServer(s ->
+                CobbieTestSupport.cobbie(s).orElseThrow().miningSnapshot().progress());
+        require(restarted < 0.20F, "the restarted mine resumed at " + restarted + " instead of zero");
+        try {
+            server.waitFor(s -> s.overworld().getBlockState(target).isAir(), 200);
+        } catch (Throwable failure) {
+            throw new AssertionError("the restarted mine never completed", failure);
+        }
+    }
+
+    private static void completionWearsTheToolExactlyOnce(TestServerContext server) {
+        server.computeOnServer(s -> {
+            CobbieEntity cobbie = CobbieTestSupport.cobbie(s).orElseThrow();
+            clear(cobbie);
+            cobbie.addItem(new ItemStack(Items.STONE_PICKAXE));
+            return null;
+        });
+        BlockPos target = stoneBeside(server);
+        offerMine(server, target);
+        try {
+            server.waitFor(s -> s.overworld().getBlockState(target).isAir()
+                    && !CobbieTestSupport.cobbie(s).orElseThrow().isBusy(), 200);
+        } catch (Throwable failure) {
+            throw new AssertionError("the durability mine never settled", failure);
+        }
+        int afterBreak = server.computeOnServer(s ->
+                CobbieTestSupport.cobbie(s).orElseThrow().getMainHandItem().getDamageValue());
+        require(afterBreak == 1, "one broken stone must wear one point, got " + afterBreak);
+        CobbieTestSupport.elapsed(server, 40);
+        int later = server.computeOnServer(s ->
+                CobbieTestSupport.cobbie(s).orElseThrow().getMainHandItem().getDamageValue());
+        require(later == 1, "the completed tool kept wearing after the block was gone: " + later);
+    }
+
+    private static int mineWith(TestServerContext server, Item tool) {
+        server.computeOnServer(s -> {
+            CobbieEntity cobbie = CobbieTestSupport.cobbie(s).orElseThrow();
+            clear(cobbie);
+            cobbie.addItem(new ItemStack(tool));
+            return null;
+        });
+        BlockPos target = stoneBeside(server);
+        int started = server.computeOnServer(net.minecraft.server.MinecraftServer::getTickCount);
+        offerMine(server, target);
+        try {
+            server.waitFor(s -> s.overworld().getBlockState(target).isAir()
+                    && !CobbieTestSupport.cobbie(s).orElseThrow().isBusy(), 300);
+        } catch (Throwable failure) {
+            throw new AssertionError("mining with " + tool + " never settled", failure);
+        }
+        return server.computeOnServer(net.minecraft.server.MinecraftServer::getTickCount) - started;
+    }
+
+    private static void offerMine(TestServerContext server, BlockPos target) {
+        String refusal = server.computeOnServer(s -> CobbieTestSupport.cobbie(s).orElseThrow()
+                .offerPlan("mine the stone", List.of(new ActionIntent(ActionVocabulary.MINE,
+                        "minecraft:stone", target.getX(), target.getY(), target.getZ(), ""))));
+        require(refusal == null, "mine was refused: " + refusal);
     }
 
     private static void cancellationClearsCrackOverlay(ClientGameTestContext context,
