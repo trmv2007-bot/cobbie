@@ -14,7 +14,10 @@ import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
 
 import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.Set;
 import java.util.UUID;
+import java.util.function.Predicate;
 
 /**
  * "Do it the way a player would" — without putting a player in his world.
@@ -485,6 +488,9 @@ public final class FakeActor {
 	private static FakePlayer place(CobbieEntity body, ServerLevel level, ItemStack held, BlockPos aimAt) {
 		if (level == null) return null;
 		FakePlayer actor = FakePlayer.get(level, PROFILE);
+		if (ACTIVE_LEASES.contains(actor) || actor.isUsingItem()) {
+			throw new IllegalStateException("the Cobbie actor is already in use");
+		}
 		actor.setPos(body.getX(), body.getY(), body.getZ());
 		if (aimAt == null) {
 			actor.setYRot(body.getYRot());
@@ -505,6 +511,162 @@ public final class FakeActor {
 	}
 
 	private static void clearHand(FakePlayer actor) {
-		actor.setItemInHand(InteractionHand.MAIN_HAND, ItemStack.EMPTY);
+		try {
+			actor.stopUsingItem();
+		} finally {
+			actor.setItemInHand(InteractionHand.MAIN_HAND, ItemStack.EMPTY);
+		}
+	}
+
+	private static final java.util.Set<FakePlayer> ACTIVE_LEASES =
+	        java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+	public static Lease lease(CobbieEntity body, ServerLevel level, ItemStack held,
+	                          ItemStack offHand, Vec3 aim) {
+	    if (body == null || level == null || held == null) {
+	        throw new IllegalArgumentException("body, level, and held stack are required");
+	    }
+	    FakePlayer actor = actorFor(level);
+	    if (actor.isUsingItem() || !ACTIVE_LEASES.add(actor)) {
+	        throw new IllegalStateException("the Cobbie actor is already in use");
+	    }
+	    try {
+	        return new Lease(actor, body, held, offHand == null ? ItemStack.EMPTY : offHand, aim);
+	    } catch (RuntimeException failure) {
+	        ACTIVE_LEASES.remove(actor);
+	        throw failure;
+	    }
+	}
+
+	public static final class Lease implements AutoCloseable {
+	    private final FakePlayer actor;
+	    private final ItemStack previousMain;
+	    private final ItemStack previousOff;
+	    private final List<ItemStack> previousInventory = new java.util.ArrayList<>();
+	    private final Vec3 previousPosition;
+	    private final float previousYaw;
+	    private final float previousPitch;
+	    private final boolean previousOnGround;
+	    private final boolean previousInstabuild;
+	    private final boolean previousInvulnerable;
+	    private final boolean previousMayFly;
+	    private final boolean previousFlying;
+	    private final ItemStack initialMain;
+	    private final ItemStack initialOff;
+	    private boolean closed;
+
+	    private Lease(FakePlayer actor, CobbieEntity body, ItemStack held,
+	                  ItemStack offHand, Vec3 aim) {
+	        this.actor = actor;
+	        previousMain = actor.getItemInHand(InteractionHand.MAIN_HAND).copy();
+	        previousOff = actor.getItemInHand(InteractionHand.OFF_HAND).copy();
+	        for (int slot = 0; slot < actor.getInventory().getContainerSize(); slot++) {
+	            previousInventory.add(actor.getInventory().getItem(slot).copy());
+	        }
+	        previousPosition = actor.position();
+	        previousYaw = actor.getYRot();
+	        previousPitch = actor.getXRot();
+	        previousOnGround = actor.onGround();
+	        previousInstabuild = actor.getAbilities().instabuild;
+	        previousInvulnerable = actor.getAbilities().invulnerable;
+	        previousMayFly = actor.getAbilities().mayfly;
+	        previousFlying = actor.getAbilities().flying;
+	        initialMain = held.copy();
+	        initialOff = offHand.copy();
+
+	        actor.setPos(body.getX(), body.getY(), body.getZ());
+	        actor.setOnGround(body.onGround());
+	        actor.setYRot(body.getYRot());
+	        actor.setXRot(body.getXRot());
+	        actor.getAbilities().instabuild = false;
+	        actor.getAbilities().invulnerable = false;
+	        actor.getAbilities().mayfly = false;
+	        actor.getAbilities().flying = false;
+	        actor.setItemInHand(InteractionHand.MAIN_HAND, held.copy());
+	        actor.setItemInHand(InteractionHand.OFF_HAND, offHand.copy());
+	        if (aim != null) {
+	            Vec3 eye = actor.getEyePosition();
+	            double dx = aim.x - eye.x;
+	            double dy = aim.y - eye.y;
+	            double dz = aim.z - eye.z;
+	            double flat = Math.sqrt(dx * dx + dz * dz);
+	            actor.setYRot((float) (Math.atan2(dz, dx) * 180.0 / Math.PI) - 90.0F);
+	            actor.setXRot((float) (-(Math.atan2(dy, flat) * 180.0 / Math.PI)));
+	        }
+	    }
+
+	    public FakePlayer actor() {
+	        return actor;
+	    }
+
+	    public void aim(float yaw, float pitch) {
+	        actor.setYRot(yaw);
+	        actor.setXRot(pitch);
+	    }
+
+	    public void stageAmmo(List<ItemStack> stacks) {
+	        int slot = 0;
+	        for (ItemStack stack : stacks) {
+	            if (stack == null || stack.isEmpty()) continue;
+	            while (slot < net.minecraft.world.entity.player.Inventory.INVENTORY_SIZE
+	                    && !actor.getInventory().getItem(slot).isEmpty()) slot++;
+	            if (slot >= net.minecraft.world.entity.player.Inventory.INVENTORY_SIZE) {
+	                throw new IllegalStateException("not enough actor inventory space for ammunition");
+	            }
+	            actor.getInventory().setItem(slot++, stack.copy());
+	        }
+	    }
+
+	    public int ammoCount(java.util.function.Predicate<ItemStack> filter) {
+	        int count = 0;
+	        for (int slot = 0; slot < net.minecraft.world.entity.player.Inventory.INVENTORY_SIZE; slot++) {
+	            ItemStack stack = actor.getInventory().getItem(slot);
+	            if (!stack.isEmpty() && filter.test(stack)) count += stack.getCount();
+	        }
+	        ItemStack off = actor.getItemInHand(InteractionHand.OFF_HAND);
+	        if (!off.isEmpty() && filter.test(off)) count += off.getCount();
+	        return count;
+	    }
+
+	    public ItemStack remainingMainHand() {
+	        return actor.getItemInHand(InteractionHand.MAIN_HAND).copy();
+	    }
+
+	    public ItemStack remainingOffHand() {
+	        return actor.getItemInHand(InteractionHand.OFF_HAND).copy();
+	    }
+
+	    @Override
+	    public void close() {
+	        if (closed) return;
+	        closed = true;
+	        try {
+	            actor.stopUsingItem();
+	        } catch (RuntimeException ignored) {
+	            // Restoration below is mandatory even if a modded item throws during stop.
+	        } finally {
+	            try {
+	                actor.getCooldowns().removeCooldown(actor.getCooldowns().getCooldownGroup(initialMain));
+	                actor.getCooldowns().removeCooldown(actor.getCooldowns().getCooldownGroup(initialOff));
+	                actor.setItemInHand(InteractionHand.MAIN_HAND, ItemStack.EMPTY);
+	                actor.setItemInHand(InteractionHand.OFF_HAND, ItemStack.EMPTY);
+	                for (int slot = 0; slot < previousInventory.size(); slot++) {
+	                    actor.getInventory().setItem(slot, previousInventory.get(slot).copy());
+	                }
+	                actor.setItemInHand(InteractionHand.MAIN_HAND, previousMain.copy());
+	                actor.setItemInHand(InteractionHand.OFF_HAND, previousOff.copy());
+	                actor.getAbilities().instabuild = previousInstabuild;
+	                actor.getAbilities().invulnerable = previousInvulnerable;
+	                actor.getAbilities().mayfly = previousMayFly;
+	                actor.getAbilities().flying = previousFlying;
+	                actor.setPos(previousPosition.x, previousPosition.y, previousPosition.z);
+	                actor.setYRot(previousYaw);
+	                actor.setXRot(previousPitch);
+	                actor.setOnGround(previousOnGround);
+	            } finally {
+	                ACTIVE_LEASES.remove(actor);
+	            }
+	        }
+	    }
 	}
 }
