@@ -145,6 +145,25 @@ class ActionParserTest {
 	}
 
 	@Test
+	void parsesNamedEatTarget() {
+		ActionPlan plan = ActionParser.parse("{\"answer\":\"I will eat it.\",\"actions\":["
+				+ "{\"action\":\"eat\",\"target\":\"cooked_beef\"}]}");
+		assertTrue(plan.problems().isEmpty(), plan.problems().toString());
+		assertEquals(1, plan.actions().size());
+		assertEquals("eat", plan.actions().get(0).action());
+		assertEquals("cooked_beef", plan.actions().get(0).target());
+	}
+
+	@Test
+	void eatWithoutFoodTargetIsRejected() {
+		ActionPlan plan = ActionParser.parse("{\"answer\":\"ok\",\"actions\":["
+				+ "{\"action\":\"eat\",\"target\":\"\"}]}");
+		assertTrue(plan.problems().stream().anyMatch(p -> p.contains("needs a non-empty")),
+				plan.problems().toString());
+		assertFalse(plan.actions().stream().anyMatch(a -> a.action().equals("eat")));
+	}
+
+	@Test
 	void placeAndAttackNeedTargets() {
 		ActionPlan place = ActionParser.parse("{\"answer\":\"a\",\"actions\":[{\"action\":\"place\","
 				+ "\"target\":\"\",\"x\":1,\"y\":2,\"z\":3}]}");

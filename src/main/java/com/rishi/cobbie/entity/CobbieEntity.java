@@ -2202,6 +2202,7 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 			case ActionVocabulary.EQUIP -> equipFromBag(intent);
 			case ActionVocabulary.CRAFT -> startCraft(intent);
 			case ActionVocabulary.SMELT -> startSmelt(intent);
+			case ActionVocabulary.EAT -> startEat(intent);
 			case ActionVocabulary.TAKE -> startTake(intent);
 			case ActionVocabulary.PUT -> startPut(intent);
 			case ActionVocabulary.USE -> startUse(intent);
@@ -3208,6 +3209,27 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 					: "nothing I know how to cook from " + input);
 		}
 		return beginWork(intent, result, craftQuantity(intent.data()), station);
+	}
+
+	private ActionOutcome startEat(ActionIntent intent) {
+		String wanted = resolveItemId(intent.target());
+		if (wanted == null) {
+			return ActionOutcome.fail(ActionVocabulary.EAT, "tell me what food to eat");
+		}
+		int beforeCount = countItem(wanted);
+		int beforeFood = foodLevel();
+		if (beforeCount <= 0) return ActionOutcome.fail(ActionVocabulary.EAT, "I have no " + wanted + " to eat");
+		if (!hunger.tryEat(wanted)) {
+			return ActionOutcome.fail(ActionVocabulary.EAT, "the game would not let me eat " + wanted);
+		}
+		int afterCount = countItem(wanted);
+		int afterFood = foodLevel();
+		if (afterCount != beforeCount - 1) {
+			return ActionOutcome.fail(ActionVocabulary.EAT, "eating " + wanted + " left no verified change");
+		}
+		return ActionOutcome.ok(ActionVocabulary.EAT, "ate one " + wanted,
+				ActionEvidence.world("my " + wanted + " count fell from " + beforeCount + " to "
+						+ afterCount + " and my food moved from " + beforeFood + " to " + afterFood));
 	}
 
 	/** What a furnace turns this item into, or null when it does not cook it. */

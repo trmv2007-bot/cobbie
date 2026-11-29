@@ -30,6 +30,7 @@ public final class ActionVocabulary {
 	public static final String WRITE = "write";
 	public static final String ATTACK = "attack";
 	public static final String COLLECT = "collect";
+	public static final String EAT = "eat";
 	public static final String EXPLORE = "explore";
 	public static final String LIGHT = "light";
 	public static final String GIVE = "give";
@@ -59,7 +60,7 @@ public final class ActionVocabulary {
 	public static final String WAIT = "wait";
 
 	private static final Set<String> ALLOWED = new LinkedHashSet<>(List.of(
-			ANSWER, CHAT, FOLLOW, STAY, WAVE, WALK_TO, MINE, PLACE, WRITE, ATTACK, COLLECT, EXPLORE, LIGHT, GIVE, DROP, EQUIP, CRAFT, SMELT, TAKE, PUT, USE, REPAIR, DYE, ENCHANT, ANVIL, BOARD, BREW, SMITH, GRIND, WEAVE, MAP, FARM, BREED, TRADE, REMEMBER, LOOKUP, WAIT));
+			ANSWER, CHAT, FOLLOW, STAY, WAVE, WALK_TO, MINE, PLACE, WRITE, ATTACK, COLLECT, EAT, EXPLORE, LIGHT, GIVE, DROP, EQUIP, CRAFT, SMELT, TAKE, PUT, USE, REPAIR, DYE, ENCHANT, ANVIL, BOARD, BREW, SMITH, GRIND, WEAVE, MAP, FARM, BREED, TRADE, REMEMBER, LOOKUP, WAIT));
 
 	/** Actions that are meaningless without an explicit target position. */
 	private static final Set<String> NEEDS_POSITION = Set.of(WALK_TO, MINE, PLACE, WRITE, LIGHT, TAKE, PUT, SMELT);
@@ -73,7 +74,7 @@ public final class ActionVocabulary {
 
 	/** Actions that change the world and therefore need verification afterwards. */
 	private static final Set<String> WORLD_CHANGING =
-			Set.of(MINE, PLACE, WRITE, ATTACK, COLLECT, LIGHT, GIVE, DROP, EQUIP, CRAFT, SMELT, TAKE, PUT, USE,
+			Set.of(MINE, PLACE, WRITE, ATTACK, COLLECT, EAT, LIGHT, GIVE, DROP, EQUIP, CRAFT, SMELT, TAKE, PUT, USE,
 					REPAIR, DYE, ENCHANT, ANVIL, BREW, SMITH, GRIND, WEAVE, MAP, FARM, BREED, TRADE);
 
 	/**
@@ -173,6 +174,7 @@ public final class ActionVocabulary {
 			sb.append(verb);
 			if (needsPosition(verb)) sb.append(" (needs x,y,z)");
 			else if (CRAFT.equals(verb)) sb.append(" (needs target = the item to make, e.g. oak_planks)");
+			else if (EAT.equals(verb)) sb.append(" (target = the food to eat, e.g. cooked_beef)");
 			else if (SMELT.equals(verb)) sb.append(" (needs x,y,z of a furnace and target = the thing to cook)");
 			else if (TAKE.equals(verb)) sb.append(" (needs x,y,z of a container and target = what to take)");
 			else if (PUT.equals(verb)) sb.append(" (needs x,y,z of a container and target = what to put in)");

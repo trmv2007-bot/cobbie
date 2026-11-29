@@ -4,6 +4,7 @@ import com.mojang.authlib.GameProfile;
 import net.fabricmc.fabric.api.entity.FakePlayer;
 import net.minecraft.core.Holder;
 import net.minecraft.core.component.DataComponents;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.util.ProblemReporter;
 import net.minecraft.world.InteractionHand;
@@ -198,6 +199,20 @@ final class Hunger {
 	boolean tryEat() {
 		int slot = worstFoodSlot();
 		return slot != NO_FOOD_SLOT && consume(slot);
+	}
+
+	boolean tryEat(String registryId) {
+		if (registryId == null) return false;
+		for (int slot = HAND_SLOT; slot < body.bagSize(); slot++) {
+			ItemStack stack = slot == HAND_SLOT ? body.getMainHandItem() : body.bagStack(slot);
+			if (stack.isEmpty()
+					|| !BuiltInRegistries.ITEM.getKey(stack.getItem()).toString().equals(registryId)) {
+				continue;
+			}
+			FoodProperties food = stack.get(DataComponents.FOOD);
+			if (food != null && food.nutrition() > 0) return consume(slot);
+		}
+		return false;
 	}
 
 	/**
