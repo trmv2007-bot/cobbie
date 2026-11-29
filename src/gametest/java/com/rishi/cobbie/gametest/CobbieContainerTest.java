@@ -181,6 +181,7 @@ public final class CobbieContainerTest implements FabricClientGameTest {
             cobbie.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Items.COAL));
             return at;
         });
+        long before = latestPlanId(server);
         String refusal = offer(server, ActionVocabulary.CRAFT, "iron_ingot", BlockPos.ZERO, "1");
         if (refusal != null) throw new AssertionError("generic smelt refused: " + refusal);
         try {
@@ -190,6 +191,7 @@ public final class CobbieContainerTest implements FabricClientGameTest {
                     + furnaceSlot(server, furnace, 0) + " fuel=" + furnaceSlot(server, furnace, 1)
                     + " result=" + furnaceSlot(server, furnace, 2) + "; " + lastReport(server), t);
         }
+        awaitPlanAfter(server, before, 200);
     }
 
     private static void realSmeltUsesFuelCandidateThatFreesSpace(TestServerContext server,
@@ -208,6 +210,7 @@ public final class CobbieContainerTest implements FabricClientGameTest {
             bag.setItem(2, new ItemStack(Items.COAL));
             return at;
         });
+        long before = latestPlanId(server);
         String refusal = offer(server, ActionVocabulary.CRAFT, "iron_ingot", BlockPos.ZERO, "1");
         if (refusal != null) throw new AssertionError("generic smelt refused: " + refusal);
         try {
@@ -218,6 +221,7 @@ public final class CobbieContainerTest implements FabricClientGameTest {
                     + " fuel=" + furnaceSlot(server, furnace, 1)
                     + " result=" + furnaceSlot(server, furnace, 2) + "; " + lastReport(server), t);
         }
+        awaitPlanAfter(server, before, 200);
     }
 
     private static void genericSmeltChoosesFartherViableFurnace(TestServerContext server,
@@ -236,6 +240,7 @@ public final class CobbieContainerTest implements FabricClientGameTest {
         });
         BlockPos near = furnaces[0];
         BlockPos far = furnaces[1];
+        long before = latestPlanId(server);
         String refusal = offer(server, ActionVocabulary.CRAFT, "iron_ingot", BlockPos.ZERO, "1");
         if (refusal != null) throw new AssertionError("generic smelt refused: " + refusal);
         try {
@@ -246,6 +251,7 @@ public final class CobbieContainerTest implements FabricClientGameTest {
                     + "; far input=" + furnaceSlot(server, far, 0)
                     + " fuel=" + furnaceSlot(server, far, 1) + "; " + lastReport(server), t);
         }
+        awaitPlanAfter(server, before, 200);
         if (!"empty".equals(furnaceSlot(server, near, 0))) {
             throw new AssertionError("The unusable nearer furnace was used: near input="
                     + furnaceSlot(server, near, 0));
@@ -280,6 +286,7 @@ public final class CobbieContainerTest implements FabricClientGameTest {
 
     private static AbstractFurnaceBlockEntity placeFurnace(MinecraftServer server, BlockPos at) {
         var level = server.overworld();
+        level.setBlockAndUpdate(at, net.minecraft.world.level.block.Blocks.AIR.defaultBlockState());
         level.setBlockAndUpdate(at, net.minecraft.world.level.block.Blocks.FURNACE.defaultBlockState());
         if (!(level.getBlockEntity(at) instanceof AbstractFurnaceBlockEntity furnace)) {
             throw new AssertionError("Furnace setup failed at " + at);
@@ -299,6 +306,21 @@ public final class CobbieContainerTest implements FabricClientGameTest {
         return server.computeOnServer(s -> CobbieTestSupport.cobbie(s).orElseThrow().offerPlan(
                 verb + " " + target,
                 List.of(new ActionIntent(verb, target, at.getX(), at.getY(), at.getZ(), data))));
+    }
+
+    private static long latestPlanId(TestServerContext server) {
+        return server.computeOnServer(s -> CobbieTestSupport.cobbie(s).orElseThrow().latestPlanId());
+    }
+
+    private static void awaitPlanAfter(TestServerContext server, long before, int ticks) {
+        try {
+            server.waitFor(s -> CobbieTestSupport.cobbie(s).map(c -> {
+                var plan = c.planAfter(before);
+                return plan != null && plan.isFinished();
+            }).orElse(false), ticks);
+        } catch (Throwable t) {
+            throw new AssertionError("The smelt plan never settled: " + lastReport(server), t);
+        }
     }
 
     private static int carried(MinecraftServer server, String id) {
