@@ -2724,6 +2724,7 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	        interrupt();
 	        return ActionOutcome.fail(ActionVocabulary.MINE, "the block changed while I was mining it");
 	    }
+	    miningLease.actor().setOnGround(this.onGround());
 	    float delta = state.getDestroyProgress(miningLease.actor(), serverLevel, pos);
 	    int previousStage = mining.snapshot().crackStage();
 	    MiningController.Tick tick = mining.advance(delta);
