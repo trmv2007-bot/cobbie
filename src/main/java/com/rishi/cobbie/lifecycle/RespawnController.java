@@ -116,8 +116,12 @@ public final class RespawnController {
         if (!(entity instanceof CobbieEntity cobbie) || cobbie.getOwner() == null) return;
         if (session != level.getServer()) return;
         Entity.RemovalReason reason = entity.getRemovalReason();
-        if (reason == null || !reason.shouldDestroy()) return;
+        if (!isTerminalRemoval(reason)) return;
         LIVING.unregister(cobbie.getOwner(), cobbie.getUUID());
+    }
+
+    static boolean isTerminalRemoval(Entity.RemovalReason reason) {
+        return reason != null && reason.shouldDestroy();
     }
 
     private static void ensureSession(MinecraftServer server) {

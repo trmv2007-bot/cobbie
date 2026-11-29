@@ -66,6 +66,7 @@ import net.minecraft.world.entity.ai.goal.RandomLookAroundGoal;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.monster.Enemy;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.effect.MobEffectInstance;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.Level;
@@ -84,6 +85,7 @@ import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -227,10 +229,6 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 			Blocks.BEDROCK, Blocks.BARRIER, Blocks.COMMAND_BLOCK, Blocks.STRUCTURE_BLOCK,
 			Blocks.CHAIN_COMMAND_BLOCK, Blocks.REPEATING_COMMAND_BLOCK, Blocks.JIGSAW,
 			Blocks.END_PORTAL_FRAME);
-
-	/** Torches may select their wall variant from the clicked face. */
-	private static final Set<Block> NO_SUPPORT_NEEDED = Set.of(
-			Blocks.TORCH, Blocks.WALL_TORCH, Blocks.SOUL_TORCH, Blocks.SOUL_WALL_TORCH);
 
 	/** Saved with the entity. ItemStack.OPTIONAL_CODEC tolerates empty slots. */
 	private static final Codec<List<ItemStack>> ITEM_LIST = ItemStack.OPTIONAL_CODEC.listOf();
@@ -2603,6 +2601,10 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	 * five-step job that finishes in two seconds produces two lines, not ten.
 	 */
 	public void narrate(String line) {
+		offerNarration(line);
+	}
+
+	public void offerNarration(String line) {
 		narrator.offer(line);
 	}
 
@@ -5553,6 +5555,32 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 				&& standing.getValue(SlabBlock.TYPE) != SlabType.DOUBLE;
 	}
 
+	private boolean hasStandingOrWallSupport(BlockPos pos) {
+		BlockPos below = pos.below();
+		if (level().isLoaded(below)) {
+			BlockState state = level().getBlockState(below);
+			if (!state.isAir() && !state.canBeReplaced()) return true;
+		}
+		return hasLoadedSideSupport(pos);
+	}
+
+	private boolean hasLoadedSideSupport(BlockPos pos) {
+		for (Direction direction : Direction.Plane.HORIZONTAL) {
+			BlockPos neighbor = pos.relative(direction);
+			if (!level().isLoaded(neighbor)) continue;
+			BlockState state = level().getBlockState(neighbor);
+			if (!state.isAir() && !state.canBeReplaced()) return true;
+		}
+		return false;
+	}
+
+	private boolean hasCeilingSupport(BlockPos pos) {
+		BlockPos above = pos.above();
+		if (!level().isLoaded(above)) return false;
+		BlockState state = level().getBlockState(above);
+		return !state.isAir() && !state.canBeReplaced();
+	}
+
 	/**
 	 * Validated in the order the mission demands: permissions (checked by the caller), border,
 	 * loaded chunk, reach, replacement rules, support, collision, materials.
@@ -5587,11 +5615,23 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		// A standing sign item may place its wall block, which is absent from this state definition.
 		boolean selectsAlternateBlock = wanted.getBlock().asItem()
 				instanceof net.minecraft.world.item.StandingAndWallBlockItem;
-		if (!supportComing && !selectsAlternateBlock && !NO_SUPPORT_NEEDED.contains(wanted.getBlock())) {
-			BlockPos below = pos.below();
-			if (!level().isLoaded(below)) return "the ground under " + describe(pos) + " is not loaded";
-			if (!wanted.canSurvive(level(), pos) && !canSurviveAsAnyState(wanted, pos)) {
-				return "that block cannot survive at " + describe(pos);
+		if (!supportComing) {
+			if (selectsAlternateBlock) {
+				boolean supported = hasStandingOrWallSupport(pos);
+				if (wanted.getBlock().asItem() instanceof net.minecraft.world.item.HangingSignItem) {
+					supported |= hasCeilingSupport(pos);
+				}
+				if (!supported) {
+					return "that block cannot survive at " + describe(pos);
+				}
+			} else {
+				BlockPos below = pos.below();
+				if (!level().isLoaded(below) && !hasLoadedSideSupport(pos)) {
+					return "the ground under " + describe(pos) + " is not loaded";
+				}
+				if (!wanted.canSurvive(level(), pos) && !canSurviveAsAnyState(wanted, pos)) {
+					return "that block cannot survive at " + describe(pos);
+				}
 			}
 		}
 		List<LivingEntity> occupants = level().getEntitiesOfClass(LivingEntity.class, new AABB(pos),
@@ -6437,6 +6477,22 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	public void jumpFromGround() {
 		super.jumpFromGround();
 		hunger.jumped();
+	}
+
+	@Override
+	protected void onEffectAdded(MobEffectInstance effect, Entity source) {
+		super.onEffectAdded(effect, source);
+		offerNarration("the " + effect.getEffect().value().getDisplayName().getString()
+				.toLowerCase(Locale.ROOT) + " effect is working on me");
+	}
+
+	@Override
+	protected void onEffectsRemoved(Collection<MobEffectInstance> effects) {
+		super.onEffectsRemoved(effects);
+		for (MobEffectInstance effect : effects) {
+			offerNarration("the " + effect.getEffect().value().getDisplayName().getString()
+					.toLowerCase(Locale.ROOT) + " effect wore off");
+		}
 	}
 
 	/**

@@ -114,17 +114,21 @@ public final class CobbieBlockStateTest implements FabricClientGameTest {
             expect(server, lanes, "dirt", Items.DIRT, "minecraft:dirt", Map.of(), true);
             saplingPlacementShrinksBag(server, lanes);
             doubleSlabMerges(server, lanes);
+            topSlabMerges(server, lanes);
             expect(server, lanes, "sunflower", Items.SUNFLOWER, "minecraft:sunflower",
                     Map.of("half", "lower"), true);
             hangingLanternUsesVanillaSurvivalRules(server);
             wallSignUsesAlternateBlockSurvival(server);
+            ceilingHangingSignUsesVanillaSupport(server);
+            sugarCaneOnBankUsesVanillaSupport(server);
             unsupportedAttachedBlocksAreRefused(server);
+            ceilingOnlyDoesNotSupportStandingBlocks(server);
 
             System.out.println("[gametest] blockstate ok: " + lanes.count
                     + " placements match the owner's own right-click, property by property"
                     + " (stairs, slab, torch on floor and on wall, ladder, door both halves, bed both"
-                    + " halves, sign, chest, dirt, oak sapling, double slab, sunflower both halves,"
-                    + " hanging lantern, wall sign)");
+                    + " halves, sign, chest, dirt, oak sapling, double slab, sunflower both halves);"
+                    + " hanging lantern, wall sign and unsupported-support refusals also passed");
         }
     }
 
@@ -215,9 +219,39 @@ public final class CobbieBlockStateTest implements FabricClientGameTest {
             throw new AssertionError("second slab left " + CobbieTestSupport.stateText(placed)
                     + " instead of minecraft:stone_slab[type=double]");
         }
+        if (!server.computeOnServer(s -> s.overworld().getBlockState(subject.square().above()).isAir())) {
+            throw new AssertionError("bottom-slab merge left a stray slab above the target");
+        }
         int after = carried(server, "minecraft:stone_slab");
         if (after != stocked - 1) {
             throw new AssertionError("double slab placed but the stack went from " + stocked + " to " + after);
+        }
+    }
+
+    private static void topSlabMerges(TestServerContext server, Lanes lanes) {
+        CobbieTestSupport.Spot subject = lanes.next(server, true, false);
+        server.computeOnServer(s -> {
+            CobbieTestSupport.command(s, "setblock " + subject.square().getX() + " "
+                    + subject.square().getY() + " " + subject.square().getZ()
+                    + " minecraft:stone_slab[type=top]");
+            CobbieTestSupport.cobbie(s).orElseThrow().addItem(new ItemStack(Items.STONE_SLAB, 1));
+            return null;
+        });
+        int stocked = carried(server, "minecraft:stone_slab");
+        CobbieTestSupport.stand(server, subject.feet());
+        String refusal = CobbieTestSupport.offerPlace(server, subject.square(), Items.STONE_SLAB);
+        if (refusal != null) throw new AssertionError("top-slab merge was refused — " + refusal);
+        CobbieTestSupport.awaitPlanSettled(server, 400);
+        BlockState placed = server.computeOnServer(s -> s.overworld().getBlockState(subject.square()));
+        if (!placed.is(Blocks.STONE_SLAB) || placed.getValue(SlabBlock.TYPE) != SlabType.DOUBLE) {
+            throw new AssertionError("top-slab merge left " + CobbieTestSupport.stateText(placed)
+                    + " instead of minecraft:stone_slab[type=double]: " + CobbieTestSupport.lastReport(server));
+        }
+        if (!server.computeOnServer(s -> s.overworld().getBlockState(subject.square().above()).isAir())) {
+            throw new AssertionError("top-slab merge left a stray slab above the target");
+        }
+        if (carried(server, "minecraft:stone_slab") != stocked - 1) {
+            throw new AssertionError("top-slab merge did not consume exactly one slab");
         }
     }
 
@@ -268,6 +302,10 @@ public final class CobbieBlockStateTest implements FabricClientGameTest {
         if (!server.computeOnServer(s -> s.overworld().getBlockState(target).is(Blocks.LANTERN))) {
             throw new AssertionError("Vanilla-valid lantern did not appear at " + target);
         }
+        if (!server.computeOnServer(s -> s.overworld().getBlockState(target)
+                .getValue(net.minecraft.world.level.block.LanternBlock.HANGING))) {
+            throw new AssertionError("The lantern was placed standing instead of hanging from the ceiling");
+        }
     }
 
     private static void wallSignUsesAlternateBlockSurvival(TestServerContext server) {
@@ -300,6 +338,71 @@ public final class CobbieBlockStateTest implements FabricClientGameTest {
         }
     }
 
+    private static void ceilingHangingSignUsesVanillaSupport(TestServerContext server) {
+        BlockPos target = server.computeOnServer(s -> {
+            CobbieEntity cobbie = CobbieTestSupport.cobbie(s).orElseThrow();
+            BlockPos candidate = cobbie.blockPosition().east(2);
+            for (BlockPos clearing : List.of(candidate, candidate.below(), candidate.north(),
+                    candidate.south(), candidate.east(), candidate.west())) {
+                s.overworld().setBlockAndUpdate(clearing, Blocks.AIR.defaultBlockState());
+            }
+            s.overworld().setBlockAndUpdate(candidate.above(), Blocks.STONE.defaultBlockState());
+            cobbie.addItem(new ItemStack(Items.OAK_HANGING_SIGN, 1));
+            return candidate;
+        });
+        if (!server.computeOnServer(s -> CobbieTestSupport.cobbie(s).orElseThrow()
+                .canPlace("minecraft:oak_hanging_sign", target))) {
+            throw new AssertionError("Vanilla-valid ceiling hanging sign was refused");
+        }
+        String refusal = server.computeOnServer(s -> CobbieTestSupport.cobbie(s).orElseThrow()
+                .offerPlan("place a hanging sign", List.of(new ActionIntent(
+                        ActionVocabulary.PLACE, "minecraft:oak_hanging_sign", target.getX(), target.getY(),
+                        target.getZ(), ""))));
+        if (refusal != null) throw new AssertionError("hanging sign was refused: " + refusal);
+        CobbieTestSupport.awaitPlanSettled(server, 120);
+        if (!server.computeOnServer(s -> s.overworld().getBlockState(target).is(Blocks.OAK_HANGING_SIGN))) {
+            throw new AssertionError("The hanging sign did not attach to the ceiling: "
+                    + CobbieTestSupport.lastReport(server));
+        }
+    }
+
+    private static void sugarCaneOnBankUsesVanillaSupport(TestServerContext server) {
+        BlockPos target = server.computeOnServer(s -> {
+            CobbieEntity cobbie = CobbieTestSupport.cobbie(s).orElseThrow();
+            BlockPos candidate = cobbie.blockPosition().east(2);
+            for (BlockPos clearing : List.of(candidate, candidate.above(), candidate.below(),
+                    candidate.below().east(), candidate.below().north(), candidate.below().south(),
+                    candidate.below().west())) {
+                s.overworld().setBlockAndUpdate(clearing, Blocks.AIR.defaultBlockState());
+            }
+            s.overworld().setBlockAndUpdate(candidate.below(), Blocks.DIRT.defaultBlockState());
+            s.overworld().setBlockAndUpdate(candidate.below().east(), Blocks.WATER.defaultBlockState());
+            if (!Blocks.SUGAR_CANE.defaultBlockState().canSurvive(s.overworld(), candidate)) {
+                throw new AssertionError("Could not build a vanilla-valid sugar cane bank");
+            }
+            cobbie.addItem(new ItemStack(Items.SUGAR_CANE, 1));
+            return candidate;
+        });
+        int stocked = carried(server, "minecraft:sugar_cane");
+        if (!server.computeOnServer(s -> CobbieTestSupport.cobbie(s).orElseThrow()
+                .canPlace("minecraft:sugar_cane", target))) {
+            throw new AssertionError("Vanilla-valid sugar cane bank was refused");
+        }
+        String refusal = server.computeOnServer(s -> CobbieTestSupport.cobbie(s).orElseThrow()
+                .offerPlan("plant sugar cane", List.of(new ActionIntent(
+                        ActionVocabulary.PLACE, "minecraft:sugar_cane", target.getX(), target.getY(),
+                        target.getZ(), ""))));
+        if (refusal != null) throw new AssertionError("sugar cane was refused: " + refusal);
+        CobbieTestSupport.awaitPlanSettled(server, 120);
+        if (!server.computeOnServer(s -> s.overworld().getBlockState(target).is(Blocks.SUGAR_CANE))) {
+            throw new AssertionError("Sugar cane did not grow on the bank: "
+                    + CobbieTestSupport.lastReport(server));
+        }
+        if (carried(server, "minecraft:sugar_cane") != stocked - 1) {
+            throw new AssertionError("Sugar cane placement did not consume exactly one item");
+        }
+    }
+
     private static void unsupportedAttachedBlocksAreRefused(TestServerContext server) {
         server.computeOnServer(s -> {
             CobbieEntity cobbie = CobbieTestSupport.cobbie(s).orElseThrow();
@@ -310,8 +413,35 @@ public final class CobbieBlockStateTest implements FabricClientGameTest {
             }
             cobbie.addItem(new ItemStack(Items.LADDER, 1));
             cobbie.addItem(new ItemStack(Items.LANTERN, 1));
-            if (cobbie.canPlace("minecraft:ladder", target) || cobbie.canPlace("minecraft:lantern", target)) {
-                throw new AssertionError("Unsupported attached blocks passed placement preflight");
+            cobbie.addItem(new ItemStack(Items.OAK_SIGN, 1));
+            cobbie.addItem(new ItemStack(Items.TORCH, 1));
+            cobbie.addItem(new ItemStack(Items.SNOW, 1));
+            for (String block : List.of("minecraft:ladder", "minecraft:lantern", "minecraft:oak_sign",
+                    "minecraft:torch", "minecraft:snow")) {
+                if (cobbie.canPlace(block, target)) {
+                    throw new AssertionError("Unsupported " + block + " passed placement preflight");
+                }
+            }
+            return null;
+        });
+    }
+
+    private static void ceilingOnlyDoesNotSupportStandingBlocks(TestServerContext server) {
+        server.computeOnServer(s -> {
+            CobbieEntity cobbie = CobbieTestSupport.cobbie(s).orElseThrow();
+            BlockPos target = cobbie.blockPosition().east(2);
+            for (BlockPos clearing : List.of(target, target.below(), target.north(), target.south(),
+                    target.east(), target.west())) {
+                s.overworld().setBlockAndUpdate(clearing, Blocks.AIR.defaultBlockState());
+            }
+            s.overworld().setBlockAndUpdate(target.above(), Blocks.STONE.defaultBlockState());
+            cobbie.addItem(new ItemStack(Items.LADDER, 1));
+            cobbie.addItem(new ItemStack(Items.OAK_SIGN, 1));
+            cobbie.addItem(new ItemStack(Items.TORCH, 1));
+            for (String block : List.of("minecraft:ladder", "minecraft:oak_sign", "minecraft:torch")) {
+                if (cobbie.canPlace(block, target)) {
+                    throw new AssertionError("Ceiling-only support let preflight accept standing " + block);
+                }
             }
             return null;
         });

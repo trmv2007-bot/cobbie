@@ -194,7 +194,13 @@ public final class FakeActor {
 	                                                       CobbieEntity body, ItemStack held) {
 		java.util.List<BlockHitResult> clicks = new java.util.ArrayList<>();
 		BlockState at = level.getBlockState(pos);
-		if (!at.isAir() && (at.canBeReplaced() || canMergeSlab(at, held))) {
+		if (canMergeSlab(at, held)) {
+			Direction face = at.getValue(net.minecraft.world.level.block.SlabBlock.TYPE)
+					== net.minecraft.world.level.block.state.properties.SlabType.TOP ? Direction.DOWN : Direction.UP;
+			clicks.add(clickOn(pos, face));
+			return clicks;
+		}
+		if (!at.isAir() && at.canBeReplaced()) {
 			clicks.add(clickOn(pos, Direction.UP));
 		}
 		if (solid(level, pos.below())) clicks.add(clickOn(pos.below(), Direction.UP));

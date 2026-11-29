@@ -15,6 +15,9 @@ import net.minecraft.client.gui.screens.worldselection.WorldCreationUiState;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.Difficulty;
+import net.minecraft.world.damagesource.DamageSource;
+import net.minecraft.world.effect.MobEffectInstance;
+import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.ai.attributes.AttributeModifier;
@@ -28,6 +31,7 @@ import net.minecraft.world.phys.AABB;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Locale;
 import java.util.UUID;
 
 /**
@@ -70,6 +74,8 @@ public final class CobbieWeaponTest implements FabricClientGameTest {
                 weaponCase(server, Items.IRON_SWORD, Items.DIAMOND_PICKAXE);
                 weaponCase(server, Items.GOLDEN_SWORD, Items.NETHERITE_PICKAXE);
                 shieldCase(server);
+                zeroDamageThornsIsNotNarrated(server);
+                thornsNarrationCase(server);
             } finally {
                 setRetreatFraction(wasFraction);
             }
@@ -159,6 +165,125 @@ public final class CobbieWeaponTest implements FabricClientGameTest {
         }
         System.out.println("[shield] the same zombie blow cost " + bare.damage() + " health without a shield"
                 + " and " + shielded.damage() + " with one raised, blocking " + shielded.blocking());
+    }
+
+    private static void zeroDamageThornsIsNotNarrated(TestServerContext server) {
+        BlockPos cobbieAt = reset(server);
+        UUID zombie = server.computeOnServer(s -> {
+            BlockPos at = cobbieAt.offset(0, 0, 2);
+            CobbieTestSupport.command(s, "summon minecraft:zombie " + (at.getX() + 0.5) + " " + at.getY()
+                    + " " + (at.getZ() + 0.5) + " {NoAI:1b}");
+            return s.overworld().getEntitiesOfClass(Zombie.class, new AABB(at).inflate(2)).stream()
+                    .findFirst().map(Entity::getUUID).orElseThrow();
+        });
+        try {
+            server.computeOnServer(s -> {
+                CobbieEntity cobbie = CobbieTestSupport.cobbie(s).orElseThrow();
+                cobbie.addEffect(new MobEffectInstance(MobEffects.RESISTANCE, 200, 4));
+                Entity attacker = entity(s, zombie);
+                if (!(attacker instanceof Zombie)) {
+                    throw new AssertionError("the zombie vanished before the zero-damage hit");
+                }
+                DamageSource source = s.overworld().damageSources().thorns(attacker);
+                float before = cobbie.getHealth();
+                if (!cobbie.hurtServer(s.overworld(), source, 1.0f) || cobbie.getHealth() != before) {
+                    throw new AssertionError("Resistance V did not make the thorns hit a real zero-damage hit");
+                }
+                return null;
+            });
+            CobbieTestSupport.elapsed(server, 20);
+            if (server.computeOnServer(s -> CobbieTestSupport.cobbie(s).orElseThrow().recentLines().stream()
+                    .anyMatch(line -> line.toLowerCase(Locale.ROOT).contains("thorns hurt me")))) {
+                throw new AssertionError("A zero-damage thorns hit still produced a spoken receipt: "
+                        + recentLines(server));
+            }
+            server.computeOnServer(s -> {
+                CobbieEntity cobbie = CobbieTestSupport.cobbie(s).orElseThrow();
+                Entity victim = entity(s, zombie);
+                if (!(victim instanceof Zombie target)) {
+                    throw new AssertionError("the zombie vanished before the outgoing zero-damage hit");
+                }
+                target.addEffect(new MobEffectInstance(MobEffects.RESISTANCE, 200, 4));
+                DamageSource source = s.overworld().damageSources().thorns(cobbie);
+                float before = target.getHealth();
+                if (!target.hurtServer(s.overworld(), source, 1.0f) || target.getHealth() != before) {
+                    throw new AssertionError("Resistance V did not block Cobbie's outgoing thorns damage");
+                }
+                return null;
+            });
+            CobbieTestSupport.elapsed(server, 20);
+            if (server.computeOnServer(s -> CobbieTestSupport.cobbie(s).orElseThrow().recentLines().stream()
+                    .anyMatch(line -> line.toLowerCase(Locale.ROOT).contains("my thorns hurt")))) {
+                throw new AssertionError("A zero-damage outgoing thorns hit still produced a spoken receipt: "
+                        + recentLines(server));
+            }
+        } finally {
+            server.computeOnServer(s -> {
+                CobbieTestSupport.cobbie(s).ifPresent(c -> c.removeEffect(MobEffects.RESISTANCE));
+                return null;
+            });
+            clean(server, zombie);
+        }
+    }
+
+    /**
+     * Real thorns damage in both directions must reach the narrator: Cobbie is the causing entity for the
+     * zombie's hit, then the zombie is the causing entity for his. Direction-specific words keep the outgoing
+     * receipt from satisfying the incoming assertion.
+     */
+    private static void thornsNarrationCase(TestServerContext server) {
+        BlockPos cobbieAt = reset(server);
+        UUID zombie = server.computeOnServer(s -> {
+            BlockPos at = cobbieAt.offset(0, 0, 2);
+            CobbieTestSupport.command(s, "summon minecraft:zombie " + (at.getX() + 0.5) + " " + at.getY()
+                    + " " + (at.getZ() + 0.5) + " {NoAI:1b}");
+            return s.overworld().getEntitiesOfClass(Zombie.class, new AABB(at).inflate(2)).stream()
+                    .findFirst().map(Entity::getUUID).orElseThrow();
+        });
+        try {
+            server.computeOnServer(s -> {
+                CobbieEntity cobbie = CobbieTestSupport.cobbie(s).orElseThrow();
+                Entity victim = entity(s, zombie);
+                if (!(victim instanceof Zombie target)) {
+                    throw new AssertionError("the zombie vanished before the outgoing hit");
+                }
+                DamageSource source = s.overworld().damageSources().thorns(cobbie);
+                float before = target.getHealth();
+                if (!target.hurtServer(s.overworld(), source, 1.0f) || target.getHealth() >= before) {
+                    throw new AssertionError("the zombie did not take Cobbie's outgoing thorns damage");
+                }
+                return null;
+            });
+            awaitThornsLine(server, "my thorns hurt", "outgoing");
+
+            server.computeOnServer(s -> {
+                CobbieEntity cobbie = CobbieTestSupport.cobbie(s).orElseThrow();
+                Entity attacker = entity(s, zombie);
+                if (!(attacker instanceof Zombie)) {
+                    throw new AssertionError("the zombie vanished before the incoming hit");
+                }
+                DamageSource source = s.overworld().damageSources().thorns(attacker);
+                float before = cobbie.getHealth();
+                if (!cobbie.hurtServer(s.overworld(), source, 1.0f) || cobbie.getHealth() >= before) {
+                    throw new AssertionError("Cobbie did not take the zombie's incoming thorns damage");
+                }
+                return null;
+            });
+            awaitThornsLine(server, "thorns hurt me", "incoming");
+            System.out.println("[weapon] outgoing and incoming thorns each produced one spoken receipt");
+        } finally {
+            clean(server, zombie);
+        }
+    }
+
+    private static void awaitThornsLine(TestServerContext server, String fragment, String direction) {
+        try {
+            server.waitFor(s -> CobbieTestSupport.cobbie(s).orElseThrow().recentLines().stream()
+                    .filter(line -> line.toLowerCase(Locale.ROOT).contains(fragment)).count() == 1, 200);
+        } catch (Throwable t) {
+            throw new AssertionError("The " + direction + " thorns hit did not produce exactly one spoken"
+                    + " receipt: " + recentLines(server), t);
+        }
     }
 
     /** What one blow from a zombie in front of him cost, and whether the game had him blocking. */
@@ -278,6 +403,11 @@ public final class CobbieWeaponTest implements FabricClientGameTest {
 
     private static Entity entity(net.minecraft.server.MinecraftServer server, UUID id) {
         return ((ServerLevel) server.overworld()).getEntity(id);
+    }
+
+    private static String recentLines(TestServerContext server) {
+        return server.computeOnServer(s -> CobbieTestSupport.cobbie(s)
+                .map(c -> c.recentLines().toString()).orElse("no companion"));
     }
 
     private static void clean(TestServerContext server, UUID... ids) {
