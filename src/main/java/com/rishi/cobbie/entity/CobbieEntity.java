@@ -935,6 +935,7 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 
 	public boolean cancelTask(String reason) {
 		boolean stopped = tasks.cancel(reason);
+		if (stopped && this.isPassenger()) this.stopRiding();
 		if (stopped && initiativePlan) {
 			autonomyMetrics.ownerInterrupted(initiativePlanId, System.currentTimeMillis());
 			initiativePlan = false;
@@ -1189,9 +1190,12 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	 * changed — this tick, or a hook holding state that outlives the instance — ends the plan here.
 	 */
 	public void onWorldChanged() {
-		if (!tasks.hasActiveTask()) return;
-		cancelTask(WORLD_CHANGED);
-		say(WORLD_CHANGED);
+		if (tasks.hasActiveTask()) {
+			cancelTask(WORLD_CHANGED);
+			say(WORLD_CHANGED);
+		}
+		vehicleController.reset();
+		if (this.isPassenger()) this.stopRiding();
 	}
 
 	/**
@@ -1681,6 +1685,9 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	 */
 	@Override
 	public void die(net.minecraft.world.damagesource.DamageSource source) {
+		vehicleController.reset();
+		if (this.isPassenger()) this.stopRiding();
+		cancelTask("I died");
 		ServerLevel level = this.level() instanceof ServerLevel server ? server : null;
 		ServerPlayer owner = owner();
 		super.die(source);

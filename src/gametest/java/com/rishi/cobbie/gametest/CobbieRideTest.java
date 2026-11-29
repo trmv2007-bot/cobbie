@@ -36,6 +36,8 @@ public final class CobbieRideTest implements FabricClientGameTest {
         boatStopAndTurn(context);
         minecartRailDrive(context);
         playerDrivenVehiclesKeepVanillaControl(context);
+        worldChangeAndTargetLossCleanup(context);
+        deathReleasesVehicle(context);
     }
 
     private void boatMountMoveDismount(ClientGameTestContext context) {
@@ -312,6 +314,165 @@ public final class CobbieRideTest implements FabricClientGameTest {
 
             System.out.println("[gametest] vehicle isolation ok: player-first boat and minecart "
                     + "kept vanilla control");
+        }
+    }
+
+    private void worldChangeAndTargetLossCleanup(ClientGameTestContext context) {
+        try (TestSingleplayerContext world = createVehicleWorld(context)) {
+            CobbieTestSupport.awaitWorld(context);
+            TestServerContext server = world.getServer();
+            CobbieTestSupport.spawn(context, server);
+            BoatFixture fixture = spawnBoat(server);
+
+            offer(server, "get in the boat",
+                    new ActionIntent(ActionVocabulary.BOARD, "boat", 0, 0, 0, ""));
+            BlockPos far = fixture.anchor().offset(14, 0, 0);
+            long worldChangeDrive = startPlan(server, "drive east", new ActionIntent(
+                    ActionVocabulary.DRIVE, "boat", far.getX(), far.getY(), far.getZ(), ""), false);
+            try {
+                server.waitFor(s -> {
+                    Entity craft = s.overworld().getEntity(fixture.boat().getUUID());
+                    return craft != null && craft.getDeltaMovement().horizontalDistance() > 0.05;
+                }, 200);
+            } catch (Throwable failure) {
+                throw new AssertionError("The boat never reached driving speed", failure);
+            }
+
+            server.computeOnServer(s -> {
+                CobbieTestSupport.cobbie(s).orElseThrow().onWorldChanged();
+                return null;
+            });
+            awaitPlan(server, worldChangeDrive, 200);
+            String changedState = server.computeOnServer(s -> CobbieTestSupport.cobbie(s).orElseThrow()
+                    .planById(worldChangeDrive).status().name());
+            if (!"CANCELLED".equals(changedState)) {
+                throw new AssertionError("World change did not cancel the drive: " + changedState);
+            }
+            assertDismounted(server, fixture.boat());
+            if (velocity(server, fixture.boat()).horizontalDistance() > 0.01) {
+                throw new AssertionError("World change left the boat moving");
+            }
+
+            offer(server, "get back in the boat",
+                    new ActionIntent(ActionVocabulary.BOARD, "boat", 0, 0, 0, ""));
+            long removalDrive = startPlan(server, "drive east again", new ActionIntent(
+                    ActionVocabulary.DRIVE, "boat", far.getX(), far.getY(), far.getZ(), ""), false);
+            try {
+                server.waitFor(s -> {
+                    Entity craft = s.overworld().getEntity(fixture.boat().getUUID());
+                    return craft != null && craft.getDeltaMovement().horizontalDistance() > 0.05;
+                }, 200);
+            } catch (Throwable failure) {
+                throw new AssertionError("The boat never reached driving speed before target removal", failure);
+            }
+            server.computeOnServer(s -> {
+                s.overworld().getEntity(fixture.boat().getUUID()).discard();
+                return null;
+            });
+            awaitPlan(server, removalDrive, 400);
+            String removalState = server.computeOnServer(s -> CobbieTestSupport.cobbie(s).orElseThrow()
+                    .planById(removalDrive).status().name());
+            if (!"FAILED".equals(removalState)) {
+                throw new AssertionError("Removing the target vehicle did not fail the drive: " + removalState);
+            }
+            boolean clearOfRemovedCart = server.computeOnServer(s ->
+                    CobbieTestSupport.cobbie(s).orElseThrow().getVehicle() == null);
+            if (!clearOfRemovedCart) {
+                throw new AssertionError("Cobbie is still attached to a removed vehicle");
+            }
+
+            BoatFixture third = spawnBoat(server);
+            offer(server, "get in the fresh boat",
+                    new ActionIntent(ActionVocabulary.BOARD, "boat", 0, 0, 0, ""));
+            long interruptedDrive = startPlan(server, "drive east", new ActionIntent(
+                    ActionVocabulary.DRIVE, "boat", third.anchor().offset(14, 0, 0).getX(),
+                    third.anchor().getY(), third.anchor().offset(14, 0, 0).getZ(), ""), false);
+            try {
+                server.waitFor(s -> {
+                    Entity craft = s.overworld().getEntity(third.boat().getUUID());
+                    return craft != null && craft.getDeltaMovement().horizontalDistance() > 0.05;
+                }, 200);
+            } catch (Throwable failure) {
+                throw new AssertionError("The fresh boat never reached driving speed", failure);
+            }
+            boolean cancelled = server.computeOnServer(s ->
+                    CobbieTestSupport.cobbie(s).orElseThrow().cancelTask("the owner interrupted the drive"));
+            if (!cancelled) throw new AssertionError("There was no active drive to cancel");
+            awaitPlan(server, interruptedDrive, 200);
+            assertDismounted(server, third.boat());
+            if (velocity(server, third.boat()).horizontalDistance() > 0.01) {
+                throw new AssertionError("Owner interruption left the boat moving");
+            }
+            long stay = startPlan(server, "stay here",
+                    new ActionIntent(ActionVocabulary.STAY, "", 0, 0, 0, ""), false);
+            awaitPlan(server, stay, 200);
+            assertDismounted(server, third.boat());
+
+            System.out.println("[gametest] lifecycle ok: world change, target removal, and owner "
+                    + "interruption released vehicle control");
+        }
+    }
+
+    private void deathReleasesVehicle(ClientGameTestContext context) {
+        try (TestSingleplayerContext world = createVehicleWorld(context)) {
+            CobbieTestSupport.awaitWorld(context);
+            TestServerContext server = world.getServer();
+            CobbieTestSupport.spawn(context, server);
+            BoatFixture fixture = spawnBoat(server);
+
+            offer(server, "get in the boat",
+                    new ActionIntent(ActionVocabulary.BOARD, "boat", 0, 0, 0, ""));
+            BlockPos far = fixture.anchor().offset(14, 0, 0);
+            long driveId = startPlan(server, "drive east", new ActionIntent(
+                    ActionVocabulary.DRIVE, "boat", far.getX(), far.getY(), far.getZ(), ""), false);
+            try {
+                server.waitFor(s -> {
+                    Entity craft = s.overworld().getEntity(fixture.boat().getUUID());
+                    return craft != null && craft.getDeltaMovement().horizontalDistance() > 0.05;
+                }, 200);
+            } catch (Throwable failure) {
+                throw new AssertionError("The boat never reached driving speed", failure);
+            }
+
+            server.computeOnServer(s -> {
+                CobbieEntity cobbie = CobbieTestSupport.cobbie(s).orElseThrow();
+                cobbie.setHealth(0.0F);
+                cobbie.die(s.overworld().damageSources().genericKill());
+                return null;
+            });
+            awaitPlan(server, driveId, 200);
+
+            boolean released = server.computeOnServer(s -> {
+                CobbieEntity cobbie = CobbieTestSupport.cobbie(s).orElseThrow();
+                Entity craft = s.overworld().getEntity(fixture.boat().getUUID());
+                return !cobbie.isAlive() && cobbie.getVehicle() == null
+                        && craft instanceof net.minecraft.world.entity.vehicle.boat.AbstractBoat boat
+                        && boat.getPassengers().isEmpty()
+                        && boat.getDeltaMovement().horizontalDistance() <= 0.01
+                        && !boat.getPaddleState(net.minecraft.world.entity.vehicle.boat.AbstractBoat.PADDLE_LEFT)
+                        && !boat.getPaddleState(net.minecraft.world.entity.vehicle.boat.AbstractBoat.PADDLE_RIGHT);
+            });
+            if (!released) {
+                String state = server.computeOnServer(s -> {
+                    CobbieEntity cobbie = CobbieTestSupport.cobbie(s).orElseThrow();
+                    Entity craft = s.overworld().getEntity(fixture.boat().getUUID());
+                    return "alive=" + cobbie.isAlive() + " vehicle=" + cobbie.getVehicle()
+                            + " passengers=" + (craft == null ? "none" : craft.getPassengers())
+                            + " velocity=" + (craft == null ? "none" : craft.getDeltaMovement())
+                            + " paddles=" + (craft instanceof net.minecraft.world.entity.vehicle.boat.AbstractBoat boat
+                            ? boat.getPaddleState(net.minecraft.world.entity.vehicle.boat.AbstractBoat.PADDLE_LEFT)
+                                    + "/" + boat.getPaddleState(net.minecraft.world.entity.vehicle.boat.AbstractBoat.PADDLE_RIGHT)
+                            : "not-a-boat");
+                });
+                throw new AssertionError("Death left Cobbie controlling or riding the boat: " + state);
+            }
+            String planState = server.computeOnServer(s -> CobbieTestSupport.cobbie(s).orElseThrow()
+                    .planById(driveId).status().name());
+            if (!"CANCELLED".equals(planState)) {
+                throw new AssertionError("Death did not cancel the active drive: " + planState);
+            }
+
+            System.out.println("[gametest] lifecycle ok: death cancelled the drive and released the boat");
         }
     }
 
