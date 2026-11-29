@@ -155,12 +155,21 @@ public final class CobbieHungerTest implements FabricClientGameTest {
             return at;
         });
         CobbieTestSupport.elapsed(server, 25);
-        int beef = server.computeOnServer(s -> CobbieTestSupport.cobbie(s).orElseThrow()
-                .countItem("minecraft:beef"));
+        int beef = server.computeOnServer(s -> {
+            CobbieEntity cobbie = CobbieTestSupport.cobbie(s).orElseThrow();
+            int total = cobbie.countItem("minecraft:beef");
+            if (s.overworld().getBlockEntity(furnace) instanceof net.minecraft.world.Container container) {
+                ItemStack input = container.getItem(0);
+                if (input.is(Items.BEEF)) total += input.getCount();
+            }
+            return total;
+        });
         int food = server.computeOnServer(s -> CobbieTestSupport.cobbie(s).orElseThrow().foodLevel());
-        if (beef != 1 || food != 10) {
+        int cooked = server.computeOnServer(s -> CobbieTestSupport.cobbie(s).orElseThrow()
+                .countItem("minecraft:cooked_beef"));
+        if (beef != 1 || food != 10 || cooked != 0) {
             throw new AssertionError("Raw beef was auto-eaten while a furnace and fuel were ready:"
-                    + " beef=" + beef + " food=" + food + " furnace=" + furnace);
+                    + " beef=" + beef + " cooked=" + cooked + " food=" + food + " furnace=" + furnace);
         }
     }
 
@@ -608,25 +617,31 @@ public final class CobbieHungerTest implements FabricClientGameTest {
 
     private void secondRawFoodCandidateKeepsCookChainAlive(TestServerContext server) {
         resetFoodFixtures(server);
-        server.computeOnServer(s -> {
+        BlockPos at = server.computeOnServer(s -> {
             CobbieEntity cobbie = CobbieTestSupport.cobbie(s).orElseThrow();
-            BlockPos at = cobbie.blockPosition().offset(2, -1, 0);
-            AbstractFurnaceBlockEntity furnace = placeFurnace(s, at, Blocks.FURNACE);
+            BlockPos furnaceAt = cobbie.blockPosition().offset(2, -1, 0);
+            AbstractFurnaceBlockEntity furnace = placeFurnace(s, furnaceAt, Blocks.FURNACE);
             furnace.setItem(0, new ItemStack(Items.PORKCHOP));
             furnace.setItem(1, new ItemStack(Items.COAL));
             cobbie.addItem(new ItemStack(Items.BEEF));
             cobbie.addItem(new ItemStack(Items.PORKCHOP));
             cobbie.setHunger(10, 0.0f);
-            return null;
+            return furnaceAt;
         });
         CobbieTestSupport.elapsed(server, 25);
         int[] state = server.computeOnServer(s -> {
             CobbieEntity cobbie = CobbieTestSupport.cobbie(s).orElseThrow();
-            return new int[] {cobbie.countItem("minecraft:beef"),
-                    cobbie.countItem("minecraft:porkchop"), cobbie.foodLevel(),
+            int beef = cobbie.countItem("minecraft:beef");
+            int porkchop = cobbie.countItem("minecraft:porkchop");
+            if (s.overworld().getBlockEntity(at) instanceof Container furnace) {
+                ItemStack input = furnace.getItem(0);
+                if (input.is(Items.BEEF)) beef += input.getCount();
+                if (input.is(Items.PORKCHOP)) porkchop += input.getCount();
+            }
+            return new int[] {beef, porkchop, cobbie.foodLevel(),
                     cobbie.countItem("minecraft:cooked_beef")};
         });
-        if (state[0] != 1 || state[1] != 1 || state[2] != 10 || state[3] != 0) {
+        if (state[0] != 1 || state[1] != 2 || state[2] != 10 || state[3] != 0) {
             throw new AssertionError("The second raw-food candidate was ignored or fixture items leaked:"
                     + " beef=" + state[0] + " porkchop=" + state[1] + " food=" + state[2]
                     + " cookedBeef=" + state[3]);

@@ -1,5 +1,7 @@
 package com.rishi.cobbie.survival;
 
+import com.rishi.cobbie.action.ActionIntent;
+import com.rishi.cobbie.action.ActionVocabulary;
 import com.rishi.cobbie.config.CobbieConfig;
 import com.rishi.cobbie.entity.CobbieEntity;
 import com.rishi.cobbie.station.Containers;
@@ -11,6 +13,8 @@ import net.minecraft.resources.Identifier;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.Container;
 import net.minecraft.world.SimpleContainer;
+import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.food.FoodProperties;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.component.CookingFuel;
 import net.minecraft.world.item.crafting.AbstractCookingRecipe;
@@ -35,6 +39,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -51,6 +56,8 @@ public final class FoodPreparation {
 
     public record RawFood(String rawId, String cookedId) {}
     public record SmeltRequest(String inputId, String resultId) {}
+    public record MealPlan(String rawId, String cookedId, BlockPos furnace, BlockPos pickup,
+                           List<ActionIntent> steps) {}
 
     /** A real inventory location. {@link #NONE} means the item is already in the furnace. */
     public record ItemSource(int bagSlot, boolean inHand) {
@@ -537,6 +544,94 @@ public final class FoodPreparation {
             return constant.value() > 0;
         }
         return true; // resolved by the server-aware planner when a furnace is actually evaluated
+    }
+
+    /** One optional pickup, one real smelt, then one named eat; prepared food skips the furnace. */
+    public static Optional<MealPlan> plan(CobbieEntity body) {
+        if (body == null || !(body.level() instanceof ServerLevel level)) return Optional.empty();
+        Container bag = body.getInventoryContainer();
+        ItemStack hand = body.getMainHandItem();
+        String prepared = preparedFood(level, bag, hand);
+        if (prepared != null) {
+            return Optional.of(new MealPlan("", prepared, null, null,
+                    List.of(new ActionIntent(ActionVocabulary.EAT, prepared, 0, 0, 0, ""))));
+        }
+        if (!CobbieConfig.isContainersAllowed()) return Optional.empty();
+
+        RawFood raw = rawFoodIn(level, bag, hand).orElse(null);
+        BlockPos pickup = null;
+        Container planningBag = bag;
+        if (raw == null) {
+            if (!CobbieConfig.isCollectionAllowed()) return Optional.empty();
+            ItemEntity drop = nearestRawDrop(body, level);
+            if (drop == null) return Optional.empty();
+            raw = cookedVersion(level, drop.getItem()).orElse(null);
+            if (raw == null) return Optional.empty();
+            planningBag = copyBag(bag);
+            if (Containers.insert(planningBag, drop.getItem().copy()) != 0) return Optional.empty();
+            pickup = drop.blockPosition().immutable();
+        }
+
+        SmeltRequest request = new SmeltRequest(raw.rawId(), raw.cookedId());
+        SmeltPlan smelt = findSmeltPlan(level, body.blockPosition(), List.of(request), planningBag, hand)
+                .orElse(null);
+        if (smelt == null) return Optional.empty();
+        List<ActionIntent> steps = new ArrayList<>();
+        if (pickup != null) {
+            steps.add(new ActionIntent(ActionVocabulary.COLLECT, "",
+                    pickup.getX(), pickup.getY(), pickup.getZ(), ""));
+        }
+        steps.add(new ActionIntent(ActionVocabulary.SMELT, raw.rawId(),
+                smelt.furnace().getX(), smelt.furnace().getY(), smelt.furnace().getZ(), "1"));
+        steps.add(new ActionIntent(ActionVocabulary.EAT, raw.cookedId(), 0, 0, 0, ""));
+        return Optional.of(new MealPlan(raw.rawId(), raw.cookedId(), smelt.furnace(), pickup,
+                List.copyOf(steps)));
+    }
+
+    private static String preparedFood(ServerLevel level, Container bag, ItemStack hand) {
+        int bestNutrition = Integer.MAX_VALUE;
+        float bestSaturation = Float.MAX_VALUE;
+        String bestId = null;
+        IdentityHashMap<ItemStack, Boolean> seen = new IdentityHashMap<>();
+        List<ItemStack> stacks = new ArrayList<>();
+        stacks.add(hand);
+        if (bag != null) {
+            for (int slot = 0; slot < bag.getContainerSize(); slot++) stacks.add(bag.getItem(slot));
+        }
+        for (ItemStack stack : stacks) {
+            if (stack == null || stack.isEmpty() || seen.put(stack, Boolean.TRUE) != null
+                    || isRawFood(level, stack)) continue;
+            FoodProperties food = stack.get(DataComponents.FOOD);
+            if (food == null || food.nutrition() <= 0) continue;
+            if (food.nutrition() < bestNutrition
+                    || food.nutrition() == bestNutrition && food.saturation() < bestSaturation) {
+                bestNutrition = food.nutrition();
+                bestSaturation = food.saturation();
+                bestId = itemId(stack);
+            }
+        }
+        return bestId;
+    }
+
+    private static ItemEntity nearestRawDrop(CobbieEntity body, ServerLevel level) {
+        ItemEntity best = null;
+        double bestDistance = Double.MAX_VALUE;
+        for (ItemEntity item : level.getEntitiesOfClass(ItemEntity.class,
+                new net.minecraft.world.phys.AABB(body.blockPosition()).inflate(12), ItemEntity::isAlive)) {
+            if (cookedVersion(level, item.getItem()).isEmpty() || !body.canWalkTo(item.blockPosition())) continue;
+            double distance = body.distanceToSqr(item);
+            if (distance < bestDistance) {
+                best = item;
+                bestDistance = distance;
+            }
+        }
+        return best;
+    }
+
+    private static Container copyBag(Container bag) {
+        SimpleContainer copy = new SimpleContainer(bag.getContainerSize());
+        for (int slot = 0; slot < bag.getContainerSize(); slot++) copy.setItem(slot, bag.getItem(slot).copy());
+        return copy;
     }
 
     /** True only when some carried raw food can reach a permitted, fully viable furnace. */

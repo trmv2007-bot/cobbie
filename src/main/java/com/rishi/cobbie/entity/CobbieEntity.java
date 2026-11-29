@@ -137,6 +137,7 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	private static final int MAX_CLIMB_ASSISTS = 3;
 	private static final int FOLLOW_REPATH_INTERVAL = 12; // the pathfinder is not free
 	private static final int PICKUP_INTERVAL = 20;
+	private static final int FOOD_PREPARATION_INTERVAL_TICKS = 20;
 	/** Ticks inside a solid block before he gives up on what he was doing and gets himself out. */
 	private static final int WALL_RESCUE_TICKS = 10;
 	/** How far the rescue looks for two free blocks with ground under them. */
@@ -246,6 +247,7 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	 * back, so this piece of a player is carried for him and ticked by the game.
 	 */
 	private final Hunger hunger = new Hunger(this);
+	private int nextFoodPreparationTick;
 
 	// ---- action execution ----
 	private final TaskRunner tasks;
@@ -1405,9 +1407,9 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 			collectWithinReach();
 		}
 
-		// Nothing here decides what he does when he is idle: that is the opportunity cycle below, which
-		// asks the model to choose among what he can actually start. The old one-in-four-hundred random
-		// wander lived here and was the last place he invented a goal for himself.
+		// Local meal policy runs before the model's opportunity cycle so a raw drop becomes a concrete
+		// collect/cook/eat plan before autonomy proposes a different project.
+		foodPreparationTick();
 		opportunityTick();
 	}
 
@@ -6463,6 +6465,22 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	/** Whether carried raw food can reach a permitted furnace with fuel for cooking. */
 	public boolean canPrepareRawFood() {
 		return FoodPreparation.canPrepareRawFood(this);
+	}
+
+	public boolean wantsFood() {
+		return hunger.foodLevel() <= Hunger.EAT_AT;
+	}
+
+	public boolean hasQueuedTasks() {
+		return tasks.queuedCount() > 0;
+	}
+
+	private void foodPreparationTick() {
+		if (tickCount < nextFoodPreparationTick) return;
+		nextFoodPreparationTick = tickCount + FOOD_PREPARATION_INTERVAL_TICKS;
+		if (!wantsFood() || active != null || tasks.hasActiveTask() || hasQueuedTasks()
+				|| pendingOutcome != null || isUsingItem()) return;
+		FoodPreparation.plan(this).ifPresent(meal -> offerPlan("preparing a meal", meal.steps()));
 	}
 
 	/** Milk for a harmful effect, a healing potion when badly hurt; false when neither applies. */
