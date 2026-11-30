@@ -14,6 +14,7 @@ import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.entity.projectile.Projectile;
+import net.minecraft.world.item.CrossbowItem;
 import net.minecraft.world.item.ItemCooldowns;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.ProjectileWeaponItem;
@@ -66,7 +67,7 @@ public final class ContinuousUseController {
         try {
             this.request = RangedUseRequest.parse(intent);
             this.kind = RangedItems.kindOf(held);
-            if (kind != RangedItems.Kind.BOW) {
+            if (kind != RangedItems.Kind.BOW && kind != RangedItems.Kind.CROSSBOW) {
                 return ActionOutcome.fail(ActionVocabulary.USE,
                         "continuous use for " + BuiltInRegistries.ITEM.getKey(held.getItem())
                                 + " is not wired yet");
@@ -98,12 +99,13 @@ public final class ContinuousUseController {
                 }
                 lease.stageAmmo(staged);
                 ammoBefore = lease.ammoCount(ammoFilter);
-                if (ammoBefore == 0) {
+                if (ammoBefore == 0 && !CrossbowItem.isCharged(held)) {
                     cancel();
                     return ActionOutcome.fail(ActionVocabulary.USE, "I have no ammunition for that");
                 }
             }
 
+            Set<UUID> seenBeforeUse = projectileIds();
             InteractionResult result = lease.actor().gameMode.useItem(
                     lease.actor(), body.level(), lease.remainingMainHand(), InteractionHand.MAIN_HAND);
             if (!result.consumesAction()) {
@@ -114,6 +116,13 @@ public final class ContinuousUseController {
                 session = new UseSession();
                 session.start(durationTicks, chargeTicks);
                 return null;
+            }
+            // A charged crossbow fires on the click instead of starting a draw, so the shot has to be
+            // settled here rather than waited on.
+            List<Projectile> immediate = newProjectiles(seenBeforeUse);
+            if (!immediate.isEmpty()) {
+                for (Projectile projectile : immediate) projectile.setOwner(body);
+                return commitAndFinish(immediate);
             }
             return fail("the item did not begin a continuous use");
         } catch (RuntimeException failure) {
@@ -128,7 +137,9 @@ public final class ContinuousUseController {
         try {
             if (session == null) return null;
             UseSession.Tick tick = session.tick();
-            ItemStack used = lease.remainingMainHand();
+            // The item's own tick writes into the stack it is given — a crossbow loads its ammunition into
+            // a component on it — so this has to be the actor's live held stack, not a copy of it.
+            ItemStack used = lease.actor().getItemInHand(InteractionHand.MAIN_HAND);
             used.onUseTick(body.level(), lease.actor(), tick.remainingTicks());
             if (!tick.release()) return null;
 
@@ -137,6 +148,7 @@ public final class ContinuousUseController {
             aimAt(aim, originalMain);
             session.release();
             Set<UUID> before = projectileIds();
+            if (kind == RangedItems.Kind.CROSSBOW) return releaseCrossbow(used, before);
             used.releaseUsing(body.level(), lease.actor(), tick.remainingTicks());
             lease.actor().stopUsingItem();
             List<Projectile> spawned = newProjectiles(before);
@@ -148,6 +160,26 @@ public final class ContinuousUseController {
             return ActionOutcome.fail(ActionVocabulary.USE,
                     "the use went wrong (" + failure.getClass().getSimpleName() + ")");
         }
+    }
+
+    /**
+     * A crossbow is two clicks: the draw loads it and the next click fires what it holds.
+     *
+     * <p>The game does the loading itself, inside {@code onUseTick}, once the draw has run the item's own
+     * charge time — so the only thing to decide at release is whether the string came up. A short draw
+     * leaves the ammunition where it was and says so, because an unloaded companion who shrugs is worse
+     * than one who reports he needs to aim again.
+     */
+    private ActionOutcome releaseCrossbow(ItemStack drawn, Set<UUID> before) {
+        lease.actor().stopUsingItem();
+        if (!CrossbowItem.isCharged(drawn)) return fail("the draw was too short to load the crossbow");
+        InteractionResult fired = lease.actor().gameMode.useItem(
+                lease.actor(), body.level(), lease.remainingMainHand(), InteractionHand.MAIN_HAND);
+        if (!fired.consumesAction()) return fail("the loaded crossbow refused to fire");
+        List<Projectile> spawned = newProjectiles(before);
+        if (spawned.isEmpty()) return fail("the loaded crossbow spawned no projectile");
+        for (Projectile projectile : spawned) projectile.setOwner(body);
+        return commitAndFinish(spawned);
     }
 
     private ActionOutcome commitAndFinish(List<Projectile> spawned) {
@@ -282,6 +314,8 @@ public final class ContinuousUseController {
     public Snapshot snapshot() {
         if (lease == null) return null;
         return new Snapshot(kind, session == null ? 0 : session.elapsedTicks(), chargeTicks,
-                lease.actor().isUsingItem(), false, lease.remainingMainHand());
+                lease.actor().isUsingItem(),
+                kind == RangedItems.Kind.CROSSBOW && CrossbowItem.isCharged(lease.remainingMainHand()),
+                lease.remainingMainHand());
     }
 }

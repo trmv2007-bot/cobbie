@@ -12,6 +12,7 @@ import net.fabricmc.fabric.api.client.gametest.v1.context.TestSingleplayerContex
 import net.fabricmc.fabric.api.entity.FakePlayer;
 import net.minecraft.client.gui.screens.worldselection.WorldCreationUiState;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.component.DataComponents;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.Difficulty;
 import net.minecraft.world.InteractionHand;
@@ -21,8 +22,12 @@ import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.monster.zombie.Zombie;
 import net.minecraft.world.entity.projectile.Projectile;
 import net.minecraft.world.entity.projectile.arrow.Arrow;
+import net.minecraft.world.item.CrossbowItem;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.ItemStackTemplate;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.item.component.ChargedProjectiles;
+import net.minecraft.world.phys.AABB;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -43,6 +48,7 @@ public final class CobbieRangedTest implements FabricClientGameTest {
             CobbieTestSupport.elapsed(server, 20);
 
             bowChargesReleasesAndCancelsCleanly(server);
+            crossbowLoadsAndConsumesChargedProjectilesOnce(server);
         }
     }
 
@@ -106,6 +112,8 @@ public final class CobbieRangedTest implements FabricClientGameTest {
         CobbieEntity owner = server.computeOnServer(s -> CobbieTestSupport.cobbie(s).orElseThrow());
         require(arrow.getOwner() == owner,
                 "the arrow is owned by " + arrow.getOwner() + ", not Cobbie");
+        require(owner.getMainHandItem().getDamageValue() == 1,
+                "the released bow wore " + owner.getMainHandItem().getDamageValue() + " instead of once");
         try {
             server.waitFor(s -> {
                 Entity target = entity(s, targetId);
@@ -115,6 +123,78 @@ public final class CobbieRangedTest implements FabricClientGameTest {
         } catch (Throwable failure) {
             throw new AssertionError("the aimed arrow did not hit the intended zombie", failure);
         }
+    }
+
+    private static void crossbowLoadsAndConsumesChargedProjectilesOnce(TestServerContext server) {
+        BlockPos anchor = reset(server);
+        server.computeOnServer(s -> {
+            CobbieEntity cobbie = CobbieTestSupport.cobbie(s).orElseThrow();
+            cobbie.addItem(new ItemStack(Items.CROSSBOW));
+            cobbie.addItem(new ItemStack(Items.ARROW, 3));
+            return null;
+        });
+        UUID targetId = zombie(server, anchor.east(6));
+
+        long before = offerUse(server, Items.CROSSBOW, anchor.east(6), "charge=30");
+        try {
+            server.waitFor(s -> {
+                var snapshot = CobbieTestSupport.cobbie(s).orElseThrow().useSnapshot();
+                return snapshot != null && snapshot.charged() && snapshot.elapsedTicks() < 30;
+            }, 80);
+        } catch (Throwable failure) {
+            throw new AssertionError("the crossbow never reached a loaded partial-charge state", failure);
+        }
+        require(count(server, "minecraft:arrow") == 3,
+                "loading exposed ammunition in Cobbie's bag before commit");
+        TaskPlan plan = awaitPlan(server, before, 100);
+        require(plan.status() == TaskPlan.Status.COMPLETED,
+                "the loaded crossbow did not fire: " + plan.report());
+        require(count(server, "minecraft:arrow") == 2,
+                "a single loaded crossbow shot must consume one arrow");
+        CobbieEntity cobbie = server.computeOnServer(s -> CobbieTestSupport.cobbie(s).orElseThrow());
+        require(!CrossbowItem.isCharged(cobbie.getMainHandItem()),
+                "the crossbow retained its charged component after firing");
+        require(cobbie.getMainHandItem().getDamageValue() == 1,
+                "the crossbow did not wear exactly once");
+        Arrow arrow = projectiles(server).stream()
+                .filter(Arrow.class::isInstance).map(Arrow.class::cast).findFirst()
+                .orElseThrow(() -> new AssertionError("the crossbow spawned no arrow"));
+        require(arrow.getOwner() == cobbie, "the crossbow arrow is not owned by Cobbie");
+        try {
+            server.waitFor(s -> {
+                Entity target = entity(s, targetId);
+                return target == null || !target.isAlive()
+                        || (target instanceof Zombie zombie && zombie.getHealth() < 20.0F);
+            }, 200);
+        } catch (Throwable failure) {
+            throw new AssertionError("the crossbow arrow did not hit its aimed target", failure);
+        }
+
+        reset(server);
+        server.computeOnServer(s -> {
+            CobbieEntity body = CobbieTestSupport.cobbie(s).orElseThrow();
+            ItemStack precharged = new ItemStack(Items.CROSSBOW);
+            precharged.set(DataComponents.CHARGED_PROJECTILES,
+                    ChargedProjectiles.of(new ItemStackTemplate(Items.ARROW)));
+            body.addItem(precharged);
+            body.addItem(new ItemStack(Items.ARROW, 3));
+            return null;
+        });
+        BlockPos secondAnchor = server.computeOnServer(s ->
+                CobbieTestSupport.cobbie(s).orElseThrow().blockPosition());
+        long secondBefore = offerUse(server, Items.CROSSBOW, secondAnchor.east(6), "");
+        TaskPlan second = awaitPlan(server, secondBefore, 40);
+        require(second.status() == TaskPlan.Status.COMPLETED,
+                "the precharged crossbow did not fire immediately: " + second.report());
+        require(count(server, "minecraft:arrow") == 3,
+                "firing a precharged crossbow consumed bag ammunition");
+        CobbieEntity secondBody = server.computeOnServer(s -> CobbieTestSupport.cobbie(s).orElseThrow());
+        require(!CrossbowItem.isCharged(secondBody.getMainHandItem()),
+                "the precharged component was not cleared");
+        require(secondBody.getMainHandItem().getDamageValue() == 1,
+                "the precharged shot did not wear exactly once");
+        require(projectiles(server).stream().anyMatch(Arrow.class::isInstance),
+                "the precharged crossbow spawned no arrow");
     }
 
     private static BlockPos reset(TestServerContext server) {
@@ -128,6 +208,11 @@ public final class CobbieRangedTest implements FabricClientGameTest {
             cobbie.setItemInHand(InteractionHand.MAIN_HAND, ItemStack.EMPTY);
             cobbie.setItemSlot(EquipmentSlot.OFFHAND, ItemStack.EMPTY);
             cobbie.setTarget(null);
+            for (Entity entity : s.overworld().getEntitiesOfClass(Entity.class,
+                    new AABB(CobbieTestSupport.owner(s).blockPosition()).inflate(48),
+                    candidate -> candidate instanceof Projectile || candidate instanceof Zombie)) {
+                entity.discard();
+            }
             return null;
         });
         BlockPos anchor = server.computeOnServer(s ->
