@@ -162,7 +162,15 @@ public final class CobbieFatalDigTest implements FabricClientGameTest {
                         return plan != null && plan.isFinished();
                     }).orElse(false), 400);
         } catch (Throwable t) {
-            throw new AssertionError("The dig of " + floor.toShortString() + " never settled", t);
+            String state = server.computeOnServer(s -> {
+                CobbieEntity cobbie = CobbieTestSupport.cobbie(s).orElseThrow();
+                return "body=" + cobbie.blockPosition().toShortString()
+                        + " block=" + s.overworld().getBlockState(floor)
+                        + " mining=" + cobbie.miningSnapshot()
+                        + " busy=" + cobbie.isBusy()
+                        + " plan=" + cobbie.planAfter(before);
+            });
+            throw new AssertionError("The dig of " + floor.toShortString() + " never settled: " + state, t);
         }
         return server.computeOnServer(s -> CobbieTestSupport.cobbie(s)
                 .map(c -> c.planAfter(before)).map(TaskPlan::report).orElse("no plan"));

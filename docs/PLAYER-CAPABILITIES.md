@@ -274,7 +274,7 @@ is the strongest evidence in this document, and it is the reason rows 294-299 ar
 | Break a block with the right tool | `BlockStateBase.getDestroySpeed`, `Block.getDrops(state, level, pos, blockEntity, entity, tool)` | **yes.** `ToolChoice` picks the cheapest tool that actually harvests the block — `ItemStack.isCorrectToolForDrops`, not a name match — and says when it stepped down from a better tool that was nearly spent (`ToolChoice.java`, `CobbieEntity.java:6362`, `:6481`). Proved by `CobbieToolChoiceTest`. | nothing | done |
 | Tool tier decides whether anything drops | `Item.isCorrectToolForDrops(ItemStack, BlockState)`, `TieredItem`/`Tool` components, block tags `needs_stone_tool`/`needs_iron_tool`/`needs_diamond_tool` | **yes.** The drop gate is `state.requiresCorrectToolForDrops()` against the tool he has (`dropRefusal`, `:6416`), and the drops themselves come from `Block.getDrops` with that tool in hand (`:2682`) — never fabricated. Breaking something for nothing is still allowed when the owner asked for it (`breakRefusal`, `:6430`), and the report says "nothing dropped". | nothing | done |
 | Silk touch / fortune-aware harvesting | `DataComponents.ENCHANTMENTS`, `EnchantmentHelper`, loot-table conditions on the tool | **yes, by code only.** `Block.getDrops(state, level, pos, null, this, tool)` (`:2682`) runs the enchantments on the tool he actually raised, so silk touch returns the block and fortune multiplies. | a case that mines a stone block with a silk-touch pickaxe | low |
-| Real breaking progress (hardness, no instant-pop) | `ServerPlayerGameMode.handleBlockBreakAction(BlockPos, Action, Direction, int, int)`, `destroyAndAck`, `destroyBlock` | **partial.** The block goes in one call — `destroyBlock` (`:2685`) — so there is no swing, no crack texture and no tool-dependent duration. What *is* the game's own is the drop, the tool gate and the wear. | a per-tick break progress using `BlockState.getDestroyProgress` and a swing per tick; cosmetic, and the largest remaining fidelity gap in mining | medium |
+| Real breaking progress (hardness, no instant-pop) | `ServerLevel.destroyBlockProgress(int, BlockPos, int)`, `BlockState.getDestroyProgress(Player, BlockGetter, BlockPos)`, `Player.getDestroySpeed(BlockState)` | **yes.** Cobbie owns a per-target session, advances vanilla destroy progress once per server tick, sends crack stages under Cobbie's entity id, resets on cancellation/target change/death/dimension change, and calls the existing harvest/wear path exactly once at completion. `CobbieMiningFidelityTest` proves mid-break survival, stage advancement, vanilla-absolute tool duration, cancellation reset, and one durability point; `CobbieToolChoiceTest` remains the harvest-tool oracle. | nothing | done |
 | Open a chest / barrel / shulker / hopper | `ChestBlock.useWithoutItem` → `Player.openMenu(MenuProvider)`; `BarrelBlock`, `ShulkerBoxBlock`, `ChestBlock.getContainer(Block, State, Level, BlockPos, boolean)` | **yes, without a menu.** `takeFrom`/`putInto` read and write the `Container` behind the block (`station/Containers.java`), and `use` on a container deliberately refuses with "only opens a menu" rather than pretending (`:5277-5286`). Proved by `CobbieStationTest`. | nothing | done |
 | Take items out of a container | `Container.getItem/removeItem/setItem`, `Container.stillValid(Player)` | **yes.** `takeFrom` (`:3608`) moves a named thing and reports the count that actually moved. `CobbieContainerTest` and `CobbieStationTest`. | nothing | done |
 | Put items into a container | same, plus `Container.canPlaceItem(int, ItemStack)` | **yes.** `putInto` (`:3652`), same evidence. | nothing | done |
@@ -323,27 +323,25 @@ is the strongest evidence in this document, and it is the reason rows 294-299 ar
 One line each, in the order a person playing with him would hit them. Nothing here is a re-run of work
 that shipped; every item is either absent, partial, or real but unproven.
 
-1. **He pops blocks.** `destroyBlock` takes the whole block in one call (`:2685`): no swing, no crack, no
-   tool-dependent duration. The largest remaining fidelity gap.
-2. **Bows, crossbows, tridents.** One missing thing — a hold-and-release pair in the actor. Everything
+1. **Bows, crossbows, tridents.** One missing thing — a hold-and-release pair in the actor. Everything
    one-click already works.
-3. **He cannot drive every vehicle yet.** He now drives boats server-side; minecart steering is still pending,
-   and a saddled animal refuses him entirely.
-4. **Mending never fires.** His levels are real, but the repair lives on `Player`'s experience path. A loop
+2. **He cannot drive every vehicle yet.** Boats and minecarts are server-driven; a saddled animal
+   refuses him entirely.
+3. **Mending never fires.** His levels are real, but the repair lives on `Player`'s experience path. A loop
    in `absorbExperience` (`:3412`) is the whole fix.
-5. **Tool-on-material anvil repair.** Tool-on-tool and books work; an iron ingot on an iron pickaxe does
+4. **Tool-on-material anvil repair.** Tool-on-tool and books work; an iron ingot on an iron pickaxe does
    not.
-6. **Cooked food.** He can now kill for meat (0.89.0) and he can smelt, but nothing joins the two: a
+5. **Cooked food.** He can now kill for meat (0.89.0) and he can smelt, but nothing joins the two: a
    hunted cow gives raw beef, and nobody has written "cook what I just took".
-7. **Cats, saplings, silk touch and a picked-up water bucket** — real code paths, no test. Three cheap
+6. **Cats, saplings, silk touch and a picked-up water bucket** — real code paths, no test. Three cheap
    cases in `CobbieTailTest` and one in `CobbieMineTest` would turn them into facts.
-8. **A dead body stays dead.** Identity, bag and levels persist, and the memory book is keyed by owner, so
+7. **A dead body stays dead.** Identity, bag and levels persist, and the memory book is keyed by owner, so
    a respawn hook is all that is missing.
-9. **Splash and lingering potions, snowballs, eggs, ender pearls** are reachable through `use` in the air
+8. **Splash and lingering potions, snowballs, eggs, ender pearls** are reachable through `use` in the air
    and unproven, and none of them chooses an aim.
-10. **Double slabs, sugar cane on a bank, tall flowers** — placement paths exist, no case asserts them.
-11. **Reply with an effect he cannot see:** a thorns hit and an active potion effect are never narrated,
+9. **Double slabs, sugar cane on a bank, tall flowers** — placement paths exist, no case asserts them.
+10. **Reply with an effect he cannot see:** a thorns hit and an active potion effect are never narrated,
     which reads as a missing capability even though both work.
-12. **Structural, and staying that way:** sleeping in a bed, elytra, crits, sweep, steering a saddled
+11. **Structural, and staying that way:** sleeping in a bed, elytra, crits, sweep, steering a saddled
     animal, fishing (the bobber dies), pistons and redstone graphs, armour stands, beacons. Each is
     `Player` state or a second visible player, and none of them is worth what it would cost.
