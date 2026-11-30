@@ -6,6 +6,7 @@ import com.rishi.cobbie.action.ActionEvidence;
 import com.rishi.cobbie.action.ActionIntent;
 import com.rishi.cobbie.action.ActionOutcome;
 import com.rishi.cobbie.action.ActionVocabulary;
+import com.rishi.cobbie.action.ContinuousUseController;
 import com.rishi.cobbie.action.MiningController;
 import com.rishi.cobbie.action.ToolChoice;
 import com.rishi.cobbie.actor.FakeActor;
@@ -252,6 +253,7 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	// ---- action execution ----
 	private final TaskRunner tasks;
 	private final MiningController mining = new MiningController();
+	private final ContinuousUseController continuousUse = new ContinuousUseController(this);
 	private FakeActor.Lease miningLease;
 	private Block miningExpectedBlock;
 	private ActionIntent active;
@@ -1367,6 +1369,7 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		followOwnerTick();
 		swimTick();
 		climbTick();
+		continuousUse.tickCooldowns();
 
 		tasks.tick(System.currentTimeMillis());
 
@@ -1513,6 +1516,7 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 				case ActionVocabulary.GIVE -> "handing over";
 				case ActionVocabulary.EXPLORE -> "exploring";
 				case ActionVocabulary.CRAFT -> "crafting";
+				case ActionVocabulary.USE -> "using";
 				default -> "busy";
 			};
 		}
@@ -2252,6 +2256,7 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	public void interrupt() {
 		closeMiningLease();
 		mining.cancel();
+		continuousUse.cancel();
 		narrator.clear();
 		hunted = null;
 		huntedName = null;
@@ -2356,6 +2361,11 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		}
 
 		// Phase 2: multi-tick verbs.
+		if (continuousUse.isActive()) {
+			ActionOutcome outcome = continuousUse.poll();
+			if (outcome != null) clearActive();
+			return outcome;
+		}
 		if (ActionVocabulary.MINE.equals(verb)) return mineTick();
 		if (ActionVocabulary.ATTACK.equals(verb)) return attackTick();
 		if (ActionVocabulary.CRAFT.equals(verb) || ActionVocabulary.SMELT.equals(verb)) return workTick();
@@ -2428,6 +2438,7 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	private void clearActive() {
 		closeMiningLease();
 		mining.cancel();
+		continuousUse.cancel();
 		active = null;
 		activeTarget = null;
 		workTarget = null;
@@ -2760,6 +2771,10 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 
 	public MiningController.Snapshot miningSnapshot() {
 	    return mining.snapshot();
+	}
+
+	public ContinuousUseController.Snapshot useSnapshot() {
+	    return continuousUse.snapshot();
 	}
 
 	private ActionOutcome startMine(ActionIntent intent) {
@@ -5167,6 +5182,18 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 			String refusal = com.rishi.cobbie.safety.Hazards.refusalFor(this, hazard,
 					atBlock ? pos : this.blockPosition());
 			if (refusal != null) return ActionOutcome.fail("use", refusal);
+		}
+		if (ContinuousUseController.isRanged(held)) {
+			ActionOutcome outcome = continuousUse.start(
+					this, intent, held, this.getItemBySlot(EquipmentSlot.OFFHAND));
+			if (outcome == null) {
+				active = intent;
+				activeTarget = null;
+				workTarget = null;
+				navigatingForAction = false;
+				activeDeadlineTick = this.tickCount + STEP_DEADLINE_TICKS;
+			}
+			return outcome;
 		}
 		if (atBlock && this.blockPosition().distSqr(pos) > reachSquared()) {
 			BlockPos stand = standingSpotNear(pos);

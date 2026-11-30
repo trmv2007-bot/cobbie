@@ -179,6 +179,7 @@ public final class ActionVocabulary {
 			else if (USE.equals(verb)) {
 				sb.append(" (x,y,z of the block to use, or 0,0,0 to use in the air,");
 				sb.append(" or 0,0,0 with data = a mob to use it on, e.g. data=sheep with shears)");
+				sb.append("; projectile items use x,y,z as aim and accept data=charge=<ticks>;entity=<uuid>");
 			}
 			else if (REPAIR.equals(verb)) sb.append(" (target = which of my things to mend)");
 			else if (DYE.equals(verb)) sb.append(" (target = the colour; data = what to dye)");

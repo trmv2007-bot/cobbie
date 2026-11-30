@@ -41,6 +41,13 @@ class ActionVocabularyTest {
 	}
 
 	@Test
+	void useDescriptionExplainsAimedProjectileData() {
+		String described = ActionVocabulary.describe();
+		assertTrue(described.contains("charge=<ticks>"));
+		assertTrue(described.contains("entity=<uuid>"));
+	}
+
+	@Test
 	void inventedVerbsAreRejected() {
 		assertNull(ActionVocabulary.normalise("teleport"));
 		assertNull(ActionVocabulary.normalise(""));

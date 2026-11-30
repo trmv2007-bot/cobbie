@@ -19,5 +19,5 @@ public record ActionIntent(
         String action,   // follow | wave | walk-to | mine | place | attack | chat | wait | answer
         String target,   // player name / block type / entity type / chat text
         int x, int y, int z,
-        String data      // extra JSON payload
+        String data      // extra payload; ranged USE accepts charge=<ticks>;entity=<uuid>
 ) {}
