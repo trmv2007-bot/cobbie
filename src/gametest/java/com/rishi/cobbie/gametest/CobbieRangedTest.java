@@ -22,6 +22,10 @@ import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.monster.zombie.Zombie;
 import net.minecraft.world.entity.projectile.Projectile;
 import net.minecraft.world.entity.projectile.arrow.Arrow;
+import net.minecraft.world.entity.projectile.arrow.ThrownTrident;
+import net.minecraft.world.entity.projectile.throwableitemprojectile.Snowball;
+import net.minecraft.world.item.alchemy.PotionContents;
+import net.minecraft.world.item.alchemy.Potions;
 import net.minecraft.world.item.CrossbowItem;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.ItemStackTemplate;
@@ -49,6 +53,8 @@ public final class CobbieRangedTest implements FabricClientGameTest {
 
             bowChargesReleasesAndCancelsCleanly(server);
             crossbowLoadsAndConsumesChargedProjectilesOnce(server);
+            tridentThrowsItselfAtWhatHeAimedAt(server);
+            throwablesGoWhereHeThrewThemAndCostOneEach(server);
         }
     }
 
@@ -197,6 +203,99 @@ public final class CobbieRangedTest implements FabricClientGameTest {
                 "the precharged crossbow spawned no arrow");
     }
 
+    private static void tridentThrowsItselfAtWhatHeAimedAt(TestServerContext server) {
+        BlockPos anchor = reset(server);
+        server.computeOnServer(s -> {
+            CobbieTestSupport.cobbie(s).orElseThrow().addItem(new ItemStack(Items.TRIDENT));
+            return null;
+        });
+        UUID targetId = zombie(server, anchor.east(6));
+
+        long before = offerUse(server, Items.TRIDENT, anchor.east(6), "charge=20");
+        TaskPlan plan = awaitPlan(server, before, 200);
+        require(plan.status() == TaskPlan.Status.COMPLETED,
+                "the trident never went: " + plan.report());
+
+        ThrownTrident trident = projectiles(server).stream()
+                .filter(ThrownTrident.class::isInstance)
+                .map(ThrownTrident.class::cast)
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("throwing a trident spawned no projectile"));
+        CobbieEntity thrower = server.computeOnServer(s -> CobbieTestSupport.cobbie(s).orElseThrow());
+        require(trident.getOwner() == thrower,
+                "the trident is owned by " + trident.getOwner() + ", not Cobbie");
+        require(thrower.getMainHandItem().isEmpty(),
+                "he still holds a trident that is in the air: " + thrower.getMainHandItem());
+        require(count(server, "minecraft:trident") == 0,
+                "the thrown trident was still counted in his bag");
+        require(trident.getWeaponItem().is(Items.TRIDENT),
+                "the flying trident carries " + trident.getWeaponItem() + ", not his trident");
+        try {
+            server.waitFor(s -> {
+                Entity target = entity(s, targetId);
+                return target == null || !target.isAlive()
+                        || (target instanceof Zombie zombie && zombie.getHealth() < 20.0F);
+            }, 200);
+        } catch (Throwable failure) {
+            throw new AssertionError("the thrown trident missed the zombie it was aimed at", failure);
+        }
+    }
+
+    private static void throwablesGoWhereHeThrewThemAndCostOneEach(TestServerContext server) {
+        BlockPos anchor = reset(server);
+        server.computeOnServer(s -> {
+            CobbieTestSupport.cobbie(s).orElseThrow().addItem(new ItemStack(Items.SNOWBALL, 3));
+            return null;
+        });
+        long snow = offerUse(server, Items.SNOWBALL, anchor.east(4), "");
+        try {
+            server.waitFor(CobbieRangedTest::snowballInFlight, 20);
+        } catch (Throwable failure) {
+            throw new AssertionError("the snowball never left his hand", failure);
+        }
+        Snowball ball = projectiles(server).stream()
+                .filter(Snowball.class::isInstance).map(Snowball.class::cast).findFirst().orElseThrow();
+        CobbieEntity thrower = server.computeOnServer(s -> CobbieTestSupport.cobbie(s).orElseThrow());
+        require(ball.getOwner() == thrower, "the snowball is owned by " + ball.getOwner() + ", not Cobbie");
+        TaskPlan snowPlan = awaitPlan(server, snow, 60);
+        require(snowPlan.status() == TaskPlan.Status.COMPLETED,
+                "the snowball throw did not complete: " + snowPlan.report());
+        require(count(server, "minecraft:snowball") == 2,
+                "one throw must cost exactly one snowball, he holds "
+                        + count(server, "minecraft:snowball"));
+
+        anchor = reset(server);
+        server.computeOnServer(s -> {
+            CobbieEntity cobbie = CobbieTestSupport.cobbie(s).orElseThrow();
+            ItemStack splash = new ItemStack(Items.SPLASH_POTION);
+            splash.set(DataComponents.POTION_CONTENTS, new PotionContents(Potions.HARMING));
+            cobbie.addItem(splash);
+            return null;
+        });
+        UUID potionTarget = zombie(server, anchor.east(4));
+        float healthBefore = server.computeOnServer(s -> {
+            Entity target = entity(s, potionTarget);
+            return target instanceof Zombie zombie ? zombie.getHealth() : 20.0F;
+        });
+        long pot = offerUse(server, Items.SPLASH_POTION, anchor.east(4), "");
+        TaskPlan potionPlan = awaitPlan(server, pot, 60);
+        require(potionPlan.status() == TaskPlan.Status.COMPLETED,
+                "the potion never went: " + potionPlan.report());
+        require(count(server, "minecraft:splash_potion") == 0,
+                "one lobbed potion must cost exactly one, he holds "
+                        + count(server, "minecraft:splash_potion"));
+        try {
+            server.waitFor(s -> {
+                Entity target = entity(s, potionTarget);
+                return target == null || !target.isAlive()
+                        || (target instanceof Zombie zombie && zombie.getHealth() < healthBefore);
+            }, 200);
+        } catch (Throwable failure) {
+            throw new AssertionError("the harming potion did not touch the zombie at "
+                    + anchor.east(4).toShortString() + "; it still has " + healthBefore + " health", failure);
+        }
+    }
+
     private static BlockPos reset(TestServerContext server) {
         server.computeOnServer(s -> {
             CobbieEntity cobbie = CobbieTestSupport.cobbie(s).orElseThrow();
@@ -257,6 +356,13 @@ public final class CobbieRangedTest implements FabricClientGameTest {
                     + CobbieTestSupport.lastReport(server), failure);
         }
         return server.computeOnServer(s -> CobbieTestSupport.cobbie(s).orElseThrow().planAfter(since));
+    }
+
+    private static boolean snowballInFlight(net.minecraft.server.MinecraftServer server) {
+        for (Entity entity : ((ServerLevel) server.overworld()).getAllEntities()) {
+            if (entity instanceof Snowball) return true;
+        }
+        return false;
     }
 
     private static List<Projectile> projectiles(TestServerContext server) {

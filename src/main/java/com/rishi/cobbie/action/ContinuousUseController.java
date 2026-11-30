@@ -67,7 +67,7 @@ public final class ContinuousUseController {
         try {
             this.request = RangedUseRequest.parse(intent);
             this.kind = RangedItems.kindOf(held);
-            if (kind != RangedItems.Kind.BOW && kind != RangedItems.Kind.CROSSBOW) {
+            if (kind == null) {
                 return ActionOutcome.fail(ActionVocabulary.USE,
                         "continuous use for " + BuiltInRegistries.ITEM.getKey(held.getItem())
                                 + " is not wired yet");
@@ -82,7 +82,10 @@ public final class ContinuousUseController {
             durationTicks = held.getUseDuration(body);
             chargeTicks = request.chargeTicks() == 0
                     ? RangedItems.defaultChargeTicks(held, body) : request.chargeTicks();
-            if (chargeTicks < 1 || chargeTicks > durationTicks) {
+            // A throwable leaves on the click itself: it has no draw to size, so a charge figure on one is
+            // meaningless rather than wrong, and refusing the throw would be the actual error.
+            if (kind != RangedItems.Kind.THROWABLE
+                    && (chargeTicks < 1 || chargeTicks > durationTicks)) {
                 return ActionOutcome.fail(ActionVocabulary.USE, "that charge time is not valid for this item");
             }
             lease = FakeActor.lease(body, (ServerLevel) body.level(), held, originalOff, aim);
@@ -99,7 +102,11 @@ public final class ContinuousUseController {
                 }
                 lease.stageAmmo(staged);
                 ammoBefore = lease.ammoCount(ammoFilter);
-                if (ammoBefore == 0 && !CrossbowItem.isCharged(held)) {
+                // A trident is its own ammunition and a loaded crossbow already holds its shot, so neither
+                // of them needs anything left in the bag to go through.
+                boolean carriesItsOwnAmmunition = kind == RangedItems.Kind.TRIDENT
+                        || CrossbowItem.isCharged(held);
+                if (ammoBefore == 0 && !carriesItsOwnAmmunition) {
                     cancel();
                     return ActionOutcome.fail(ActionVocabulary.USE, "I have no ammunition for that");
                 }
