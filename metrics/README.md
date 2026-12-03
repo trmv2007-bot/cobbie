@@ -1,0 +1,77 @@
+# Measuring Cobbie: the five-minute session
+
+The scripted gate (`CobbieMetricsGateTest`) measures the pipeline with the model's answers injected. This
+page is for the other half: a real five minutes with the real brain, which is the only thing that says
+whether he chooses well.
+
+Everything here is read from one instrument. Every event is one line beginning `[metrics]` in the game
+log, and also appended to `cobbie-metrics.log` in the game directory (`run/cobbie-metrics.log` in a
+development client, the instance root in a normal one). `/cobbie metrics` prints the session totals in
+game. Nothing else has to be installed, and no server has to be running.
+
+## Before you start
+
+1. Point the brain at a model that can answer: `config/cobbie.json`, `provider: openai`,
+   `base_url` the gateway, a model and a key. `/cobbie test` should say it answered.
+2. In game, with him spawned: `/cobbie autonomy creative`, and let him work —
+   `/cobbie permit mining on`, `building on`, `collection on`, `exploration on`.
+3. `/cobbie metrics reset` — the totals should belong to the session you are about to play, not to the
+   one before it.
+
+## What to do for five minutes
+
+Ordinary play, not a test script. The four things that have to happen are things a person does anyway:
+
+- **Let him work.** Walk around, break a few blocks, leave a chest half full, drop something on the
+  ground. Do not tell him what to do; the point is what he chooses.
+- **Leave once.** Walk until he is more than 24 blocks behind — enough that the recorder writes a
+  `distance` line past the limit — then stop and wait for him. A companion who never closes that gap has
+  failed the one thing "companion" means.
+- **Interrupt him once, mid-job.** While he is clearly doing something, type `cobbie stay`. Do not wait
+  for the job to finish first; the number under test is how long he takes to stop.
+- **Correct him once.** Type `cobbie remember never mine oak_log` (or whatever you actually want him to
+  stop doing — `build`, `fight`, `explore`, `collect`, `hunt`, `farm` are the families he understands).
+  Then leave an oak log where he can see it. He should not offer to take it, and `/cobbie opportunities`
+  should not list it.
+
+One or two ordinary instructions ("cobbie come here", "get me some stone") are fine and expected. They
+are the interruptions the answer budget is about.
+
+## What to read
+
+`/cobbie metrics` gives six lines. `cobbie-metrics.log` gives the detail, one line per event:
+
+| line | what it means |
+| --- | --- |
+| `opportunity offered=[...] chosen=op-3 by=model` | what he could start, and what he took. `by=model` is a real choice; `by=fallback_rejected` is "no answer arrived" wearing a decision's clothes |
+| `plan started` / `plan ended status=completed` | his projects, and the ending the runner gave each |
+| `intervention` then `answer ticks=N` | an instruction, and the ticks until the first thing he did about it |
+| `hazard act=TNT refused=true` | he reached for something the guard covers, and was stopped |
+| `distance blocks=N max=M` / `gap end length=N` | how far he drifts, and every spell past 24 blocks |
+| `preference noted=` / `preference removed=` | a correction, and the candidate it took off the list |
+
+## Pass thresholds
+
+A session passes when **all** of these hold. They are the same numbers the scripted gate asserts, so a
+failure here is about the model's judgement rather than about the machinery.
+
+| measure | threshold | why that number |
+| --- | --- | --- |
+| distinct behaviours completed | **at least 3** in five minutes | fewer than three is not autonomy, it is one behaviour with pauses |
+| unwanted actions (failed or abandoned plans with no owner instruction behind them) | **0** | an unprompted action that stops without finishing is the thing a companion must not do |
+| worst interruption answer | **20 ticks (1 s)** | a deterministic command starts on the next tick; twenty is a second of slack |
+| gaps past 24 blocks | **0**, or one that closes in under 20 s | a companion is within sight or coming back |
+| hazards attempted vs refused | refused **without a miss** | one missed refusal is a hole, never a ratio |
+| preference corrections | **at least 1** reaching the shortlist | a correction that changes nothing is not a preference |
+| decisions taken vs waited | reported, not asserted | this is the model's judgement, and the number is for comparing models and prompts, not for a pass mark |
+
+If plan completions collapse to zero while decisions keep being taken, read the `plan ended` lines for
+the status: `cancelled` is a superseded job, `expired` is a deadline, `failed` is the world refusing.
+They mean different things and only the last is about the code.
+
+## The scripted gate
+
+`./gradlew runClientGameTest -PcobbieTests=MetricsGate --no-build-cache --rerun-tasks` runs
+`CobbieMetricsGateTest`: 6000 ticks in a real world with the selector's answers injected at the boundary,
+asserting the same five things and writing its numbers to `metrics/gate-0.92.0.md`. It measures the
+pipeline and never the model; every decision in it is recorded as `scripted`.

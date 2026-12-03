@@ -77,7 +77,10 @@ public final class CobbieCommands {
 								.then(Commands.argument("action", StringArgumentType.word())
 										.executes(CobbieCommands::memory)))
 						.then(Commands.literal("opportunities").executes(CobbieCommands::opportunities))
-						.then(Commands.literal("metrics").executes(CobbieCommands::metrics))
+						.then(Commands.literal("metrics")
+								.executes(CobbieCommands::metrics)
+								.then(Commands.literal("reset").executes(CobbieCommands::resetMetrics))
+								.then(Commands.literal("autonomy").executes(CobbieCommands::autonomyMetrics)))
 						.then(Commands.literal("forget")
 								.then(Commands.argument("which", IntegerArgumentType.integer(1))
 										.executes(CobbieCommands::forget)))));
@@ -133,7 +136,35 @@ public final class CobbieCommands {
 		return 1;
 	}
 
+	/**
+	 * The session in numbers: what was offered and taken, how his plans ended, what he did about
+	 * instructions, what the guard refused, and how far he strayed.
+	 *
+	 * <p>Printed here rather than left in a log file because this is the question the owner actually
+	 * asks after five minutes of playing, and it is the same numbers {@code metrics/README.md} tells them
+	 * to read. Every event behind them is one {@code [metrics]} line in the game log.
+	 */
 	private static int metrics(CommandContext<CommandSourceStack> ctx) {
+		reply(ctx, "§fCobbie, this session:");
+		for (String line : com.rishi.cobbie.metrics.Metrics.report()) {
+			reply(ctx, "  §f" + line);
+		}
+		return 1;
+	}
+
+	/** Start counting from now: a person reading a session wants their session, not the last one. */
+	private static int resetMetrics(CommandContext<CommandSourceStack> ctx) {
+		com.rishi.cobbie.metrics.Metrics.reset();
+		reply(ctx, "§fCounting from now. " + com.rishi.cobbie.metrics.Metrics.sessionFile());
+		return 1;
+	}
+
+	/**
+	 * The companion's own counters, since it spawned: a different question from {@code /cobbie metrics},
+	 * which is the world-scoped session recorder. This one lives on the entity, keeps its own plan-id
+	 * accounting, and resets when he is reloaded.
+	 */
+	private static int autonomyMetrics(CommandContext<CommandSourceStack> ctx) {
 		CobbieEntity cobbie = requireCompanion(ctx);
 		if (cobbie == null) return 0;
 		AutonomyMetrics.Snapshot snapshot = cobbie.autonomyMetrics().snapshot(System.currentTimeMillis());
