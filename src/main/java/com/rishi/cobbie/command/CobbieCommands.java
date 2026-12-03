@@ -13,6 +13,7 @@ import com.rishi.cobbie.entity.CobbieEntity;
 import com.rishi.cobbie.memory.CobbieMemory;
 import com.rishi.cobbie.memory.OperationalMemory;
 import com.rishi.cobbie.memory.WorldMemory;
+import com.rishi.cobbie.opportunity.AutonomyMetrics;
 import com.rishi.cobbie.skill.Skill;
 import com.rishi.cobbie.skill.SkillRegistry;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
@@ -22,6 +23,7 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
 
 import java.util.List;
+import java.util.Locale;
 
 /**
  * {@code /cobbie ...} — the owner's control surface. Everything here acts on the companion the
@@ -34,6 +36,7 @@ import java.util.List;
  *       collection, crafting, containers, ender_chest (persisted; re-checked at execution time, not just
  *       when a reply is parsed)</li>
  *   <li>{@code autonomy <off|assistive|creative>}</li>
+ *   <li>{@code metrics} — this companion's autonomy session counters and activity breakdown</li>
  *   <li>{@code skills [list|on|off|delete]} and {@code memory [show|clear]}</li>
  *   <li>{@code reload} — re-read config/cobbie.json without restarting the game</li>
  * </ul>
@@ -76,7 +79,8 @@ public final class CobbieCommands {
 						.then(Commands.literal("opportunities").executes(CobbieCommands::opportunities))
 						.then(Commands.literal("metrics")
 								.executes(CobbieCommands::metrics)
-								.then(Commands.literal("reset").executes(CobbieCommands::resetMetrics)))
+								.then(Commands.literal("reset").executes(CobbieCommands::resetMetrics))
+								.then(Commands.literal("autonomy").executes(CobbieCommands::autonomyMetrics)))
 						.then(Commands.literal("forget")
 								.then(Commands.argument("which", IntegerArgumentType.integer(1))
 										.executes(CobbieCommands::forget)))));
@@ -153,6 +157,50 @@ public final class CobbieCommands {
 		com.rishi.cobbie.metrics.Metrics.reset();
 		reply(ctx, "§fCounting from now. " + com.rishi.cobbie.metrics.Metrics.sessionFile());
 		return 1;
+	}
+
+	/**
+	 * The companion's own counters, since it spawned: a different question from {@code /cobbie metrics},
+	 * which is the world-scoped session recorder. This one lives on the entity, keeps its own plan-id
+	 * accounting, and resets when he is reloaded.
+	 */
+	private static int autonomyMetrics(CommandContext<CommandSourceStack> ctx) {
+		CobbieEntity cobbie = requireCompanion(ctx);
+		if (cobbie == null) return 0;
+		AutonomyMetrics.Snapshot snapshot = cobbie.autonomyMetrics().snapshot(System.currentTimeMillis());
+		reply(ctx, "§fAutonomy metrics — since this companion spawned");
+		reply(ctx, String.format(Locale.ROOT, "§f  Time: %s · Plan time: %s (%.1f%%)",
+				duration(snapshot.elapsedMillis()), duration(snapshot.activeMillis()),
+				snapshot.activePresenceRate() * 100.0));
+		reply(ctx, String.format(Locale.ROOT,
+				"§f  Offers: %d · Nothing offered: %d · Choices: %d · Waits: %d · Rejected: %d · Start refusals: %d",
+				snapshot.offerCycles(), snapshot.nothingOffered(), snapshot.choices(), snapshot.waits(),
+				snapshot.rejected(), snapshot.refusedStarts()));
+		reply(ctx, String.format(Locale.ROOT,
+				"§f  Started: %d · Completed: %d · Failed: %d · Cancelled: %d · Expired: %d · Owner interruptions: %d",
+				snapshot.started(), snapshot.completed(), snapshot.failed(), snapshot.cancelled(),
+				snapshot.expired(), snapshot.ownerInterruptions()));
+		reply(ctx, String.format(Locale.ROOT,
+				"§f  Completion: %.1f%% · Wait/reject: %.1f%% · Owner interruption: %.1f%%",
+				snapshot.completionRate() * 100.0, snapshot.waitRate() * 100.0,
+				snapshot.ownerInterruptionRate() * 100.0));
+		StringBuilder activities = new StringBuilder();
+		for (AutonomyMetrics.Activity activity : AutonomyMetrics.Activity.values()) {
+			AutonomyMetrics.ActivityCounts counts = snapshot.activities().get(activity);
+			if (counts.offered() + counts.chosen() + counts.started() + counts.completed()
+					+ counts.failed() + counts.cancelled() + counts.expired() == 0) continue;
+			if (activities.length() > 0) activities.append(" · ");
+			activities.append(activity.label()).append(' ').append(counts.offered()).append('/')
+					.append(counts.chosen()).append('/').append(counts.completed());
+		}
+		reply(ctx, "§f  Activities (offered/chosen/completed): "
+				+ (activities.length() == 0 ? "none" : activities));
+		return 1;
+	}
+
+	private static String duration(long millis) {
+		long seconds = Math.max(0L, millis) / 1_000L;
+		return String.format(Locale.ROOT, "%dm %02ds", seconds / 60L, seconds % 60L);
 	}
 
 	private static int status(CommandContext<CommandSourceStack> ctx) {
