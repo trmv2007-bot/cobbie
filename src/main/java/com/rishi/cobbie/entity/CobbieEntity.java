@@ -199,6 +199,8 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	private static final int STATION_STALL_TICKS = 400;
 	/** How far he will look for a furnace before giving up on making iron. */
 	private static final int FURNACE_SEARCH = 12;
+	/** The furnace's own id: the block a place step sets, and the item the recipe makes. */
+	private static final String FURNACE_ITEM = "minecraft:furnace";
 	/** How quiet the owner must be before he will start something of his own mid-conversation. */
 	private static final int INITIATIVE_QUIET_TICKS = 200;
 	/** How often the situation is read: twice a second, which is what the cadence compares. */
@@ -3251,16 +3253,9 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 
 	/** What a furnace turns this item into, or null when it does not cook it. */
 	private String smeltResultFor(ServerLevel level, String inputId) {
-		if (!(level.recipeAccess() instanceof net.minecraft.world.item.crafting.RecipeManager manager)) return null;
-		var type = net.minecraft.world.item.crafting.RecipeType.SMELTING;
 		List<String> candidates = inputId != null ? List.of(inputId) : new ArrayList<>(carriedByItem().keySet());
 		for (String candidate : candidates) {
-			ItemStack sample = sampleOf(candidate);
-			if (sample.isEmpty()) continue;
-			var input = new net.minecraft.world.item.crafting.SingleRecipeInput(sample);
-			var found = manager.getRecipeFor(type, input, level);
-			if (found.isEmpty()) continue;
-			ItemStack made = found.get().value().assemble(input);
+			ItemStack made = com.rishi.cobbie.station.Cooking.resultOf(level, sampleOf(candidate));
 			if (!made.isEmpty()) return itemId(made);
 		}
 		return null;
@@ -3411,7 +3406,12 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		}
 
 		ItemStack fuel = furnace.getItem(Containers.FURNACE_FUEL);
-		if (fuel.isEmpty()) {
+		// A coal leaves the fuel slot the moment the furnace lights: the slot being empty is not the fire
+		// being out. Before 0.91 this read "no coal in the slot" as "no fire", so a furnace fed one coal
+		// for one piece of meat went dark in his accounting the instant it lit, and the cook was abandoned
+		// over a fire that was burning the whole time. The furnace's own lit state answers instead.
+		boolean burning = !fuel.isEmpty() || Containers.isLit((ServerLevel) level(), job.station);
+		if (!burning) {
 			ItemStack fromBag = takeFuelFromBag();
 			if (fromBag.isEmpty()) return abortWork("craft", "I have no fuel for the furnace");
 			if (Containers.insert(furnace, fromBag) <= 0) {
@@ -5914,6 +5914,127 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	 */
 	public boolean mayHunt() {
 		return CobbieConfig.isCombatAllowed() && hunger.foodLevel() <= Hunger.EAT_AT && !hunger.carriesFood();
+	}
+
+	/**
+	 * A furnace job as the policy sees it: what he would cook, what it becomes, and where it happens.
+	 *
+	 * @param input     registry id of the raw food in his bag
+	 * @param result    registry id of what the furnace makes of it, straight from the game's recipe
+	 * @param furnace   the square he would cook at — an existing furnace, or the spot he would build one
+	 * @param ticks     the game's own cooking time for this item
+	 * @param building  true when that square is empty and the furnace has to be made and placed first
+	 * @param stone     how many blocks of the furnace's own recipe he would spend, 0 when he already
+	 *                  carries a furnace; read off the recipe, not counted by hand
+	 * @param stoneName the name of that block, for the line a person reads
+	 * @param fuelName  the name of the fuel he would burn
+	 */
+	public record Kitchen(String input, String result, BlockPos furnace, int ticks, boolean building,
+			int stone, String stoneName, String fuelName) {}
+
+	/**
+	 * Whether cooking is what he should be doing about being hungry: the same gate as hunting, from the
+	 * other side of the same problem.
+	 *
+	 * <p>Hunting answers "hungry and carrying nothing to eat"; this answers "hungry and the only thing he
+	 * carries is food the furnace would make better". They cannot both be true — raw food is still food —
+	 * so a hungry companion is offered exactly one of the two routes to a meal.
+	 */
+	public boolean mayCook() {
+		return CobbieConfig.isContainersAllowed() && hunger.foodLevel() <= Hunger.EAT_AT
+				&& hunger.carriesOnlyRawFood();
+	}
+
+	/**
+	 * Whether there is a meal within his reach right now that is better than the raw thing he is holding.
+	 *
+	 * <p>Asked by the eating policy, not by the shortlist: the difference between eating the raw beef and
+	 * cooking it is decided in {@link Hunger}'s pick, so the two have to agree about whether cooking is
+	 * possible. It says nothing about how hungry he is — a companion with raw beef and a furnace prefers
+	 * the steak whenever he eats, not only when the bar is low.
+	 */
+	public boolean canCookNow() {
+		return CobbieConfig.isContainersAllowed() && kitchen() != null;
+	}
+
+	/** The furnace job he could start right now, or null when there is nothing to cook or nowhere to cook it. */
+	public Kitchen kitchen() {
+		if (!(level() instanceof ServerLevel serverLevel)) return null;
+		if (!hunger.carriesOnlyRawFood()) return null;
+
+		String fuelName = furnaceFuelFromBag();
+		if (fuelName == null) return null; // a fire with nothing to burn is not a plan
+
+		String input = rawFoodInBag(serverLevel);
+		if (input == null) return null;
+		ItemStack sample = sampleOf(input);
+		com.rishi.cobbie.station.Cooking.Smelt smelt =
+				com.rishi.cobbie.station.Cooking.smeltOf(serverLevel, sample);
+		if (!smelt.found()) return null;
+
+		BlockPos furnace = findFurnace();
+		if (furnace != null) {
+			return new Kitchen(input, itemId(smelt.result()), furnace, smelt.ticks(), false, 0, "", fuelName);
+		}
+		if (!CobbieConfig.isCraftingAllowed() || !CobbieConfig.permits(ActionVocabulary.PLACE)) return null;
+
+		int carried = countItem(FURNACE_ITEM);
+		BlockPos site = furnaceSiteNear();
+		if (site == null) return null;
+		int stone = 0;
+		String stoneName = "";
+		if (carried < 1) {
+			// The materials are the furnace's own recipe, asked of the planner that would run it, so the
+			// count and the block named in the line a person reads are the recipe's rather than typed here.
+			CraftChain.Plan plan = CraftChain.plan(FURNACE_ITEM, 1,
+					recipeBook(serverLevel, new LinkedHashMap<>()), carriedByItem(), CRAFT_CHAIN_DEPTH);
+			if (!plan.possible() || plan.steps().isEmpty()) return null;
+			CraftChain.Step step = plan.steps().get(0);
+			stone = step.consumes().size();
+			stoneName = sampleOf(step.consumes().get(0)).getHoverName().getString();
+		}
+		return new Kitchen(input, itemId(smelt.result()), site, smelt.ticks(), true, stone, stoneName, fuelName);
+	}
+
+	/** The registry id of the first raw food in his bag, or null. */
+	private String rawFoodInBag(ServerLevel serverLevel) {
+		for (String id : carriedByItem().keySet()) {
+			ItemStack sample = sampleOf(id);
+			if (com.rishi.cobbie.station.Cooking.isRawFood(serverLevel, sample)) return id;
+		}
+		return null;
+	}
+
+	/** The name of the first thing in his bag a furnace would burn, or null — the game's own fuel component. */
+	private String furnaceFuelFromBag() {
+		for (int i = 0; i < inventory.getContainerSize(); i++) {
+			ItemStack stack = inventory.getItem(i);
+			if (stack.isEmpty() || !com.rishi.cobbie.station.Containers.isFuel(stack)) continue;
+			return stack.copyWithCount(1).getHoverName().getString();
+		}
+		return null;
+	}
+
+	/**
+	 * A square where a furnace could stand, inside the radius the hazard guard already protects.
+	 *
+	 * <p>He builds a furnace at home, not out in the world: the rule is the guard's own {@link
+	 * com.rishi.cobbie.safety.Hazards#RADIUS} from the owner, their respawn point or a place they named.
+	 * The square itself has to pass the same placement check the place step will run, and there has to be
+	 * somewhere to stand to place it — otherwise the plan would be a promise made before its own check.
+	 */
+	public BlockPos furnaceSiteNear() {
+		if (!(level() instanceof ServerLevel serverLevel)) return null;
+		List<com.rishi.cobbie.safety.Hazards.Protected> anchors = com.rishi.cobbie.safety.Hazards.anchors(this);
+		if (anchors.isEmpty()) return null;
+		BlockPos feet = this.blockPosition();
+		for (BlockPos site : BlockPos.betweenClosed(feet.offset(-3, -1, -3), feet.offset(3, 1, 3))) {
+			if (!com.rishi.cobbie.safety.Hazards.within(anchors, site, com.rishi.cobbie.safety.Hazards.RADIUS)) continue;
+			if (placementRefusal(FURNACE_ITEM, site) != null) continue;
+			if (this.blockPosition().distSqr(site) > reachSquared() && standingSpotNear(site) == null) continue;
+			return site.immutable();
+		}
+		return null;
 	}
 
 	/** A farm animal is "kept" when somebody's fence, gate or wall stands within the hunting radius of it. */

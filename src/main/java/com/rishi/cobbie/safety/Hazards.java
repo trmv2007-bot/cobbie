@@ -188,8 +188,16 @@ public final class Hazards {
 
 	/** Whether a square is inside {@link #BUILD_RADIUS} of anything in {@code anchors}. Pure arithmetic. */
 	public static boolean nearOwnersWork(List<Protected> anchors, BlockPos at) {
+		return within(anchors, at, BUILD_RADIUS);
+	}
+
+	/**
+	 * Whether a square is within {@code radius} of any anchor. Pure arithmetic, so a caller can ask it about
+	 * a square it has not looked at yet — the furnace rule asks it about a site before anything is placed.
+	 */
+	public static boolean within(List<Protected> anchors, BlockPos at, int radius) {
 		if (anchors == null || anchors.isEmpty() || at == null) return false;
-		long limit = (long) BUILD_RADIUS * BUILD_RADIUS;
+		long limit = (long) radius * radius;
 		for (Protected place : anchors) {
 			if (place == null) continue;
 			long dx = (long) at.getX() - place.x();

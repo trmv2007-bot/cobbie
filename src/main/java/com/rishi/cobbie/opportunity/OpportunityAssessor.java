@@ -45,7 +45,7 @@ import java.util.UUID;
  *   <tr><td>{@code return}</td><td>the owner is further than arm's reach, walked back in legal legs</td></tr>
  *   <tr><td>{@code mine}</td><td>three or more logs or stone he can actually break, or rubble to tidy</td></tr>
  *   <tr><td>{@code build}</td><td>a cairn from what he carries, on ground that is free</td></tr>
- *   <tr><td>{@code replenish}</td><td>something on the ground he can walk to and pick up, or an animal he may hunt while he is hungry and carrying nothing to eat</td></tr>
+ *   <tr><td>{@code replenish}</td><td>something on the ground he can walk to and pick up, an animal he may hunt while he is hungry and carrying nothing to eat, or the raw food he is carrying cooked in a furnace he can see or build</td></tr>
  *   <tr><td>{@code farm}</td><td>ripe crops around his feet</td></tr>
  *   <tr><td>{@code fight}</td><td>a hostile in sight that is not yet engaging</td></tr>
  *   <tr><td>{@code find}</td><td>ground he has not walked, when exploring is allowed</td></tr>
@@ -92,6 +92,7 @@ public final class OpportunityAssessor {
 		building(found, cobbie, level, feet);
 		collecting(found, cobbie);
 		hunting(found, cobbie);
+		cooking(found, cobbie);
 		farming(found, cobbie, level, feet);
 		fighting(found, cobbie);
 		finding(found, cobbie);
@@ -305,9 +306,73 @@ public final class OpportunityAssessor {
 				List.of(swingAt(prey))));
 	}
 
+	/**
+	 * Hungry with raw food in his bag: the last step of the hunting loop, offered so the loop closes.
+	 *
+	 * <p>0.89.0 gave him the kill and nothing to carry the meat further: he took a cow, held raw beef, and
+	 * still starved because his eating policy ate the raw meat while it was worth three and the furnace
+	 * would have made it worth eight. The candidate is the answer to that, and it is gated the way hunting
+	 * is — hungry, and nothing he carries is ready to eat — so at any moment he is offered one route to a
+	 * meal and not two.
+	 *
+	 * <p>Both shapes are here because they are the same job: cook it in the furnace he can see, or build
+	 * the furnace first out of the stone he has. {@link CobbieEntity#kitchen()} is what decides which, and
+	 * it returns null for "no furnace and no stone", so the assessor cannot offer a cook he cannot start.
+	 * The furnace site is inside the radius the hazard guard already protects: a furnace goes at home, not
+	 * wherever he happens to be standing.
+	 */
+	private static void cooking(List<Opportunity> out, CobbieEntity cobbie) {
+		if (!CobbieConfig.permits(ActionVocabulary.SMELT)) return;
+		CobbieEntity.Kitchen kitchen = cobbie.kitchen();
+		if (kitchen == null) return;
+
+		BlockPos stove = kitchen.furnace();
+		List<ActionIntent> steps = new ArrayList<>(3);
+		String what = displayName(kitchen.input());
+		if (kitchen.building()) {
+			steps.add(new ActionIntent(ActionVocabulary.CRAFT, "minecraft:furnace", 0, 0, 0, "1"));
+			steps.add(new ActionIntent(ActionVocabulary.PLACE, "minecraft:furnace",
+					stove.getX(), stove.getY(), stove.getZ(), ""));
+		}
+		steps.add(new ActionIntent(ActionVocabulary.SMELT, kitchen.input(),
+				stove.getX(), stove.getY(), stove.getZ(), ""));
+
+		List<String> spends = new ArrayList<>(2);
+		spends.add("1 " + kitchen.fuelName());
+		if (kitchen.building()) spends.add(kitchen.stone() + " " + kitchen.stoneName());
+
+		String request = "cooking the " + what;
+		int away = (int) Math.round(Math.sqrt(cobbie.blockPosition().distSqr(stove)));
+		out.add(new Opportunity(null, Opportunity.Kind.REPLENISH,
+				"nothing ready to eat, only " + what
+						+ (kitchen.building()
+								? ", and the stone to build a furnace here"
+								: ", and a furnace " + away + " blocks off")
+						+ lastTime(cobbie, request),
+				displayName(kitchen.result()) + " instead of raw " + what + ", before I am too weak to cook",
+				spends,
+				kitchen.ticks() + (kitchen.building() ? 260 : 80),
+				Opportunity.Risk.LOW,
+				1,
+				List.of("you speak", "the furnace is gone", "I find something to eat"),
+				request,
+				steps));
+	}
+
+	/** An item's own name, so the shortlist reads as a person would say it. */
+	private static String displayName(String registryId) {
+		try {
+			return net.minecraft.core.registries.BuiltInRegistries.ITEM
+					.getOptional(net.minecraft.resources.Identifier.parse(registryId))
+					.map(item -> new ItemStack(item).getHoverName().getString())
+					.orElse(registryId);
+		} catch (RuntimeException e) {
+			return registryId;
+		}
+	}
+
 	/** Ripe crops within arm's reach: food without leaving his owner. */
-	private static void farming(List<Opportunity> out, CobbieEntity cobbie, ServerLevel level, BlockPos feet) {
-		if (!CobbieConfig.permits(ActionVocabulary.FARM)) return;
+	private static void farming(List<Opportunity> out, CobbieEntity cobbie, ServerLevel level, BlockPos feet) {		if (!CobbieConfig.permits(ActionVocabulary.FARM)) return;
 		int ripe = cobbie.ripeCropsNear(FARM_RADIUS);
 		if (ripe <= 0) return;
 		out.add(new Opportunity(null, Opportunity.Kind.FARM,

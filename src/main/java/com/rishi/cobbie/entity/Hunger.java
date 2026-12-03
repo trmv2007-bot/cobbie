@@ -202,7 +202,32 @@ final class Hunger {
 	 * added by a mod counts and a rock does not.
 	 */
 	boolean carriesFood() {
-		return worstFoodSlot() >= 0;
+		for (int i = 0; i < body.bagSize(); i++) {
+			if (com.rishi.cobbie.station.Cooking.isFood(body.bagStack(i))) return true;
+		}
+		return false;
+	}
+
+	/**
+	 * Whether the only food he carries is raw food a furnace would make better.
+	 *
+	 * <p>The cooking policy's half of the hunger gate, the mirror of {@link #carriesFood} for hunting: raw
+	 * beef counts as food (so he stops hunting), but it is not the meal it could be. "Raw" is the game's
+	 * answer — the furnace has a recipe that turns it into different food — rather than a list of meats.
+	 *
+	 * @return true only when he carries at least one raw cookable food and nothing that is ready to eat
+	 */
+	boolean carriesOnlyRawFood() {
+		if (!(body.level() instanceof ServerLevel level)) return false;
+		boolean raw = false;
+		for (int i = 0; i < body.bagSize(); i++) {
+			ItemStack stack = body.bagStack(i);
+			FoodProperties food = stack.get(DataComponents.FOOD);
+			if (food == null || food.nutrition() <= 0) continue;
+			if (!com.rishi.cobbie.station.Cooking.isRawFood(level, stack)) return false;
+			raw = true;
+		}
+		return raw;
 	}
 
 	/**
@@ -272,22 +297,40 @@ final class Hunger {
 	}
 
 	private int worstFoodSlot() {
-		int best = -1;
-		int bestNutrition = Integer.MAX_VALUE;
-		float bestSaturation = Float.MAX_VALUE;
+		ServerLevel level = body.level() instanceof ServerLevel found ? found : null;
+		int edible = -1;
+		int raw = -1;
+		int edibleNutrition = Integer.MAX_VALUE;
+		float edibleSaturation = Float.MAX_VALUE;
+		int rawNutrition = Integer.MAX_VALUE;
+		float rawSaturation = Float.MAX_VALUE;
 		for (int i = 0; i < body.bagSize(); i++) {
 			ItemStack stack = body.bagStack(i);
 			if (stack.isEmpty()) continue;
 			FoodProperties food = stack.get(DataComponents.FOOD);
 			if (food == null || food.nutrition() <= 0) continue;
-			if (food.nutrition() < bestNutrition
-					|| (food.nutrition() == bestNutrition && food.saturation() < bestSaturation)) {
-				best = i;
-				bestNutrition = food.nutrition();
-				bestSaturation = food.saturation();
+			if (com.rishi.cobbie.station.Cooking.isRawFood(level, stack)) {
+				if (food.nutrition() < rawNutrition
+						|| (food.nutrition() == rawNutrition && food.saturation() < rawSaturation)) {
+					raw = i;
+					rawNutrition = food.nutrition();
+					rawSaturation = food.saturation();
+				}
+			} else if (food.nutrition() < edibleNutrition
+					|| (food.nutrition() == edibleNutrition && food.saturation() < edibleSaturation)) {
+				edible = i;
+				edibleNutrition = food.nutrition();
+				edibleSaturation = food.saturation();
 			}
 		}
-		return best;
+		// Anything already cooked is eaten before anything raw, worst first among the cooked. That is the
+		// preference the whole cooking slice exists for: a steak in the bag is the meal, and the raw beef
+		// beside it is the next one once the furnace has had it. Raw food is a meal only when it is the
+		// only food he has and there is no way to cook it — or when the bar is empty, where waiting for a
+		// furnace is no longer something he can afford.
+		if (edible >= 0) return edible;
+		if (raw >= 0 && foodLevel() > FoodConstants.STARVE_LEVEL && body.canCookNow()) return -1;
+		return raw;
 	}
 
 	private int firstSlotOf(net.minecraft.world.item.Item item) {
