@@ -158,17 +158,18 @@ public final class CobbieCookTest implements FabricClientGameTest {
         int eatenAt = -1;
         for (int t = 1; t <= smeltTicks + 200 && eatenAt < 0; t++) {
             context.waitTicks(1);
+            int sinceStart = half + t;   // ticks since the cook started, not since this loop did
             int[] state = server.computeOnServer(s -> new int[]{
                     held(s, Items.COOKED_BEEF), resultSlot(s, furnace)});
             int steakAnywhere = state[0] + state[1];
             if (seenAt < 0 && steakAnywhere > 0) {
-                seenAt = t;
-                if (t < smeltTicks - 5) {
-                    throw new AssertionError("The steak came out " + (smeltTicks - t)
-                            + " ticks before the recipe's own " + smeltTicks + "-tick cooking time");
+                seenAt = sinceStart;
+                if (sinceStart < smeltTicks - 5) {
+                    throw new AssertionError("The steak came out at tick " + sinceStart + ", before the"
+                            + " recipe's own " + smeltTicks + "-tick cooking time");
                 }
             }
-            if (seenAt > 0 && steakAnywhere == 0) eatenAt = t;
+            if (seenAt > 0 && steakAnywhere == 0) eatenAt = sinceStart;
         }
         if (seenAt < 0) {
             throw new AssertionError("No steak ever appeared within " + (smeltTicks + 200)
