@@ -610,6 +610,30 @@ public final class TaskRunner {
 		return plan;
 	}
 
+	/**
+	 * Drop the plan in flight and nothing else: the waiting queue and the parked job are left as they
+	 * are, and only the active plan ends. This is the ending for work he chose himself and no longer
+	 * wants — the separation return uses it — as opposed to {@link #cancel}, which is "stop", typed by
+	 * an owner, and clears everything behind it.
+	 *
+	 * @return false when there was nothing running to drop
+	 */
+	public boolean abandon(String reason) {
+		if (plan == null || plan.isFinished()) return false;
+		TaskStep running = plan.running();
+		if (running != null) {
+			running.markFailed("abandoned");
+			executor.interrupt();
+		}
+		for (TaskStep s : plan.steps()) {
+			if (s.isPending()) s.markSkipped();
+		}
+		plan.setStatus(TaskPlan.Status.CANCELLED);
+		plan.note(reason == null || reason.isBlank() ? "abandoned" : reason);
+		queueReport();
+		return true;
+	}
+
 	/** Cancel the active plan. Returns false when there was nothing to cancel. */
 	public boolean cancel(String reason) {
 		if (plan == null || plan.isFinished()) return false;
