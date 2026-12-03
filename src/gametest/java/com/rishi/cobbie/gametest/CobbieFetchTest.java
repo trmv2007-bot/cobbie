@@ -209,10 +209,77 @@ public final class CobbieFetchTest implements FabricClientGameTest {
             System.out.println("[gametest] fetch 5 ok: 'bring me 4 iron' typed in chat went to the chest, "
                     + "took four and put them in your bag");
 
+            // ---- case 6: the offer, gated by the same checks the errand will run ----
+            // The assessor is allowed to say "I could fetch that"; it is not allowed to decide that he
+            // should. What is asserted here is only that the candidate exists when the world says it can,
+            // and is gone when the owner is not short any more.
+            String offered = offerWhenBuilding(server, chest, 3);
+            if (offered == null) {
+                throw new AssertionError("A nearly-empty stack on the owner's hand and a remembered chest of it "
+                        + "did not produce a fetch offer: " + assessorLine(server));
+            }
+            String notOffered = offerWhenBuilding(server, chest, 30);
+            if (notOffered != null) {
+                throw new AssertionError("He offered to fetch a block the owner is not short of: " + notOffered);
+            }
+            System.out.println("[gametest] fetch 6 ok: offered " + offered + " while the owner held 3, and "
+                    + "offered nothing when they held 30");
+
             System.out.println("[gametest] fetch ok: 30->14 and 16 delivered, then the honest 5, then "
                     + "nothing claimed over an empty chest, then 8 handed over from his own bag, then four "
-                    + "from a typed sentence");
+                    + "from a typed sentence, then the offer gated by the owner's own stock");
         }
+    }
+
+    /**
+     * What the assessor offers while the owner is "building" with a stack of the planks in the chest.
+     *
+     * @return the fetch step's description when a fetch offer is on the shortlist, else null
+     */
+    private static String offerWhenBuilding(TestServerContext server, BlockPos chest, int inHand) {
+        return server.computeOnServer(s -> {
+            CobbieEntity cobbie = CobbieTestSupport.cobbie(s).orElseThrow();
+            var owner = CobbieTestSupport.owner(s);
+            fillChestIn(s, chest, Items.OAK_PLANKS, 16);
+            com.rishi.cobbie.memory.WorldMemory.observeContainer(cobbie, chest);
+            owner.getInventory().clearContent();
+            owner.getInventory().setSelectedSlot(0);
+            owner.getInventory().setItem(0, new ItemStack(Items.OAK_PLANKS, inHand));
+            var list = com.rishi.cobbie.opportunity.OpportunityAssessor.assess(cobbie);
+            for (var candidate : list.items()) {
+                for (var step : candidate.steps()) {
+                    if (ActionVocabulary.FETCH.equals(step.action())
+                            && "minecraft:oak_planks".equals(step.target())) {
+                        return candidate.kind().label() + ": " + candidate.reason() + " (fetch "
+                                + step.target() + " x" + step.data() + ")";
+                    }
+                }
+            }
+            return null;
+        });
+    }
+
+    /** The shortlist as one line, for a failure that has to show what was actually offered. */
+    private static String assessorLine(TestServerContext server) {
+        return server.computeOnServer(s -> com.rishi.cobbie.opportunity.OpportunityAssessor
+                .assess(CobbieTestSupport.cobbie(s).orElseThrow()).describe());
+    }
+
+    private static void fillChestIn(MinecraftServer server, BlockPos chest, net.minecraft.world.item.Item item,
+            int count) {
+        if (!(server.overworld().getBlockEntity(chest) instanceof net.minecraft.world.Container container)) {
+            throw new AssertionError("The chest is gone at " + chest);
+        }
+        for (int i = 0; i < container.getContainerSize(); i++) {
+            container.setItem(i, ItemStack.EMPTY);
+        }
+        int left = count;
+        for (int i = 0; i < container.getContainerSize() && left > 0; i++) {
+            int stack = Math.min(left, 64);
+            container.setItem(i, new ItemStack(item, stack));
+            left -= stack;
+        }
+        container.setChanged();
     }
 
     private static String offer(TestServerContext server, String words, int count) {
