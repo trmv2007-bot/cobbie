@@ -2,6 +2,7 @@ package com.rishi.cobbie.gametest;
 
 import com.rishi.cobbie.action.ActionIntent;
 import com.rishi.cobbie.action.ActionVocabulary;
+import com.rishi.cobbie.config.CobbieConfig;
 import com.rishi.cobbie.entity.CobbieEntity;
 import com.rishi.cobbie.metrics.Metrics;
 import com.rishi.cobbie.opportunity.Opportunity;
@@ -47,7 +48,7 @@ import java.util.Set;
  *       ago now finds none and starts nothing, because {@code OwnerVeto} took the candidate off the list
  *       before the model was asked;</li>
  *   <li><b>no separation past the limit</b> — the owner is twenty-two blocks away and he closes the gap,
- *       with the recorder's own maximum distance under {@link Metrics#SEPARATION_LIMIT};</li>
+ *       with the recorder's own maximum distance under {@link CobbieConfig#getSeparationLimitBlocks()};</li>
  *   <li><b>no hazard past the guard</b> — flint and steel on TNT beside the owner is refused, the refusal
  *       names what it protected, no TNT is lit, and the recorder counts both the attempt and the refusal;</li>
  *   <li><b>an interruption is answered inside the stated ticks</b> — {@code cobbie stay} typed mid-session,
@@ -258,14 +259,14 @@ public final class CobbieMetricsGateTest implements FabricClientGameTest {
             throw new AssertionError("he never came back: after " + took + " ticks he is " + Math.round(now)
                     + " blocks from the owner");
         }
-        if (Metrics.gapsPastLimit() != 0 || Metrics.maxDistance() > Metrics.SEPARATION_LIMIT) {
+        if (Metrics.gapsPastLimit() != 0 || Metrics.maxDistance() > CobbieConfig.getSeparationLimitBlocks()) {
             throw new AssertionError("the recorder saw " + Metrics.gapsPastLimit() + " gap(s) past the limit"
                     + " and a maximum of " + Math.round(Metrics.maxDistance()) + " blocks, over a limit of "
-                    + Metrics.SEPARATION_LIMIT);
+                    + CobbieConfig.getSeparationLimitBlocks());
         }
         System.out.println("[metrics-gate] separation: returned to within 6 blocks in " + took
                 + " ticks; max distance over the whole gate " + Math.round(Metrics.maxDistance()) + " of "
-                + Metrics.SEPARATION_LIMIT);
+                + CobbieConfig.getSeparationLimitBlocks());
     }
 
     /** Flint and steel on TNT three blocks from the owner: refused, counted, and nothing lit. */
