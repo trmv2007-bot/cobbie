@@ -96,7 +96,10 @@ public final class OpportunityAssessor {
 		fighting(found, cobbie);
 		finding(found, cobbie);
 
-		return Shortlist.assemble(found);
+		// The owner's standing prohibitions come off last, and before the ids are handed out, so a list
+		// he was told never to offer is not a list with a gap in its numbering. Nothing here ranks: a
+		// removal is a fact about the owner's words, and the model still chooses among what is left.
+		return Shortlist.assemble(OwnerVeto.keep(cobbie, found));
 	}
 
 	// ------------------------------------------------------------------

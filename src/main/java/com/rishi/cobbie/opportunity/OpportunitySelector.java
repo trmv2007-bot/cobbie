@@ -29,9 +29,16 @@ import java.util.concurrent.atomic.AtomicInteger;
  */
 public final class OpportunitySelector {
 
-	/** Where a decision came from: the model's own words, or the failure that stood in for them. */
+	/**
+	 * Where a decision came from: the model's own words, the failure that stood in for them, or a script
+	 * standing in for the model at the boundary.
+	 *
+	 * <p>{@code SCRIPTED} exists so a measurement can never be mistaken for a model's: the in-game gate
+	 * injects its answers through exactly the socket the model would use, and the recorder has to be able
+	 * to say so. A session where the model chose and a session where a test chose must not read the same.
+	 */
 	public enum Origin {
-		MODEL, MODEL_REJECTED, FALLBACK_REJECTED;
+		MODEL, MODEL_REJECTED, FALLBACK_REJECTED, SCRIPTED;
 
 		public String label() {
 			return name().toLowerCase(Locale.ROOT);
@@ -70,10 +77,34 @@ public final class OpportunitySelector {
 		}
 	}
 
+	/**
+	 * A stand-in for the model's text, set only by the in-game gate.
+	 *
+	 * <p>The gate cannot use a model: the suite runs with nothing listening at 11434, and an 8B model
+	 * could not be made to answer "B" because a test wants B. So the answer is injected as the text the
+	 * model would send, at the exact line it would arrive on, and everything after it — the parser, the
+	 * decision gate, the plan runner — is the shipped code. Production never sets this, and
+	 * {@link Origin#SCRIPTED} keeps the two apart in the session log.
+	 */
+	private static volatile java.util.function.Function<Shortlist, String> script;
+
 	/** One question at a time: two in flight would race for the same body and the same plan runner. */
 	private static final AtomicInteger inFlight = new AtomicInteger();
 
 	private OpportunitySelector() {}
+
+	/** Put a script at the model's boundary. Test-only; production leaves it null. */
+	public static void setScript(java.util.function.Function<Shortlist, String> answerer) {
+		script = answerer;
+	}
+
+	public static void clearScript() {
+		script = null;
+	}
+
+	public static boolean scripted() {
+		return script != null;
+	}
 
 	/** Whether a question is already out, so the tick does not stack a second one behind it. */
 	public static boolean busy() {
@@ -127,6 +158,14 @@ public final class OpportunitySelector {
 	public static CompletableFuture<Decision> ask(CobbieEntity cobbie, Shortlist list) {
 		if (cobbie == null || list == null || list.isEmpty()) {
 			return CompletableFuture.completedFuture(Decision.failedClosed("nothing was offered"));
+		}
+		java.util.function.Function<Shortlist, String> stand = script;
+		if (stand != null) {
+			// The same parser, the same failure rules; only the socket is missing.
+			String text = stand.apply(list);
+			Decision parsed = parse(list, text);
+			return CompletableFuture.completedFuture(
+					new Decision(parsed.opportunityId(), parsed.why(), Origin.SCRIPTED));
 		}
 		LlmClient client = CobbieBrain.client();
 		if (client == null) {

@@ -2,6 +2,7 @@ package com.rishi.cobbie.opportunity;
 
 import com.rishi.cobbie.Cobbie;
 import com.rishi.cobbie.entity.CobbieEntity;
+import com.rishi.cobbie.metrics.Metrics;
 import net.minecraft.server.MinecraftServer;
 
 /**
@@ -65,6 +66,8 @@ public final class OpportunityCycle {
 				+ " [" + settled.origin().label() + "]";
 		lastDecision = line;
 		Cobbie.LOGGER.info("[opportunity] {}", line);
+		Metrics.noteOpportunity(list.describe(), settled.isWait() ? null : settled.opportunityId(),
+				settled.origin().label(), settled.why());
 
 		int now = cobbie.tickCount;
 		if (settled.isWait()) {
@@ -75,6 +78,7 @@ public final class OpportunityCycle {
 		if (refusal != null) {
 			lastDecision = line + " (refused: " + refusal + ")";
 			Cobbie.LOGGER.warn("[opportunity] {} refused when it started: {}", line, refusal);
+			Metrics.planRefused(chosen.request(), refusal);
 			cobbie.opportunityCadence().waited(now);
 			return refusal;
 		}
@@ -86,5 +90,6 @@ public final class OpportunityCycle {
 	public static void nothingOffered(CobbieEntity cobbie, String why) {
 		lastDecision = "nothing offered (" + why + ")";
 		Cobbie.LOGGER.info("[opportunity] nothing offered ({})", why);
+		Metrics.nothingOffered(why);
 	}
 }
