@@ -880,3 +880,25 @@ Whether `lfm2.5:8b`, handed eight compact lines about a scene, picks the one a p
 The tests inject the answer at the boundary it would cross, so the parse, the dispatch and the executor
 are all real, and the model's judgement is not. Named, not glossed: that is a live-session question, and
 the log line exists so a session can be read afterwards and scored by hand.
+
+## A green that observed nothing, and the save it was not testing
+
+`CobbiePersistenceTest` exists to prove one thing: that a world save taken while a project is in flight
+wakes him with the line for that project. It used to prove it by asking whether he was **busy** after the
+save came back. Busy is not the marker. The eight-block walk could finish inside the save window; the idle
+tick clears `interruptedPlan` as soon as nothing is running and nothing is queued behind it; and unrelated
+work starting after the write makes him busy again. Each of those slots a green result onto a save that
+carried nothing at all, and the failure it eventually produced looked like a wrong wake line, which points
+the reader at the line instead of at the save.
+
+`b25647b` gates the save on the marker the test is named for — `WALK_REQUEST.equals(interruptedPlanRequest())
+&& isBusy()`, retaken up to three times — and raises a message that says no save carried the project in
+flight, rather than blaming the line. It is a gametest-source fix, not a production one, and `master` never
+carried the defect: the 0.90.0 follow-sight change touches neither `interruptedPlan` nor `isBusy()` nor the
+save path, so nothing was reintroduced by merging it.
+
+**The lesson is the one this file keeps re-learning from the other direction: "he was busy" is a state, and
+the test needed an identity.** A test that proves a fact about a *particular* piece of work has to assert
+that piece — the request, the plan id, the marker — not a neighbouring predicate that happens to be true
+while it runs. This is the same shape as the `waitFor(tickCount % 20 == 0)` family: easy to type, reads as
+the right question, and satisfiable without the thing under test ever existing.
