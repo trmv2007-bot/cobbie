@@ -925,6 +925,7 @@ for it.
 | 0.99.0 | The separation limit as a rule: one line per episode, his own project dropped at the limit (CANCELLED), the owner's plan finished first, a threat suspends the return, BLIND when the recorder sees nothing. | Unit 451 / 52 classes. `CobbieSeparationTest`, 5 cases: owner moved to 30 blocks, line at 30, back to 6, exactly one line; a 40-block own walk dropped at 24 and returned; an owner's 3-leg plan ended COMPLETED; a zombie held the state SUSPENDED with no line; the assessor's own FIND went through the same door. Gate 1 of 1, 5980 ticks in 303 s, max 22. |
 | 0.100.0 | The model interface measured: three sessions × 43 asks on `lfm2.5:8b`, three prompt formats. The opaque deck ships. Local providers get a 120 s read-timeout floor and the chat contract asks for JSON. | 129 real asks: 119 picks, 5 deliberate WAITs, 5 fail-closed (A 41/1/1, B 38/2/3, C 40/2/1). Opaque answered 45 of 45 with a valid pick; prose failed closed 5 of 42, every one the invented `op-2` on a one-candidate deck; the scorecard was 8.6× slower (2648 ms vs 302 ms) and filled its scores incompletely in 10 of 30 eight-card asks. Unit 455 / 53 classes. Gate + Opportunity 2 of 2 (`CobbieMetricsGateTest ok (301345ms)`, 5980 ticks, max 22 of 24). `Chat` + `LiveDecision` 2 of 2 with a genuine cold load (`ok (41545ms)`, `ok (74149ms)`). |
 | 0.100.1 | The whole suite run once, and the two defects it found: the quiet-brain bound that expired on a cold local load, and the promise-with-no-step fallback (including the `doing=false` hole and a plan attributed to the wrong ask). Nine gametest classes now restore the switch state they found. | Whole suite on `043399bb`: 91 passed, 2 failed of 93 in 46m 20s. Both reds fixed and re-run: `Terrain,WallRescue,Narration` 3 of 3, `Narration` 1 of 1 with two asks answered by the honest line. The leak pair `MiningFidelity,Unseen` left `mining=true, exploration=false, collection=false` on master and every value at its default with `CobbieTestSupport.Switches`. Unit 458 / 53 classes. |
+| 0.102.0 | The second local model measured on the same deck; Spark becomes the Ollama preset's default. | 129 real asks (D/E/G): 119 valid picks, 10 WAITs (every one on a one-candidate deck), 0 fail-closed. Shipped opaque deck 45 of 45 valid, 0 WAIT; median 1109 ms against lfm2.5's 300 ms. On the eighteen rebuilt rich-scene asks: fight 8 / protect 9, against lfm2.5's fight 0 / protect 2. Client boots with either resident: Spark 6267/1775 MiB and `Status` green, lfm2.5 6660/1382 and `Status` green (0.16.1's failure was the leaner 529 MiB case). Unit 458 / 53 classes. In game: `ConfigUi` 1/1, `Status` 1/1 with either model resident; `LiveDecision` D/E/G 39/40/40 picks with 0 fail-closed, F 40 picks + 1 timeout, H on 0.101.0's prompt 38 picks + 5 WAITs. |
 
 ## The full suite, run once on 0.100.0
 
@@ -953,16 +954,19 @@ Both fixes re-ran in one invocation: `-PcobbieTests=Terrain,WallRescue,Narration
 of 3**; `Narration` alone after the attribution fix → **1 passed of 1**, 6 of 6 asks carried a plan or
 an honest blocker.
 
-## The three things still unproven
+## What is still unproven, after 0.102.0
 
-1. **The model's judgement.** Across the 129 real asks of 0.100.0, `fight` was never chosen and `protect`
-   twice, all on one scene family (a zombie approaching, owner 17–22 blocks away). The interface made
-   the choice auditable; it did not make it good. Choosing the threat over the chore is not a
-   prompt-shape problem.
+1. **The model's judgement, now that it is compared across models.** `lfm2.5:8b` chose `fight` zero times
+   on 0.100.0's eighteen rich-scene asks; `Spark-X2.6-4B` chose it seven times and `protect` seven on
+   the same scene family in 0.102.0. Choosing the threat is no longer the open question; whether either
+   model's judgement holds in a person's real session is 2.
 2. **Human play with the shipped deck.** No person has played a session with the opaque deck. Every
    number above comes from a harness, a scripted scene, or a journal written by a test; the five-minute
    procedure in `metrics/README.md` has not been performed by an owner.
-3. **The second local model.** `SparkLLM/Spark-X2.6-4B:q4_k_m` was never run. Every live result is one
-   model, one temperature, one world; 24 probes per format across three sessions establish bounds, not
-   distributions.
+3. **~~The second local model.~~ Proven in 0.102.0.** `SparkLLM/Spark-X2.6-4B:q4_k_m` was run on the same
+   deck: `metrics/live-model-0.102.0.md`, 129 asks. It took the same 119 valid picks as `lfm2.5:8b`,
+   never failed closed against five, waited ten times (every WAIT on a one-candidate deck), and chose
+   the threat on the rich scene. It is the Ollama preset's default now
+   for that judgement and for 393 MiB more VRAM headroom with a client resident (6267/1775 against
+   6660/1382); both models booted a client today, so the boot is headroom, not a binary.
 
