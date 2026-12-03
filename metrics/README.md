@@ -27,8 +27,11 @@ Ordinary play, not a test script. The four things that have to happen are things
   ground. Do not tell him what to do; the point is what he chooses.
 - **Leave once.** Walk until he is past the separation limit — 24 blocks unless
   `separation_limit_blocks` says otherwise — enough that the recorder writes a `distance` line past it,
-  then stop and wait for him. A companion who never closes that gap has failed the one thing
-  "companion" means.
+  then stop and wait for him. From 0.99.0 the limit is also a rule he obeys: past it he says
+  *i drifted too far, coming back* once and closes the distance, unless a fight, fire or a retreat is
+  running at that moment. A gap past the limit that does not close is now a failure of that return, not
+  a number to explain away. A companion who never closes the gap has failed the one thing "companion"
+  means.
 - **Interrupt him once, mid-job.** While he is clearly doing something, type `cobbie stay`. Do not wait
   for the job to finish first; the number under test is how long he takes to stop.
 - **Correct him once.** Type `cobbie remember never mine oak_log` (or whatever you actually want him to
@@ -75,5 +78,6 @@ They mean different things and only the last is about the code.
 
 `./gradlew runClientGameTest -PcobbieTests=MetricsGate --no-build-cache --rerun-tasks` runs
 `CobbieMetricsGateTest`: 6000 ticks in a real world with the selector's answers injected at the boundary,
-asserting the same five things and writing its numbers to `metrics/gate-0.92.0.md`. It measures the
-pipeline and never the model; every decision in it is recorded as `scripted`.
+asserting the same five things. Its numbers are recorded in `metrics/gate-0.99.0.md` (the current
+gate) and `metrics/gate-0.92.0.md` (where it started). It measures the pipeline and never the model;
+every decision in it is recorded as `scripted`.

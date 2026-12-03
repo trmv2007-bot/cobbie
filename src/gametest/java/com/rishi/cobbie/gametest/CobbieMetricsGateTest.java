@@ -119,9 +119,6 @@ public final class CobbieMetricsGateTest implements FabricClientGameTest {
                     BlockPos feet = cobbie.blockPosition();
                     cobbie.addItem(new ItemStack(Items.COBBLESTONE, 8));
                     logs(s, feet.offset(3, 0, 2), 4);
-                    ItemEntity ingot = new ItemEntity(s.overworld(), feet.getX() - 3.5, feet.getY(),
-                            feet.getZ() + 0.5, new ItemStack(Items.IRON_INGOT, 1));
-                    s.overworld().addFreshEntity(ingot);
                     return feet.immutable();
                 });
                 CobbieTestSupport.elapsed(server, 20);
@@ -129,6 +126,11 @@ public final class CobbieMetricsGateTest implements FabricClientGameTest {
                 run(failures, "three behaviours complete", server, () -> {
                     drive(server, Opportunity.Kind.MINE, 700);
                     drive(server, Opportunity.Kind.BUILD, 700);
+                    // The collect scene is placed where he is after the two walks, not where he spawned.
+                    // A candidate measured from a stale position can sit at the edge of the collect verb's
+                    // eight-block scan, and then be out of it by the time the chosen plan starts — which is
+                    // a test measuring its own drift, not the pipeline. This dropped the check in one run.
+                    dropIngotBeside(server);
                     drive(server, Opportunity.Kind.REPLENISH, 700);
                     if (!finished.contains(Opportunity.Kind.MINE)
                             || !finished.contains(Opportunity.Kind.BUILD)
@@ -237,9 +239,24 @@ public final class CobbieMetricsGateTest implements FabricClientGameTest {
                 + Metrics.vetoes() + " veto(s) recorded");
     }
 
-    /** The owner twenty-two blocks away: he closes the gap, and the recorder's maximum stays inside it. */
+    /**
+     * The owner twenty-two blocks from him (or two inside whatever limit is configured): he closes the
+     * gap, and the recorder's maximum stays inside it.
+     *
+     * <p>The distance is measured <b>from him</b>, not from where the owner happened to stand. The old
+     * version added 22 to the owner's own position, so the separation was 22 plus however far he happened
+     * to be, and the class's own name for the number was only true when he was standing on them.
+     */
     private static void separation(TestServerContext server) {
-        CobbieTestSupport.teleportOwner(server, 22, 0, 0);
+        double limit = CobbieConfig.getSeparationLimitBlocks();
+        double target = Math.min(22.0, Math.max(8.0, limit - 2.0));
+        BlockPos from = server.computeOnServer(s -> CobbieTestSupport.cobbie(s, 64).orElseThrow().blockPosition());
+        BlockPos to = from.offset((int) Math.round(target), 0, 0);
+        server.computeOnServer(s -> {
+            CobbieTestSupport.owner(s).teleportTo(s.overworld(), to.getX() + 0.5, to.getY(), to.getZ() + 0.5,
+                    Set.of(), CobbieTestSupport.owner(s).getYRot(), CobbieTestSupport.owner(s).getXRot(), true);
+            return null;
+        });
         int start = ticks(server);
         boolean closed;
         try {
@@ -259,14 +276,39 @@ public final class CobbieMetricsGateTest implements FabricClientGameTest {
             throw new AssertionError("he never came back: after " + took + " ticks he is " + Math.round(now)
                     + " blocks from the owner");
         }
-        if (Metrics.gapsPastLimit() != 0 || Metrics.maxDistance() > CobbieConfig.getSeparationLimitBlocks()) {
+        if (Metrics.gapsPastLimit() != 0 || Metrics.maxDistance() > limit) {
             throw new AssertionError("the recorder saw " + Metrics.gapsPastLimit() + " gap(s) past the limit"
                     + " and a maximum of " + Math.round(Metrics.maxDistance()) + " blocks, over a limit of "
-                    + CobbieConfig.getSeparationLimitBlocks());
+                    + limit);
         }
-        System.out.println("[metrics-gate] separation: returned to within 6 blocks in " + took
-                + " ticks; max distance over the whole gate " + Math.round(Metrics.maxDistance()) + " of "
-                + CobbieConfig.getSeparationLimitBlocks());
+        System.out.println("[metrics-gate] separation: the owner was moved " + Math.round(target)
+                + " blocks from him, and he returned to within 6 in " + took + " ticks; max distance over"
+                + " the whole gate " + Math.round(Metrics.maxDistance()) + " of " + limit);
+    }
+
+    /**
+     * An iron ingot three blocks from where he stands now, and the proof the assessor offered it.
+     *
+     * <p>Three is the number that keeps the scene honest: it is inside the collect verb's own reach
+     * (four blocks) so the step finds it at once instead of racing a walk, and it is outside the
+     * automatic sweep's box (the block's square inflated by 1.6, which reaches 2.6 along an axis), so
+     * the tick cannot quietly take the item the step was sent for. Two was inside that box and the
+     * run before this one proved it by offering nothing at all.
+     */
+    private static void dropIngotBeside(TestServerContext server) {
+        server.computeOnServer(s -> {
+            CobbieEntity cobbie = CobbieTestSupport.cobbie(s, 64).orElseThrow();
+            BlockPos at = cobbie.blockPosition().offset(3, 0, 0);
+            s.overworld().addFreshEntity(new ItemEntity(s.overworld(), at.getX() + 0.5, at.getY(),
+                    at.getZ() + 0.5, new ItemStack(Items.IRON_INGOT, 1)));
+            return null;
+        });
+        CobbieTestSupport.elapsed(server, 5);
+        Shortlist list = assess(server);
+        if (firstOf(list, Opportunity.Kind.REPLENISH, "") == null) {
+            throw new AssertionError("the iron ingot dropped three blocks from him was not offered: "
+                    + list.describe());
+        }
     }
 
     /** Flint and steel on TNT three blocks from the owner: refused, counted, and nothing lit. */
@@ -350,9 +392,21 @@ public final class CobbieMetricsGateTest implements FabricClientGameTest {
             throw new AssertionError("he asked " + asked + " questions in five quiet minutes, which is a"
                     + " poll and not a heartbeat");
         }
+        // The separation slice's fourth rule: in a session where nothing dangerous happened, the recorder
+        // must not have seen him outside the limit at all. If this fires, either the return did not happen
+        // or the recorder draws its line somewhere the behaviour does not — the two are meant to be one
+        // number, and the gate is what says so.
+        if (Metrics.gapsPastLimit() != 0 || Metrics.maxDistance() > CobbieConfig.getSeparationLimitBlocks()) {
+            throw new AssertionError("the quiet session still recorded a separation: max "
+                    + Math.round(Metrics.maxDistance()) + " blocks of a "
+                    + CobbieConfig.getSeparationLimitBlocks() + "-block limit, "
+                    + Metrics.gapsPastLimit() + " gap(s) past it");
+        }
         System.out.println("[metrics-gate] soak: his own cycle ran to the end of the fifth minute; " + asked
                 + " question(s) asked in the session, " + Metrics.chosen() + " taken, "
-                + (asked - Metrics.chosen()) + " waited");
+                + (asked - Metrics.chosen()) + " waited; max distance "
+                + Math.round(Metrics.maxDistance()) + " of the " + CobbieConfig.getSeparationLimitBlocks()
+                + "-block limit, no gaps");
     }
 
     // ------------------------------------------------------------------
