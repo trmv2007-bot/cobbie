@@ -1,6 +1,6 @@
-# Cobbie 0.91.0 — the instrument, and the first numbers
+# Cobbie 0.92.0 — the instrument, and the first numbers
 
-Artifact: `cobbie-0.91.0.jar`.
+Artifact: `cobbie-0.92.0.jar`.
 
 0.88 gave him a decision and 0.89 made it safe to act alone. Both were argued from verbs and from tests
 that prove one mechanism at a time, and neither could answer the question that actually matters: **over
@@ -63,7 +63,7 @@ lose.
 
 `CobbieMetricsGateTest`, five minutes, asserted from the recorder rather than from an opinion. Run
 `./gradlew runClientGameTest -PcobbieTests=MetricsGate --no-build-cache --rerun-tasks`; the numbers this
-slice produced are in `metrics/gate-0.90.0.md`, and the procedure for the same five minutes with the real
+slice produced are in `metrics/gate-0.92.0.md`, and the procedure for the same five minutes with the real
 model is `metrics/README.md`.
 
 **What it measures, and what it does not.** The selector's answers are injected at the boundary — the same
@@ -74,10 +74,18 @@ the real-session half, and it is the reason the README exists.
 
 ## Verified
 
-- Unit tier: **401 tests, 0 failed, 6 skipped**.
-- In game: `-PcobbieTests=MetricsGate` **1 of 1**, the five checks and the five-minute soak.
-- `-PcobbieTests=Opportunity,Permission,Initiative` re-run after the veto and recorder changes: see the
-  thread's report.
+On the merged tree (`origin/master` at `44bd780c`, 0.90.0):
+
+- Unit tier: **399 tests, 44 classes, 0 failed, 6 skipped** (`cleanTest test`).
+- In game, one run: `-PcobbieTests=MetricsGate,Opportunity,Permission,Initiative` **4 passed, 0 failed of
+  4** — the gate's five checks and its five-minute soak, plus the three classes the veto and the recorder
+  touch.
+- The gate ran **5980 of its 6000-tick budget**: 3 distinct behaviours completed, the correction took the
+  oak-log candidate off the list and nothing was taken after it, maximum separation 18 of 24 blocks with
+  zero gaps over 299 samples, both TNT attempts refused with nothing lit, and `cobbie stay` answered in 1
+  tick of a 20-tick budget. **8 questions in five minutes — 4 taken, 4 waited** — which is the cadence
+  refusing to poll.
+- Full numbers: `metrics/gate-0.92.0.md`.
 
 ## Named limits
 

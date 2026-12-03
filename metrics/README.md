@@ -73,5 +73,5 @@ They mean different things and only the last is about the code.
 
 `./gradlew runClientGameTest -PcobbieTests=MetricsGate --no-build-cache --rerun-tasks` runs
 `CobbieMetricsGateTest`: 6000 ticks in a real world with the selector's answers injected at the boundary,
-asserting the same five things and writing its numbers to `metrics/gate-0.90.0.md`. It measures the
+asserting the same five things and writing its numbers to `metrics/gate-0.92.0.md`. It measures the
 pipeline and never the model; every decision in it is recorded as `scripted`.
