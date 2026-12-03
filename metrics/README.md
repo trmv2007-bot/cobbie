@@ -10,6 +10,9 @@ development client, the instance root in a normal one). `/cobbie metrics` prints
 game; `/cobbie metrics autonomy` prints the companion's own view, which resets when he is reloaded.
 Nothing else has to be installed, and no server has to be running.
 
+The first session measured with a real local model, and the three prompt formats it compared, is in
+`live-model-0.100.0.md`; its journal is beside it.
+
 ## Before you start
 
 1. Point the brain at a model that can answer: `config/cobbie.json`, `provider: openai`,

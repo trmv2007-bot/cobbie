@@ -74,7 +74,7 @@ public final class OpportunitySelector {
 
 	/**
 	 * The format the game itself uses. Chosen by the live measurement, not by taste: see
-	 * {@code metrics/live-model-0.98.0.md} for the numbers and the losing format's results.
+	 * {@code metrics/live-model-0.100.0.md} for the numbers and the losing format's results.
 	 */
 	public static final Style SHIPPED = Style.OPAQUE;
 
