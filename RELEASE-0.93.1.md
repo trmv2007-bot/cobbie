@@ -1,24 +1,26 @@
-# Cobbie 0.92.1: the two lines of work become one
+# Cobbie 0.93.1: the two lines of work become one
 
-Artifact: `cobbie-0.92.1.jar`.
+Artifact: `cobbie-0.93.1.jar`.
 
 ## Outcome
 
 Two branches forked at `0.89.0` and both carried work that had been played. Rishi's local line ran
-twenty-two commits to an unpublished `0.90.0` (the autonomy dashboard) and a `0.91.0` (mining fidelity);
-`master` ran `0.90.0` (the follow-sight fix) and, while this merge was in review, `0.92.0` (the recorder
-and the five-minute gate). This release merges them into one tree. Neither side's behaviour is dropped, and
-every place the two wrote the same hook is written down below rather than left to the diff.
+twenty-two commits to an unpublished `0.90.0` (the autonomy dashboard) and a `0.91.0` (mining fidelity).
+`master` ran `0.90.0` (the follow-sight fix), then `0.92.0` (the recorder and the five-minute gate), then
+`0.93.0` (cooking) — all three while this merge sat in review. This release merges them into one tree.
+Neither side's behaviour is dropped, and every place the two wrote the same hook is written down below
+rather than left to the diff.
 
-**Why `0.92.1`.** `0.91.1` was chosen and committed when `master` stood at `0.90.0`, on the reasoning that
-`0.91.0` was already spent by the local line. `master` then published `0.92.0`, so the reconciliation takes
-the next free number instead. `master`'s history therefore jumps `0.90.0` to `0.92.1` with no `0.91.0` in
-between; that gap is the local line's, and this note is the record of it.
+**Why `0.93.1`.** `0.91.1` was chosen and committed when `master` stood at `0.90.0`, on the reasoning that
+`0.91.0` was already spent by the local line. `master` then published `0.92.0`, and later `0.93.0`, so the
+reconciliation takes the next free number above both. `master`'s history therefore jumps `0.90.0` to
+`0.93.1` with no `0.91.0` in between; that gap is the local line's, and this note is the record of it.
 
 One consequence to hand on, because it is a plan collision rather than a code one: the parity plan at
 `docs/superpowers/plans/2026-11-28-practical-parity-integration.md` reserved `0.92.0` for the
-ranged-and-throwables track, and `0.92.0` went to the instrument instead. The numbers in that plan's Task 7
-onward are now off by one. Named here so the next slice re-plans deliberately instead of discovering it.
+ranged-and-throwables track and `0.93.0` for vehicles. Both numbers went elsewhere — the instrument and
+cooking — so from that plan's Task 7 onward the version numbers are off by two. Named here so the next
+slice re-plans deliberately instead of discovering it.
 
 ## What came from the local line
 
@@ -81,6 +83,15 @@ prints the session totals, `OwnerVeto` lets a typed correction take a candidate 
 `CobbieMetricsGateTest` soaks a five-minute session and reads the numbers back. It is the slice that made
 "is he useful over five minutes" answerable with a figure instead of an adjective.
 
+### `0.93.0` — he cooks what he hunts
+
+Kept in [`RELEASE-0.93.0.md`](RELEASE-0.93.0.md), unchanged.
+
+`station/Cooking` asks the smelting recipe table what a stack becomes and how long it takes, so the raw/cooked
+question is the game's rather than a table of meats; `Hunger.worstFoodSlot` eats anything already cooked
+first. `Containers.isLit` now reads the blockstate the furnace sets, because a lit furnace was being
+refuelled and the cook abandoned on the next tick.
+
 ## Where the two met
 
 Four production conflicts, all of them the same shape: two independent recorders reaching for one hook, or
@@ -130,13 +141,22 @@ completed gather"* and printed master's session report back. It now reads `/cobb
 failure is the reason the rename is safe to describe — the old assertion failed loudly instead of passing
 against the wrong report.
 
-### `CobbieGameTests` — three registrations kept
+### `CobbieGameTests` — four registrations kept
 
-`master` adds `CobbieUnseenTest` (0.90.0) and `CobbieMetricsGateTest` (0.92.0); the local line adds
-`CobbieMiningFidelityTest`. All three are registered, at their own positions, and the registry now holds
-**88** classes. No suite was displaced for another.
+`master` adds `CobbieUnseenTest` (0.90.0), `CobbieMetricsGateTest` (0.92.0) and `CobbieCookTest` (0.93.0);
+the local line adds `CobbieMiningFidelityTest`. All four are registered, at their own positions, and the
+registry now holds **89** classes. No suite was displaced for another.
 
-### `gradle.properties` — resolved to `0.92.1`
+### The `0.93.0` merge, which was almost clean
+
+`master`'s cooking slice touched `CobbieEntity` again, and that file now carries all three lines' work. This
+merge auto-merged it and conflicted only on `mod_version`, which is exactly the case where a green merge can
+still be wrong, so the result was checked by symbol rather than by exit code: `beginMining`, `mineTick`,
+`closeMiningLease`, the `miningLease` follow guard and both recorders' hooks are present, and so is every
+`0.93.0` addition (`furnaceFuelFromBag`, `rawFoodInBag`, `furnaceSiteNear`, `kitchen()`, `canCookNow`,
+`mayCook`). `OpportunityAssessor` and `Containers` were auto-merged and are exercised in the run below.
+
+### `gradle.properties` — resolved to `0.93.1`
 
 Reason above.
 
@@ -180,12 +200,23 @@ Every command was run on the merged tree, after the merge commit, with `JAVA_HOM
 | what | result |
 |---|---|
 | `./gradlew cleanTest test --no-daemon` | **410 tests, 46 classes, 0 failures, 0 errors, 6 skipped** |
-| `runClientGameTest -PcobbieTests=MetricsGate,Commands,Opportunity,Initiative,Permission --no-build-cache --rerun-tasks` | **4 passed, 1 failed of 5** — `CobbieCommandsTest`, `CobbieOpportunityTest`, `CobbiePermissionTest`, `CobbieMetricsGateTest` ok; `CobbieInitiativeTest` failed on the command rename. Fixed (below), then **ok** in the second batch |
-| `runClientGameTest -PcobbieTests=Initiative,MiningFidelity,Mine,ToolChoice,FatalDig,Station,Persistence,Unseen,Follow,FollowProbe --no-build-cache --rerun-tasks` | **10 passed, 0 failed of 10** — `FollowTest, MineTest, MiningFidelityTest, PersistenceTest, InitiativeTest, FollowProbeTest, UnseenTest, ToolChoiceTest, FatalDigTest, StationTest` |
+| `runClientGameTest -PcobbieTests=Cook,Hunger,Container,Station,Endings,Opportunity,Initiative,Craft,Commands,MetricsGate,Permission,MiningFidelity,Mine,ToolChoice,FatalDig,Persistence,Unseen,Follow,FollowProbe --no-build-cache --rerun-tasks` | **19 passed, 0 failed of 19** in 11m10s, one run on the final merged tree |
+
+All nineteen, by name: `FollowTest, CraftTest, CommandsTest, MineTest, MiningFidelityTest, ContainerTest,
+PersistenceTest, InitiativeTest, OpportunityTest, FollowProbeTest, UnseenTest, EndingsTest, ToolChoiceTest,
+FatalDigTest, StationTest, HungerTest, CookTest, PermissionTest, MetricsGateTest`. That set is the union of
+every class any of the three `master` releases or the local line touches, not a sample.
 
 The unit tier is `master`'s `399 tests / 44 classes` plus the local line's `MiningControllerTest` and
 `AutonomyMetricsTest` — 410 / 46, which is the arithmetic the merge should produce. The six skipped are the
 opt-in live-provider checks and skip on every line.
+
+`CobbieMetricsGateTest` put the merged tree through a real five-minute session: **5980 of its 6000-tick
+budget, 8 questions asked, 4 taken and 4 waited, 6 plans started and 5 completed, 2 owner interventions both
+answered (worst 1 tick of a 20-tick budget), 2 hazards attempted and 2 refused by the guard, 299 distance
+samples with maximum separation 20 of 24 blocks and zero gaps past it, 1 preference noted removing 2
+candidates.** Master's 0.92.0 reported 4 taken / 4 waited and 18 blocks of separation on its own tree; the
+counts match where they should and the separation differs only because the world did.
 
 ### The one failure, and what it was
 
@@ -213,14 +244,14 @@ settle it either, at one pass per run.
 
 ### What was not run, and why
 
-The full in-game suite. It is 88 classes, two of which (`CobbieSmokeTest`, `CobbieChatTest`) are brain-gated
+The full in-game suite. It is 89 classes, two of which (`CobbieSmokeTest`, `CobbieChatTest`) are brain-gated
 against a live provider; the classes above cover every file either side touched.
 
 ## Rollback
 
 ```bash
-mv "/c/Users/rishi/AppData/Roaming/.minecraft/mods/cobbie-0.92.1.jar" \
-   "/c/Users/rishi/AppData/Roaming/.minecraft/mods/_parked/cobbie-0.92.1.jar" &&
-mv "/c/Users/rishi/AppData/Roaming/.minecraft/mods/_parked/cobbie-0.92.0.jar" \
-   "/c/Users/rishi/AppData/Roaming/.minecraft/mods/cobbie-0.92.0.jar"
+mv "/c/Users/rishi/AppData/Roaming/.minecraft/mods/cobbie-0.93.1.jar" \
+   "/c/Users/rishi/AppData/Roaming/.minecraft/mods/_parked/cobbie-0.93.1.jar" &&
+mv "/c/Users/rishi/AppData/Roaming/.minecraft/mods/_parked/cobbie-0.93.0.jar" \
+   "/c/Users/rishi/AppData/Roaming/.minecraft/mods/cobbie-0.93.0.jar"
 ```
