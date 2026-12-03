@@ -1,7 +1,7 @@
 > Provenance: this is the 0.90.0 of Rishi's local line (2026-11-29), which never reached
 > `master`. It is kept verbatim because the code it documents is the code being shipped; the
 > published 0.90.0 on `master` is the follow-sight fix in `RELEASE-0.90.0.md`. Both are carried
-> forward by `RELEASE-0.93.1.md`, which is the release that reconciles the two lines.
+> forward by `RELEASE-0.95.1.md`, which is the release that reconciles the two lines.
 >
 > One correction, because `master`'s 0.92.0 published a `/cobbie metrics` of its own: the command this
 > note calls `/cobbie metrics` is now **`/cobbie metrics autonomy`**, and plain `/cobbie metrics` prints
