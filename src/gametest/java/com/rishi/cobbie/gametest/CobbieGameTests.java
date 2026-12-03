@@ -94,6 +94,7 @@ public final class CobbieGameTests implements FabricClientGameTest {
             new CobbieAdversityTest(),
             new CobbieLifecycleTest(),
             new CobbieFollowProbeTest(),
+            new CobbieUnseenTest(),
             new CobbieAlreadyDoneTest(),
             new CobbieUnsatTest(),
             new CobbieStalePlanTest(),
