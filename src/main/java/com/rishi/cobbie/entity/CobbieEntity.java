@@ -135,6 +135,14 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	/** How many times a walk may be re-handed to the navigator because a climb might get him higher. */
 	private static final int MAX_CLIMB_ASSISTS = 3;
 	private static final int FOLLOW_REPATH_INTERVAL = 12; // the pathfinder is not free
+	/**
+	 * Consecutive refusals, one repath apart, before "no path" is a fact worth telling him about rather
+	 * than a chunk still streaming in. Three is forty ticks of trying: long enough that a gap that closes
+	 * on its own never gets a line, short enough that a companion boxed in does not stand mute.
+	 */
+	private static final int FOLLOW_REFUSALS_BEFORE_BLIND = 3;
+	/** Past the deadline he still tries, one attempt every three seconds, quietly. */
+	private static final int FOLLOW_GAVE_UP_RETRY = 60;
 	private static final int PICKUP_INTERVAL = 20;
 	/** Ticks inside a solid block before he gives up on what he was doing and gets himself out. */
 	private static final int WALL_RESCUE_TICKS = 10;
@@ -334,7 +342,7 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	private int recallSampleTick;
 	/** Consecutive far re-paths the pathfinder refused; each one shortens the next step. */
 	private int followMisses;
-	/** What following does while the owner's chunk is not loaded: one line, a deadline, then idle. */
+	/** What following does when he cannot get to the owner: one line, a deadline, then quiet retries. */
 	private final FollowSight followSight = new FollowSight();
 	/** True once he has told the owner he cannot find a portal, so he says it once, not every tick. */
 	private boolean portalNoticeShown;
@@ -1691,25 +1699,43 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 			return;
 		}
 
-		// Out of sight is a state with an end, not a tick that returns early: one line the first time, a deadline,
-		// then he stops trying instead of asking the pathfinder for a chunk that is not there. See FollowSight.
-		switch (followSight.onTick(level().isLoaded(owner.blockPosition()), this.tickCount)) {
-			case SPEAK -> {
-				sayToOwner(FollowSight.UNSEEN_LINE);
-				return;
-			}
-			case WAITING, GAVE_UP -> {
-				return;
-			}
-			case VISIBLE -> { }
-		}
-
+		// Out of reach is a state with an end, not a tick that returns early: one line the first time, a
+		// deadline, then quiet retries instead of hammering the pathfinder at nothing. Two reasons, one
+		// shape — his owner's chunk is not loaded (nothing to path into), or the pathfinder keeps refusing
+		// (no way exists from here). See FollowSight.
 		double follow = Math.max(1.0, CobbieConfig.getFollowDistance());
 		double distSq = this.distanceToSqr(owner);
 		if (distSq <= follow * follow) {
-			// Standing next to you he stops walking — but never while a task is using his feet.
+			// Standing next to you he stops walking — but never while a task is using his feet. Being in
+			// reach also ends any episode: there is nothing left to reach for.
+			followMisses = 0;
+			followSight.onTick(FollowSight.Sight.VISIBLE, this.tickCount);
 			if (!isBusy() && this.tickCount % 20 == 0) getNavigation().stop();
 			recallSamplePos = null;
+			return;
+		}
+
+		FollowSight.Sight sight = !level().isLoaded(owner.blockPosition())
+				? FollowSight.Sight.UNLOADED
+				: followMisses >= FOLLOW_REFUSALS_BEFORE_BLIND
+						? FollowSight.Sight.UNREACHABLE
+						: FollowSight.Sight.VISIBLE;
+		FollowSight.Step sightStep = followSight.onTick(sight, this.tickCount);
+		if (sight == FollowSight.Sight.UNLOADED) {
+			// Nothing to ask for: a path into a chunk that is not there is a path that cannot come. The
+			// episode speaks once and then waits for the chunk.
+			if (sightStep == FollowSight.Step.SPEAK) sayToOwner(FollowSight.UNSEEN_LINE);
+			return;
+		}
+		if (sightStep == FollowSight.Step.SPEAK) {
+			// He can reach the world's answer and it is "no": say it once, then keep trying inside the
+			// deadline and only sparsely after it.
+			sayToOwner(FollowSight.UNSEEN_LINE);
+			return;
+		}
+		if (sightStep == FollowSight.Step.GAVE_UP && this.tickCount - followRepathTick < FOLLOW_GAVE_UP_RETRY) {
+			// Past the deadline: quiet, and one attempt every three seconds so an owner who walks back
+			// into reach is followed without having to tell him anything.
 			return;
 		}
 
@@ -1726,18 +1752,26 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 			if (climb == null) climb = climbableToward(owner.blockPosition());
 			if (climb != null) {
 				followMisses = getNavigation().moveTo(climb.getX() + 0.5, climb.getY(), climb.getZ() + 0.5, 1.0)
-						? 0 : 1;
+						? 0 : Math.min(4, followMisses + 1);
 				return;
 			}
 		}
 		if (distSq <= FOLLOW_DIRECT_RANGE * FOLLOW_DIRECT_RANGE) {
-			followMisses = getNavigation().moveTo(owner.getX(), owner.getY(), owner.getZ(), 0.9) ? 0 : 1;
+			// One refusal in a row counts, four in a row is a way that does not exist — that is what the
+			// sight state reads, so this counter has to be a run and not a flag.
+			followMisses = getNavigation().moveTo(owner.getX(), owner.getY(), owner.getZ(), 0.9)
+					? 0 : Math.min(4, followMisses + 1);
 			return;
 		}
 		// Too far for one plan: walk to the next point along the line instead, and re-aim as it
 		// moves. Re-path failure at this distance is normal and not a reason to give up.
 		BlockPos step = stepToward(owner, followStepLength());
-		if (step == null) return;
+		if (step == null) {
+			// No waypoint either: the ground along the line is not loaded, so no path is even asked for.
+			// Counted, because "I never asked" is the same silence as "I asked and the answer was no".
+			followMisses = Math.min(4, followMisses + 1);
+			return;
+		}
 		if (getNavigation().moveTo(step.getX(), step.getY(), step.getZ(), 1.0)) {
 			followMisses = 0;
 		} else {
