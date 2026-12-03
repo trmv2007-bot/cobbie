@@ -20,6 +20,7 @@ import com.rishi.cobbie.metrics.Metrics;
 import com.rishi.cobbie.presence.FollowSight;
 import com.rishi.cobbie.presence.Narrator;
 import com.rishi.cobbie.presence.NightLight;
+import com.rishi.cobbie.presence.SeparationReturn;
 import com.rishi.cobbie.presence.Sight;
 import com.rishi.cobbie.presence.ThreatWatch;
 import com.rishi.cobbie.task.StepCheck;
@@ -371,6 +372,8 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	private int followMisses;
 	/** What following does when he cannot get to the owner: one line, a deadline, then quiet retries. */
 	private final FollowSight followSight = new FollowSight();
+	/** The separation limit as a behaviour: past it he comes back, and says why once per episode. */
+	private final SeparationReturn separationReturn = new SeparationReturn();
 	/** True once he has told the owner he cannot find a portal, so he says it once, not every tick. */
 	private boolean portalNoticeShown;
 
@@ -387,6 +390,12 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	/** True while the plan running is a project he started, so an owner instruction can cancel it. */
 	private boolean initiativePlan;
 	private long initiativePlanId;
+	/**
+	 * The plan id whose ending he has already spoken on his own path (the separation return says why it
+	 * dropped his own project). The narrator's generic closing line is skipped for that one plan, so he
+	 * does not follow "i drifted too far" with "stopped, like you asked" — nobody asked.
+	 */
+	private long endingToldByMe = -1;
 	private final Metrics.Companion autonomyMetrics = new Metrics.Companion();
 	/** When he may ask the model what to do next: changes wake it, a slow heartbeat keeps it honest. */
 	private final com.rishi.cobbie.opportunity.OpportunityCadence opportunityCadence =
@@ -1438,7 +1447,14 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 			if (settledPlan != null && !settledPlan.abortReason().isBlank()) {
 				sayToOwner(settledPlan.abortReason());
 			}
-			com.rishi.cobbie.brain.CobbieBrain.reportPlanSettled(this, settledPlan);
+			// A plan ended by the separation return has already been explained in that episode's own
+			// words; the narrator's generic closing line for it would be a second account, and for a
+			// cancellation a false one ("stopped, like you asked").
+			boolean endingAlreadySaid = settledPlan != null && settledPlan.id() == endingToldByMe;
+			if (endingAlreadySaid) endingToldByMe = -1;
+			if (!endingAlreadySaid) {
+				com.rishi.cobbie.brain.CobbieBrain.reportPlanSettled(this, settledPlan);
+			}
 		}
 
 		// The marker is about work in flight. Once nothing is running and nothing is waiting behind it,
@@ -1535,6 +1551,9 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		if (!CobbieConfig.isInitiativeAllowed()) return;
 		if (!CobbieConfig.isCreative()) return;
 		if (isBusy() || active != null || pendingOutcome != null) return;
+		// While a return is owed he does not take on new work of his own: the return is what he does
+		// when idle, and a fresh opportunity chosen mid-walk is exactly what would keep him out there.
+		if (separationReturn.open()) return;
 		if (this.tickCount - lastOwnerContactTick < INITIATIVE_QUIET_TICKS) return;
 		// The fingerprint scans the neighbourhood for hostiles and the bag for what he carries, so it is
 		// read twice a second rather than every tick. Half a second of latency on "a change arrived" is
@@ -1804,25 +1823,52 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	/** The one and only following mechanism. */
 	private void followOwnerTick() {
 		if (!following || ownerUuid == null) return;
+		ServerPlayer owner = owner();
+		// `getPlayerByUUID` can answer with a player who is in another dimension, and distance to them
+		// is then meaningless — that is the portal case, not a reason to stand still.
+		if (owner == null || owner.level() != this.level()) {
+			// A task keeps his feet across a dimension change, exactly as it did before the separation
+			// rule existed; the portal walk is what following does with feet that are free.
+			if (navigatingForAction || miningLease != null) return;
+			followThroughPortal();
+			return;
+		}
+
+		double distSq = this.distanceToSqr(owner);
+		double distance = Math.sqrt(distSq);
+		int limit = CobbieConfig.getSeparationLimitBlocks();
+
+		// The separation limit as a behaviour, and it runs before anything else can own his feet: what
+		// outranks coming back is the one list in urgentBusiness(), a plan the owner gave is finished
+		// first, and an opportunity he chose is dropped where it stands. See SeparationReturn.
+		SeparationReturn.Step separation = separationReturn.onTick(distance, limit,
+				level().isLoaded(owner.blockPosition()),
+				distance > limit ? urgentBusiness() : null,
+				separationWork(), this.tickCount);
+		if (separation == SeparationReturn.Step.SUSPENDED
+				|| separation == SeparationReturn.Step.HOLDING
+				|| separation == SeparationReturn.Step.BLIND) {
+			// A retreat, a hazard or a fight owns his feet; or the owner's own plan is still running; or
+			// there is no loaded owner chunk to walk into. In all three the return is not owed this tick.
+			return;
+		}
+		if (separation == SeparationReturn.Step.SPEAK) sayToOwner(SeparationReturn.DRIFT_LINE);
+		if (separationReturn.open() && separationWork() == SeparationReturn.Work.OWN_CHOICE) {
+			abandonOwnPlan("i drifted too far, so i stopped what i was doing");
+		}
+		boolean returning = separationReturn.open();
+
 		// The retreat drives his feet itself; two loops aiming at the owner is two repath budgets for one walk.
 		if (isRetreating()) return;
 		// While a task is walking him somewhere, following must not repath him back mid-job. Any
 		// other kind of plan (talking, waving, a queued single step) must not freeze his feet.
 		if (navigatingForAction || miningLease != null) return;
-		ServerPlayer owner = owner();
-		// `getPlayerByUUID` can answer with a player who is in another dimension, and distance to them
-		// is then meaningless — that is the portal case, not a reason to stand still.
-		if (owner == null || owner.level() != this.level()) {
-			followThroughPortal();
-			return;
-		}
 
 		// Out of reach is a state with an end, not a tick that returns early: one line the first time, a
 		// deadline, then quiet retries instead of hammering the pathfinder at nothing. Two reasons, one
 		// shape — his owner's chunk is not loaded (nothing to path into), or the pathfinder keeps refusing
 		// (no way exists from here). See FollowSight.
 		double follow = Math.max(1.0, CobbieConfig.getFollowDistance());
-		double distSq = this.distanceToSqr(owner);
 		if (distSq <= follow * follow) {
 			// Standing next to you he stops walking — but never while a task is using his feet. Being in
 			// reach also ends any episode: there is nothing left to reach for.
@@ -1841,25 +1887,32 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		FollowSight.Step sightStep = followSight.onTick(sight, this.tickCount);
 		if (sight == FollowSight.Sight.UNLOADED) {
 			// Nothing to ask for: a path into a chunk that is not there is a path that cannot come. The
-			// episode speaks once and then waits for the chunk.
-			if (sightStep == FollowSight.Step.SPEAK) sayToOwner(FollowSight.UNSEEN_LINE);
+			// episode speaks once and then waits for the chunk. A return that is already owed has
+			// already said why he is out there, so it keeps the words to itself.
+			if (sightStep == FollowSight.Step.SPEAK && !returning) sayToOwner(FollowSight.UNSEEN_LINE);
 			return;
 		}
-		if (sightStep == FollowSight.Step.SPEAK) {
-			// He can reach the world's answer and it is "no": say it once, then keep trying inside the
-			// deadline and only sparsely after it.
-			sayToOwner(FollowSight.UNSEEN_LINE);
-			return;
-		}
-		if (sightStep == FollowSight.Step.GAVE_UP && this.tickCount - followRepathTick < FOLLOW_GAVE_UP_RETRY) {
-			// Past the deadline: quiet, and one attempt every three seconds so an owner who walks back
-			// into reach is followed without having to tell him anything.
+		if (!returning) {
+			if (sightStep == FollowSight.Step.SPEAK) {
+				// He can reach the world's answer and it is "no": say it once, then keep trying inside the
+				// deadline and only sparsely after it.
+				sayToOwner(FollowSight.UNSEEN_LINE);
+				return;
+			}
+			if (sightStep == FollowSight.Step.GAVE_UP
+					&& this.tickCount - followRepathTick < FOLLOW_GAVE_UP_RETRY) {
+				// Past the deadline: quiet, and one attempt every three seconds so an owner who walks back
+				// into reach is followed without having to tell him anything.
+				return;
+			}
+			if (this.tickCount - followRepathTick < FOLLOW_REPATH_INTERVAL) return;
+		} else if (!separationReturn.dueAttempt(this.tickCount)) {
+			// The return has its own quiet shape: one fresh aim every three seconds, the number the
+			// gave-up retry above already uses, so a way that does not exist is not hammered.
 			return;
 		}
 
 		if (recallIsWarranted(owner, distSq)) return;
-
-		if (this.tickCount - followRepathTick < FOLLOW_REPATH_INTERVAL) return;
 		followRepathTick = this.tickCount;
 
 		// You are above him: the pathfinder cannot plan up a ladder, so aim at the ladder itself and let
@@ -1909,6 +1962,76 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	/** The out-of-sight state, so a caller that has to report it can. */
 	public FollowSight.Step followSight() {
 		return followSight.last();
+	}
+
+	/** The separation return's state this tick, so a caller that has to report it can. */
+	public SeparationReturn.Step separationStep() {
+		return separationReturn.last();
+	}
+
+	/**
+	 * The one stated list of things that outrank coming back.
+	 *
+	 * <p>It is the 0.82.0 instinct order, in the order those instincts own his feet: <b>a retreat</b>
+	 * (it drives the navigation itself), <b>fire or another hazard on his body</b> (the escape is a
+	 * teleport, and a body that is burning has a nearer problem than distance), and <b>a fight</b> (his
+	 * own target, or a hostile that has chosen him or his owner — the same threat rule combat uses).
+	 * Nothing else is urgent. In particular "I am busy" is not: that is {@link #separationWork()} and it
+	 * produces at most a wait, never a reason to stay away.
+	 *
+	 * @return the reason in a word, or null when nothing urgent is running
+	 */
+	private String urgentBusiness() {
+		if (isRetreating()) return "a retreat";
+		if (this.isOnFire() || hazardOnBody() != null) return "fire";
+		if (this.getTarget() != null || engagingThreat() != null) return "a threat";
+		return null;
+	}
+
+	/**
+	 * What has his feet, from the return's point of view: an owner's plan first, an opportunity he chose
+	 * second, an action he was handed third.
+	 *
+	 * <p>The flag alone is not enough: an urgent owner order parks his own plan, so while that order runs
+	 * {@code initiativePlan} is still true about a plan that is not the one in flight. The id decides
+	 * which plan that is, exactly as the recorder's settlement does.
+	 */
+	private SeparationReturn.Work separationWork() {
+		TaskPlan running = tasks.plan();
+		if (running != null && !running.isFinished()) {
+			return initiativePlan && running.id() == initiativePlanId
+					? SeparationReturn.Work.OWN_CHOICE
+					: SeparationReturn.Work.OWNER_ORDER;
+		}
+		if (active != null || miningLease != null || pendingOutcome != null) {
+			return SeparationReturn.Work.OWNER_ORDER;
+		}
+		return SeparationReturn.Work.NONE;
+	}
+
+	/**
+	 * Drop the project he chose himself, and nothing else: an owner instruction waiting behind it still
+	 * runs, and the recorder counts the ending as his own plan cancelled rather than as an owner
+	 * interruption — nobody asked him to stop, the limit did.
+	 *
+	 * <p>The words belong to the separation episode ("i drifted too far, coming back"), which is said on
+	 * its own path; the narrator's generic ending for the plan is suppressed, because the generic ending
+	 * for a cancellation claims the owner asked for it.
+	 *
+	 * @return whether a project of his was actually dropped
+	 */
+	private boolean abandonOwnPlan(String reason) {
+		TaskPlan running = tasks.plan();
+		if (!initiativePlan || running == null || running.id() != initiativePlanId) return false;
+		long abandoned = initiativePlanId;
+		if (!tasks.abandon(reason)) return false;
+		autonomyMetrics.settled(abandoned, running.status(), System.currentTimeMillis());
+		initiativePlan = false;
+		initiativePlanId = 0L;
+		endingToldByMe = running.id();
+		Cobbie.LOGGER.info("Cobbie dropped his own project \"{}\" to come back to his owner",
+				running.request());
+		return true;
 	}
 
 	/**
@@ -2067,6 +2190,18 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		List<ActionIntent> steps = new ArrayList<>();
 		steps.add(exploreWalk(target));
 		if (centre.distSqr(target) > 16 && level().isLoaded(centre)) steps.add(exploreWalk(centre));
+
+		// When a project he chose is what asked for the wander, the walk is that project continued:
+		// appended to the same plan instead of started as a second one. The mark the separation return
+		// reads ("this is his own choice, it yields") therefore still applies to the far walk — the only
+		// candidate that legally takes him out past the limit — and the wander is not counted as an
+		// owner's order. An owner who typed "explore" gets the old shape: an order, which is finished.
+		TaskPlan running = tasks.plan();
+		if (running != null && !running.isFinished() && initiativePlan && running.id() == initiativePlanId) {
+			if (tasks.append("looking around a bit", steps) != null) return;
+			interruptedPlan = "looking around a bit";
+			return;
+		}
 		offerPlan("looking around a bit", steps);
 	}
 
