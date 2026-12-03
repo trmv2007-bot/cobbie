@@ -67,6 +67,11 @@ that differ, after the world closes. The nine classes that declared it: `CobbieA
   action is a promise, the words beat `doing=false`, and an honest reply is still not a promise.
 - `Terrain,WallRescue,Narration` 3 of 3; `Narration` 1 of 1 after the attribution fix; the leak pair
   before/after as above; `compileJava` and `compileGametestJava` clean.
+- All nine leak classes were re-run. Beyond the pair above,
+  `-PcobbieTests=AlreadyDone,Endings,Evidence,FollowProbe,Lifecycle,StalePlan,Unsat` → **7 passed, 0
+  failed of 7**, and the config they left was the config they found (building/crafting/containers on from
+  the preceding class, mining/exploration/collection unchanged) — the restore puts back the entry state,
+  not a default.
 
 ## Not done
 
