@@ -317,12 +317,13 @@ public final class CobbieBrain {
 			// enforced here instead: one repair call, and only on the failing path.
 			// -Dcobbie.repair=off turns it off, so the before and after can be measured under the
 			// same build flags instead of comparing today's run with yesterday's.
-			// The declaration is the trigger now; the phrase list only covers a reply that did not
-			// declare. The second model's objection to this feature was that a regex can turn a missing
-			// action into an unintended one — so the promise is something the model states about its own
-			// reply, and the regex is a fallback for older replies rather than the mechanism.
-			Boolean declared = plan.declaredAction();
-			boolean promised = declared != null ? declared : promisesAnAction(plan.answer());
+			// The declaration can add a promise the phrase list would miss; it cannot remove one. A
+			// reply that says "On it." while declaring doing=false is still a promise to the player,
+			// and 0.100.0's full suite caught exactly that shape on the zoom ask: a sentence spoken,
+			// no action, no repair. The second model's objection to a regex was that it can turn a
+			// missing action into an unintended one — so the repair is still one call, and only when
+			// the reply both has no action and claims one.
+			boolean promised = promisedAnAction(plan);
 			if (REPAIR_ENABLED && !plan.hasWorldAction() && promised) {
 				repair(sender, body, speakerId, name, text, plan, system, turns, user, server);
 				return;
@@ -369,6 +370,20 @@ public final class CobbieBrain {
 	}
 
 	/**
+	 * Whether a reply claims an action, judged from the plan rather than the sentence alone.
+	 *
+	 * <p>The model may declare whether it is doing something; that declaration can add a promise the
+	 * phrase list would miss ("consider it done"), but it can never remove one. The player reads the
+	 * sentence, not the flag, so a reply that says "On it." and declares {@code doing=false} is still a
+	 * promise — this is exactly the 0.100.0 full-suite failure: "cobbie zoom my map out with paper"
+	 * answered "On it." with no action and no repair, and the narration gate caught it.
+	 */
+	public static boolean promisedAnAction(ActionParser.ActionPlan plan) {
+		return plan != null
+				&& (Boolean.TRUE.equals(plan.declaredAction()) || promisesAnAction(plan.answer()));
+	}
+
+	/**
 	 * Ask once for the actions behind the sentence he already sent.
 	 *
 	 * <p>The second reply is parsed the same way as the first. If it carries actions, that plan is
@@ -402,11 +417,13 @@ public final class CobbieBrain {
 							deliver(sender, body, speakerId, name, said,
 									new ActionParser.ActionPlan(original.answer(), repaired.actions(), List.of()));
 						} else {
-							// He said he was doing something and no step came of it, twice. Delivering the claim
-							// unchanged is the silence this project exists to avoid, so he says what happened.
-							deliver(sender, body, speakerId, name, said, original);
-							sender.sendSystemMessage(cobbieSays(body,
-									"I could not turn that into a step — ask me again and I will try."));
+							// He said he was doing something and no step came of it, twice. The promise itself
+							// is the failure this repair exists to catch, so it is replaced rather than spoken:
+							// the player reads what happened, and the sentence carries no claim about an action
+							// (no "i will", no "-ing") for the narration gate to count as a broken promise.
+							deliver(sender, body, speakerId, name, said, new ActionParser.ActionPlan(
+									"i couldn't turn that into a step — tell me again in different words",
+									List.of(), List.of()));
 						}
 					});
 				}).exceptionally(ex -> {

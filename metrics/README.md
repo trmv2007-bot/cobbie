@@ -84,3 +84,28 @@ They mean different things and only the last is about the code.
 asserting the same five things. Its numbers are recorded in `metrics/gate-0.99.0.md` (the current
 gate) and `metrics/gate-0.92.0.md` (where it started). It measures the pipeline and never the model;
 every decision in it is recorded as `scripted`.
+
+## The final gate, and the 0.100.0 numbers
+
+The arc's gate is four runs, in this order, on the head being released. They are not interchangeable:
+the unit tier and the full in-game suite are the regression, the scripted gate is the pipeline, and the
+live pair is the model.
+
+| run | command | 0.100.0 result |
+| --- | --- | --- |
+| unit | `JAVA_HOME=C:/Users/rishi/jdk25 ./gradlew cleanTest test` | **455 tests / 53 classes / 0 failed / 6 skipped** (the six opt-in live checks) |
+| full in-game | `./gradlew runClientGameTest --no-build-cache --rerun-tasks` | registry **93 classes**; **91 passed, 2 failed of 93** in 46m 20s. The two reds are named in `docs/AUDIT.md`: `WallRescue` (a 600-tick quiet-brain bound expiring on a cold local load) and `Narration` (a model promise with no step, spoken by the repair fallback). Both were fixed and re-run green. |
+| scripted gate | `... -PcobbieTests=MetricsGate` | 5980 of 6000 ticks in 301 s; max separation 22 of 24 over 299 samples, 0 gaps; 2 of 2 hazards refused; `cobbie stay` in 1 tick; 8 questions in the soak (4 taken, 4 waited); every decision `by=scripted` |
+| live pair | `... -PcobbieTests=Chat,LiveDecision` with the model unloaded first | 2 of 2: `Chat ok (41545ms)`, `LiveDecision ok (74149ms)`, both through a genuine cold load |
+
+Rules that make those numbers mean something:
+
+- Quote the registry count from `CobbieGameTests` beside the summary. A green summary with fewer classes
+  than the registry is a failure, not a pass.
+- Run the in-game tier with `--no-build-cache --rerun-tasks`. A stale class is a false green.
+- Unload the model before the boot, take the `C:/Users/rishi/Agent/.gametest.lock` first, and never stop
+  a sibling thread's client or Gradle daemon while it is mid-run.
+- A brain-gated red is reported with what the model did: the request state, the elapsed time, the reply.
+  "Flaky" is not a classification.
+- The live sessions behind the last row are `live-model-0.100.0.md` and its journal; the scripted gate's
+  earlier records are `gate-0.99.0.md` and `gate-0.92.0.md`.

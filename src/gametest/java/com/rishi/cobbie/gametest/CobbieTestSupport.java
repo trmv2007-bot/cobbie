@@ -1,6 +1,7 @@
 package com.rishi.cobbie.gametest;
 
 import com.rishi.cobbie.brain.CobbieBrain;
+import com.rishi.cobbie.config.CobbieConfig;
 import com.rishi.cobbie.entity.CobbieEntities;
 import com.rishi.cobbie.entity.CobbieEntity;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
@@ -165,20 +166,89 @@ final class CobbieTestSupport {
     }
 
     /**
+     * The process-wide switch state, read before a class changes it so the class can put every value
+     * back where it found it.
+     *
+     * <p>The harness keeps one {@link CobbieConfig} for the whole run: a class that leaves exploration
+     * off changes the next class's world as surely as one that leaves it on, and a class that narrows
+     * the config for its own scene must not hand the narrowed world to its neighbours. Declare one in
+     * the try-with-resources that owns the world, before the world is created, and it closes after the
+     * world does:
+     *
+     * <pre>{@code
+     * try (CobbieTestSupport.Switches before = CobbieTestSupport.Switches.now();
+     *      TestSingleplayerContext world = CobbieTestSupport.createFlatWorld(...)) {
+     *     ...
+     * }
+     * }</pre>
+     */
+    static final class Switches implements AutoCloseable {
+        /** The names {@code /cobbie permit} takes, in the order the values are read back. */
+        private static final String[] PERMITS = {"mining", "building", "combat", "player_combat",
+                "exploration", "collection", "crafting", "containers", "ender_chest"};
+
+        private final boolean[] permits;
+        private final CobbieConfig.AutonomyMode autonomy;
+
+        private Switches(boolean[] permits, CobbieConfig.AutonomyMode autonomy) {
+            this.permits = permits;
+            this.autonomy = autonomy;
+        }
+
+        static Switches now() {
+            return new Switches(new boolean[]{
+                    CobbieConfig.isMiningAllowed(),
+                    CobbieConfig.isBuildingAllowed(),
+                    CobbieConfig.isCombatAllowed(),
+                    CobbieConfig.isPlayerCombatAllowed(),
+                    CobbieConfig.isExplorationAllowed(),
+                    CobbieConfig.isCollectionAllowed(),
+                    CobbieConfig.isCraftingAllowed(),
+                    CobbieConfig.isContainersAllowed(),
+                    CobbieConfig.isEnderChestAllowed()},
+                    CobbieConfig.getAutonomyMode());
+        }
+
+        /** Only what differs is written, so a class that changed nothing writes nothing. */
+        void restore() {
+            Switches now = now();
+            for (int i = 0; i < PERMITS.length; i++) {
+                if (now.permits[i] != permits[i]) {
+                    CobbieConfig.setPermission(PERMITS[i], permits[i] ? "on" : "off");
+                }
+            }
+            if (now.autonomy != autonomy) {
+                CobbieConfig.setAutonomyMode(autonomy.name());
+            }
+        }
+
+        @Override
+        public void close() {
+            restore();
+        }
+    }
+
+    /**
      * Wait until no model request is in flight anywhere in the process.
      *
      * <p>{@code CobbieBrain.inFlightCount()} is static and shared by every test class in one run, so
      * "he is not thinking" is only meaningful once the previous class's reply has landed — a request
      * started in the last world can still be running, and a fresh companion then looks like he is
      * thinking about a conversation from a world that no longer exists. Spawning waits on this, and so
-     * does the status tag's precondition. A hosted reply takes seconds; a local model takes longer, so
-     * the bound is generous on purpose. If it never drains, that is a stuck request, not a tag problem.
+     * does the status tag's precondition.
+     *
+     * <p>The bound is 2600 ticks (130 s at the harness's 20 ticks/s), not the 600 that a hosted reply
+     * needed. A cold {@code lfm2.5:8b} takes 32–42 s to answer its first request, and the client's own
+     * local-provider floor is 120 s; 600 ticks expired with one request in flight on the first quiet
+     * wait after a cold load, which is a bound that is wrong for the approved local model rather than a
+     * stuck request. The counter drains within that budget on this machine; if it does not, the request
+     * really is stuck and the message says so.
      */
     static void awaitQuietBrain(TestServerContext server) {
         try {
-            server.waitFor(s -> CobbieBrain.inFlightCount() == 0, 600);
+            server.waitFor(s -> CobbieBrain.inFlightCount() == 0, 2600);
         } catch (Throwable t) {
-            throw new AssertionError("A model request was still in flight after 600 ticks ("
+            throw new AssertionError("A model request was still in flight after 2600 ticks ("
                     + CobbieBrain.inFlightCount() + " outstanding); the counter never dropped back to zero, "
                     + "which is a stuck request and not a status-tag problem", t);
         }
