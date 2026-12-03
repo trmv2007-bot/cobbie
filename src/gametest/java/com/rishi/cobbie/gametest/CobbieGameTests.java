@@ -109,7 +109,8 @@ public final class CobbieGameTests implements FabricClientGameTest {
             new CobbieHungerTest(),
             new CobbieMemoryRecallTest(),
             new CobbieMemoryWorldTest(),
-            new CobbiePermissionTest());
+            new CobbiePermissionTest(),
+            new CobbieMetricsGateTest());
 
     @Override
     public void runTest(ClientGameTestContext context) {

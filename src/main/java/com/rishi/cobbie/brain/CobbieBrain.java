@@ -603,6 +603,18 @@ public final class CobbieBrain {
 			UUID ownerId = body.getOwner();
 			WorldMemory.learnFromOwner(body, ownerId, statement.subject(), statement.fact(),
 					statement.at(), statement.x(), statement.y(), statement.z());
+			com.rishi.cobbie.metrics.Metrics.preference(statement.subject()
+					+ (statement.fact().isBlank() ? "" : " " + statement.fact()));
+			// A sentence in the small vocabulary of prohibitions is said back as one, because "noted"
+			// over a rule he will actually follow is the only place the owner learns which it was.
+			com.rishi.cobbie.opportunity.OwnerVeto.Veto veto =
+					com.rishi.cobbie.opportunity.OwnerVeto.parse(statement.subject() + " "
+							+ statement.fact());
+			if (veto != null) {
+				sender.sendSystemMessage(cobbieSays(body, "noted — I will not " + veto.family()
+						+ (veto.target().isEmpty() ? "" : " " + veto.target()) + " unless you tell me to"));
+				return;
+			}
 			sender.sendSystemMessage(cobbieSays(body, statement.at()
 					? "noted where " + statement.subject() + " is"
 					: "noted: " + statement.subject()

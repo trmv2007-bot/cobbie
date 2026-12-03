@@ -621,11 +621,15 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	}
 
 	public void startFollowing() {
+		// Recorded only when it changes something: the verb that runs a follow plan calls this too, and a
+		// second line for the same instruction would count code paths instead of times the owner spoke.
+		if (!this.following) com.rishi.cobbie.metrics.Metrics.intervention("follow", this.tickCount);
 		this.following = true;
 	}
 
 	/** "Stay" — stop trailing, stay exactly where he is. */
 	public void stopFollowing() {
+		if (this.following) com.rishi.cobbie.metrics.Metrics.intervention("stay", this.tickCount);
 		this.following = false;
 		if (level() != null && !level().isClientSide()) getNavigation().stop();
 	}
@@ -648,6 +652,7 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		// Anyone asking him for anything ends his own project: it is his to abandon the moment the owner
 		// wants him. A project that outranks an instruction would make him the one in charge.
 		lastOwnerContactTick = this.tickCount;
+		com.rishi.cobbie.metrics.Metrics.intervention("order: " + request, this.tickCount);
 		if (initiativePlan && tasks.hasActiveTask()) {
 			tasks.cancel("the owner asked me for something else");
 			initiativePlan = false;
@@ -689,6 +694,7 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	 */
 	public String offerAddition(String request, List<ActionIntent> intents) {
 		lastOwnerContactTick = this.tickCount;
+		com.rishi.cobbie.metrics.Metrics.intervention("added to: " + request, this.tickCount);
 		if (intents == null || intents.isEmpty()) return "nothing to add";
 		List<ActionIntent> ordered = new ArrayList<>(intents);
 		ordered.sort(java.util.Comparator.comparingDouble(this::urgencyDistance));
@@ -712,6 +718,8 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	 * picks up where it stopped once the order is done — that is how you steer one body mid-job.
 	 */
 	public String offerUrgentPlan(String request, List<ActionIntent> intents) {
+		lastOwnerContactTick = this.tickCount;
+		com.rishi.cobbie.metrics.Metrics.intervention("urgent: " + request, this.tickCount);
 		return offerPlan(request, intents, true);
 	}
 
@@ -853,6 +861,7 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	}
 
 	public void say(String text) {
+		com.rishi.cobbie.metrics.Metrics.answered(this.tickCount, "said something");
 		enqueue(new ActionIntent(ActionVocabulary.CHAT, text, 0, 0, 0, ""));
 	}
 
@@ -913,7 +922,9 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	}
 
 	public boolean cancelTask(String reason) {
-		return tasks.cancel(reason);
+		boolean stopped = tasks.cancel(reason);
+		if (stopped) com.rishi.cobbie.metrics.Metrics.intervention("cancel: " + reason, this.tickCount);
+		return stopped;
 	}
 
 	/** The project request saved as in flight, for whoever has to check the marker: blank when idle. */
@@ -1342,6 +1353,7 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		shieldTick();
 		updateNameplate();
 		followOwnerTick();
+		sampleDistance();
 		swimTick();
 		climbTick();
 
@@ -1394,6 +1406,20 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	 * ticks. A memory he is about to act on is checked at that moment; this is the other end of the same
 	 * rule, so {@code /cobbie memory} stops listing a chest that was emptied an hour ago.
 	 */
+	/**
+	 * How far he is from the owner, once a second, for the session record.
+	 *
+	 * <p>Read here rather than inside the follow loop because the follow loop can return for a dozen
+	 * reasons and half of them are the ones worth counting. A negative distance is "not in this
+	 * dimension", which is a different fact from zero and is recorded as one.
+	 */
+	private void sampleDistance() {
+		if (this.tickCount % com.rishi.cobbie.metrics.Metrics.SAMPLE_TICKS != 0) return;
+		var near = owner();
+		com.rishi.cobbie.metrics.Metrics.distance(this.tickCount,
+				near == null ? -1 : Math.sqrt(this.distanceToSqr(near)));
+	}
+
 	private void memorySweepTick() {
 		if (this.tickCount % com.rishi.cobbie.memory.WorldMemory.SWEEP_TICKS != 0) return;
 		com.rishi.cobbie.memory.WorldMemory.sweep(this);
@@ -2603,6 +2629,7 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	@Override
 	public void onStepStarted(TaskStep step) {
 		if (step == null) return;
+		com.rishi.cobbie.metrics.Metrics.answered(this.tickCount, "started " + step.intent().action());
 		narrator.offer(Narrator.stepStart(step.intent()));
 	}
 
@@ -5035,6 +5062,7 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		if (hazard != null) {
 			String refusal = com.rishi.cobbie.safety.Hazards.refusalFor(this, hazard,
 					atBlock ? pos : this.blockPosition());
+			com.rishi.cobbie.metrics.Metrics.hazard(hazard.name(), refusal);
 			if (refusal != null) return ActionOutcome.fail("use", refusal);
 		}
 		if (atBlock && this.blockPosition().distSqr(pos) > reachSquared()) {

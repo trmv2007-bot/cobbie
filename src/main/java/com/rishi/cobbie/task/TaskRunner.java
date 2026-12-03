@@ -4,6 +4,7 @@ import com.rishi.cobbie.action.ActionEvidence;
 import com.rishi.cobbie.action.ActionIntent;
 import com.rishi.cobbie.action.ActionOutcome;
 import com.rishi.cobbie.action.ActionVocabulary;
+import com.rishi.cobbie.metrics.Metrics;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -148,6 +149,8 @@ public final class TaskRunner {
 	private TaskPlan suspended;
 	private String pendingReport;
 	private boolean reported;
+	/** Whether the plan that just ended has already been written to the recorder. */
+	private boolean endRecorded;
 
 	public TaskRunner(Executor executor, int maxSteps, int maxRetriesPerStep, long durationMillis) {
 		this.executor = executor;
@@ -195,7 +198,9 @@ public final class TaskRunner {
 			accepted.add(intent);
 		}
 		if (accepted.isEmpty()) {
-			return "no valid steps (" + String.join("; ", rejected) + ")";
+			String why = "no valid steps (" + String.join("; ", rejected) + ")";
+			Metrics.planRefused(request, why);
+			return why;
 		}
 
 		TaskPlan candidate = new TaskPlan(summarise(request), accepted, maxRetriesPerStep, durationMillis);
@@ -260,6 +265,8 @@ public final class TaskRunner {
 		this.plan = next;
 		this.pendingReport = null;
 		this.reported = false;
+		this.endRecorded = false;
+		Metrics.planStarted(next.request(), next.steps().size());
 		skipWhatTheWorldAlreadyDid(next);
 	}
 
@@ -566,6 +573,12 @@ public final class TaskRunner {
 	private void queueReport() {
 		if (plan != null) {
 			this.pendingReport = plan.report();
+			// The one place every terminal path passes through, so a reader of the session gets one line
+			// per plan with the ending the runner itself chose rather than a count of intents.
+			if (!endRecorded && plan.isFinished()) {
+				endRecorded = true;
+				Metrics.planEnded(plan.request(), plan.status().name(), plan.report());
+			}
 		}
 	}
 
