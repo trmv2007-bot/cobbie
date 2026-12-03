@@ -684,6 +684,13 @@ public final class CobbieBrain {
 				body.say("staying here");
 			}
 			case "collect" -> body.enqueue(new ActionIntent(ActionVocabulary.COLLECT, "", 0, 0, 0, ""));
+			case "fetch" -> {
+				// Urgent: "bring me 16 iron" is for now, not a job queued behind a project. One step,
+				// and the count is checked against the owner's own bag before it is claimed.
+				String refusal = body.offerUrgentPlan("bring " + hit.target(),
+						List.of(new ActionIntent(ActionVocabulary.FETCH, hit.target(), 0, 0, 0, hit.data())));
+				if (refusal != null) sender.sendSystemMessage(cobbieSays(body, refusal));
+			}
 			case "bag" -> sender.sendSystemMessage(cobbieSays(body, "I am carrying: " + body.describeInventory()));
 			case "drop" -> {
 				// Urgent: whatever he was doing is parked and resumes afterwards, not thrown away.

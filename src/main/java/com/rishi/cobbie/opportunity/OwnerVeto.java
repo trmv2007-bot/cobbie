@@ -45,6 +45,7 @@ import java.util.UUID;
  *   <tr><td>{@code collect} / {@code take} / {@code pick up}</td><td>{@code REPLENISH} that walks to an item</td></tr>
  *   <tr><td>{@code hunt} / {@code kill}</td><td>{@code REPLENISH} that swings at an animal</td></tr>
  *   <tr><td>{@code farm}</td><td>{@code FARM}</td></tr>
+ *   <tr><td>{@code fetch} / {@code bring}</td><td>{@code HELP} that fetches — the item named, or any</td></tr>
  * </table>
  */
 public final class OwnerVeto {
@@ -90,7 +91,11 @@ public final class OwnerVeto {
             java.util.Map.entry("farm", "farm"),
             java.util.Map.entry("farming", "farm"),
             java.util.Map.entry("harvest", "farm"),
-            java.util.Map.entry("harvesting", "farm"));
+            java.util.Map.entry("harvesting", "farm"),
+            java.util.Map.entry("fetch", "fetch"),
+            java.util.Map.entry("fetching", "fetch"),
+            java.util.Map.entry("bring", "fetch"),
+            java.util.Map.entry("bringing", "fetch"));
 
     /** The words that make a sentence a prohibition rather than a wish. */
     private static final List<String> NEGATIONS = List.of("never ", "don't ", "dont ", "do not ", "stop ");
@@ -266,6 +271,7 @@ public final class OwnerVeto {
             case "collect" -> o.kind() == Opportunity.Kind.REPLENISH && hasStep(o, ActionVocabulary.COLLECT);
             case "hunt" -> o.kind() == Opportunity.Kind.REPLENISH && hasStep(o, ActionVocabulary.ATTACK);
             case "farm" -> o.kind() == Opportunity.Kind.FARM;
+            case "fetch" -> o.kind() == Opportunity.Kind.HELP && hasStep(o, ActionVocabulary.FETCH);
             default -> false;
         };
     }

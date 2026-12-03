@@ -397,6 +397,9 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	/** The batch in the brewing stand, while it is brewing. */
 	private Brew brew;
 
+	/** The errand in flight: going for something, bringing it back, or handing it over. */
+	private Fetch fetch;
+
 	/**
 	 * One resolved chain being worked through, tick by tick.
 	 *
@@ -1602,6 +1605,7 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 				case ActionVocabulary.DROP -> "dropping";
 				case ActionVocabulary.EQUIP -> "gearing up";
 				case ActionVocabulary.GIVE -> "handing over";
+				case ActionVocabulary.FETCH -> "fetching";
 				case ActionVocabulary.EXPLORE -> "exploring";
 				case ActionVocabulary.CRAFT -> "crafting";
 				default -> "busy";
@@ -2329,6 +2333,7 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 			case ActionVocabulary.CRAFT -> startCraft(intent);
 			case ActionVocabulary.SMELT -> startSmelt(intent);
 			case ActionVocabulary.TAKE -> startTake(intent);
+			case ActionVocabulary.FETCH -> startFetch(intent);
 			case ActionVocabulary.PUT -> startPut(intent);
 			case ActionVocabulary.USE -> startUse(intent);
 			case ActionVocabulary.REPAIR -> repairFromBag(intent);
@@ -2374,6 +2379,7 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		huntedName = null;
 		active = null;
 		brew = null;
+		fetch = null;
 		activeTarget = null;
 		workTarget = null;
 		navigatingForAction = false;
@@ -2477,6 +2483,7 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		if (ActionVocabulary.ATTACK.equals(verb)) return attackTick();
 		if (ActionVocabulary.CRAFT.equals(verb) || ActionVocabulary.SMELT.equals(verb)) return workTick();
 		if (ActionVocabulary.BREW.equals(verb)) return brewTick();
+		if (ActionVocabulary.FETCH.equals(verb)) return fetchTick();
 
 		// Loud, for the same reason performNow's default is: something is in flight and nobody wrote down what
 		// finishing it looks like. Answering "done" here is the tail of the same lie as answering "arrived" —
@@ -2513,6 +2520,9 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 				clearActive();
 				yield outcome;
 			}
+			// An errand is several walks and one transfer, so arriving is never the end of it: it tells
+			// the errand what this leg was for, and the tick loop decides what happens now.
+			case ActionVocabulary.FETCH -> fetchArrived();
 			case ActionVocabulary.PUT -> {
 				ActionOutcome outcome = putInto(work, active);
 				clearActive();
@@ -3356,7 +3366,7 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 			ItemStack stack = inventory.getItem(i);
 			if (stack.isEmpty()) continue;
 			if (matchesItem(wanted, stack)) {
-				gift = stack.copyWithCount(1);
+				gift = stack.copy();
 			}
 		}
 		if (gift.isEmpty()) {
@@ -3364,26 +3374,16 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		}
 
 		String id = itemId(gift);
-		// Named before the hand-over: add() empties the stack it is given, and a count taken afterwards
-		// asks about minecraft:air and reads zero every time — which failed a give that had worked.
-		net.minecraft.world.item.Item given = gift.getItem();
-		int yoursBefore = carrying(owner, given);
-		if (!consumeItem(id, 1)) return ActionOutcome.fail("give", "I could not let go of the " + id);
-		if (!owner.getInventory().add(gift)) {
-			addItem(gift);
-			return ActionOutcome.fail("give", "your bag is full, so I kept the " + id);
-		}
-		// The hand-over is read off your bag, not off add()'s answer: until 0.80.0 "the inventory took it"
-		// was the whole proof, and a gift that merged into nothing would still have been reported given.
-		int yoursNow = carrying(owner, given);
-		if (yoursNow != yoursBefore + 1) {
-			// Not a failure of the hand-over so much as a count he cannot reconcile — and a gift he cannot
-			// confirm is not a gift he reports as given.
-			return ActionOutcome.fail("give", "your bag should hold " + (yoursBefore + 1) + " " + id
-					+ " now and it says " + yoursNow);
-		}
-		return ActionOutcome.ok("give", "gave you 1 " + id,
-				ActionEvidence.world("your bag went from " + yoursBefore + " to " + yoursNow + " " + id));
+		// One item unless the intent says how many; a hand-over of sixteen reads the owner's bag once,
+		// where sixteen single hand-overs would read it sixteen times and say the same thing sixteen
+		// times. The transfer and its proof are shared with `fetch`.
+		int count = quantity(intent.data(), 64, 1);
+		Handed handed = moveToOwner(gift, count);
+		if (!handed.ok()) return ActionOutcome.fail("give", handed.refusal());
+		if (handed.delivered() <= 0) return ActionOutcome.fail("give", "your bag is full, so I kept the " + id);
+		return ActionOutcome.ok("give", "gave you " + handed.delivered() + " " + id,
+				ActionEvidence.world("your bag went from " + handed.yoursBefore() + " to "
+						+ handed.yoursNow() + " " + id));
 	}
 
 	/**
@@ -3948,6 +3948,541 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 				+ " in the " + Containers.nameOf(serverLevel, pos),
 				ActionEvidence.world("my bag shrank by exactly the " + moved + " that went into the "
 						+ Containers.nameOf(serverLevel, pos) + " at " + describe(pos)));
+	}
+
+	// ---- fetching: what he remembers, then what he can see ----
+
+	/** How far he looks for a container he can see, in blocks. The hazard radius, for the same reason. */
+	private static final int FETCH_LOOK_RADIUS = 16;
+	/** How many containers one errand will open before it gives up looking. */
+	private static final int FETCH_MAX_LOOKS = 3;
+	/** How long one errand may take, walking included. Two minutes. */
+	private static final int FETCH_DEADLINE_TICKS = 2400;
+	/** How many times he will re-aim at an owner who walked off while he was fetching. */
+	private static final int FETCH_MAX_RETURNS = 6;
+	/** The most he will fetch in one go: four stacks, and more than a bag's worth of one thing. */
+	private static final int FETCH_MAX = 256;
+	/** How far he will walk to a container he remembers: far enough for home, not an expedition. */
+	private static final int FETCH_WALK_LIMIT = 64;
+	/** How many candidates a "which one did you mean" may name. */
+	private static final int FETCH_MAX_OPTIONS = 4;
+
+	/**
+	 * One errand: the thing the owner asked for, and the places it could come from.
+	 *
+	 * <p>The item is not always known when the errand starts, and that is deliberate. "Bring me 16 iron"
+	 * has six honest readings until something in the world says which — so the words travel with the
+	 * errand and the first container he opens is what turns them into an item. A registry-wide guess
+	 * happens only when there is no container to look in at all, and an ambiguous guess is a question,
+	 * never a pick.
+	 */
+	private static final class Fetch {
+		final String words;
+		final int wanted;
+		String item;
+		final java.util.ArrayDeque<BlockPos> look = new java.util.ArrayDeque<>();
+		java.util.List<String> possible = java.util.List.of();
+		/** The container this leg is walking to; null on the way back to the owner. */
+		BlockPos legTo;
+		/** A container he has arrived at and not yet emptied into his bag. */
+		BlockPos at;
+		boolean returning;
+		boolean atOwner;
+		boolean firstPlaceRemembered;
+		int checked;
+		int taken;
+		int returns;
+		int deadline;
+		String chestName = "";
+		String shortOf = "";
+
+		Fetch(String words, int wanted) {
+			this.words = words;
+			this.wanted = wanted;
+		}
+	}
+
+	/**
+	 * "Bring me 16 iron": work out where it is, go there, take it, walk back, and put it in your hands.
+	 *
+	 * <p>One verb rather than a plan of walk-take-walk-give, because the claim the owner is owed is a
+	 * count: a four-step plan can lose its middle and still report a delivery, and the only honest
+	 * ending is "16 went into your bag" or "that chest had 5, here they are". Every stage is work he
+	 * already has — the same navigation, the same verified {@code take}, the same hand-over the
+	 * {@code give} verb uses — and each one is read back before the next starts.
+	 */
+	private ActionOutcome startFetch(ActionIntent intent) {
+		if (!(level() instanceof ServerLevel serverLevel)) return ActionOutcome.fail("fetch", "no server world");
+		String words = intent.target() == null ? "" : intent.target().trim();
+		if (words.isEmpty()) return ActionOutcome.fail("fetch", "tell me what to bring you");
+		int wanted = quantity(intent.data(), FETCH_MAX, 1);
+
+		Fetch fetch = new Fetch(words, wanted);
+		fetch.deadline = this.tickCount + FETCH_DEADLINE_TICKS;
+
+		// His bag settles the errand on its own only when it holds the whole ask. Otherwise the errand
+		// is to go and look, and his bag is one more place the thing could come from.
+		com.rishi.cobbie.action.ItemWords.Result inBag =
+				com.rishi.cobbie.action.ItemWords.resolve(words, carriedByItem().keySet());
+		if (inBag.ok() && countItem(inBag.id()) >= wanted) {
+			fetch.item = inBag.id();
+			fetch.returning = true;
+			return holdFetch(intent, fetch);
+		}
+
+		String why = planFetchLook(fetch, serverLevel);
+		if (why != null) return ActionOutcome.fail("fetch", why);
+		return holdFetch(intent, fetch);
+	}
+
+	/** Take the errand onto the tick loop: the step stays in flight until the count is settled. */
+	private ActionOutcome holdFetch(ActionIntent intent, Fetch fetch) {
+		this.fetch = fetch;
+		this.active = intent;
+		activeDeadlineTick = this.tickCount + STEP_DEADLINE_TICKS;
+		return null;
+	}
+
+	/**
+	 * What the words mean and where to look: what he remembers, then what he can see.
+	 *
+	 * <p>The names the words are matched against are the game's — his bag's item ids and the ids a
+	 * remembered container's fact names — so "iron" is unambiguous exactly when the only iron thing he
+	 * knows about is the ingot in a box. A word that matches several names at once is left unresolved
+	 * rather than guessed: the first container he opens will say which one it was, and if none does he
+	 * asks. Nothing here reads a container; that happens when he is standing at it.
+	 *
+	 * @return the sentence to say when the errand cannot even be planned, else null
+	 */
+	private String planFetchLook(Fetch fetch, ServerLevel level) {
+		UUID ownerId = getOwner();
+		BlockPos feet = blockPosition();
+		String dimension = level.dimension().identifier().toString();
+
+		java.util.Map<BlockPos, String> remembered = new java.util.LinkedHashMap<>();
+		if (ownerId != null) {
+			try {
+				for (com.rishi.cobbie.memory.OperationalMemory.Entry entry
+						: com.rishi.cobbie.memory.OperationalMemory.entries(ownerId)) {
+					if (entry.kind() != com.rishi.cobbie.memory.OperationalMemory.Kind.CONTAINER) continue;
+					if (!entry.at() || !dimension.equals(entry.dimension())) continue;
+					remembered.put(new BlockPos(entry.x(), entry.y(), entry.z()), entry.fact());
+				}
+			} catch (Throwable unreadable) {
+				// A note book that will not open is not a reason to refuse the errand: the containers he
+				// can see are still his to look in.
+			}
+		}
+
+		java.util.List<String> registryIds = new java.util.ArrayList<>();
+		BuiltInRegistries.ITEM.keySet().forEach(id -> registryIds.add(id.toString()));
+
+		java.util.Set<String> known = new java.util.LinkedHashSet<>(carriedByItem().keySet());
+		for (String fact : remembered.values()) known.addAll(
+				com.rishi.cobbie.action.ItemWords.idsNamedIn(fact, registryIds));
+		com.rishi.cobbie.action.ItemWords.Result match =
+				com.rishi.cobbie.action.ItemWords.resolve(fetch.words, known);
+		if (match.ok()) {
+			fetch.item = match.id();
+		} else {
+			fetch.possible = match.candidates();
+		}
+
+		// Remembered boxes that name the thing first; then the others he remembers, because a fact only
+		// names three kinds; then the containers in front of him. Nearest first inside each group.
+		java.util.List<BlockPos> naming = new java.util.ArrayList<>();
+		java.util.List<BlockPos> otherRemembered = new java.util.ArrayList<>();
+		for (java.util.Map.Entry<BlockPos, String> entry : remembered.entrySet()) {
+			boolean namesIt = fetch.item != null && !com.rishi.cobbie.action.ItemWords
+					.idsNamedIn(entry.getValue(), java.util.List.of(fetch.item)).isEmpty();
+			(namesIt ? naming : otherRemembered).add(entry.getKey());
+		}
+		java.util.Comparator<BlockPos> byDistance = java.util.Comparator.comparingDouble(feet::distSqr);
+		naming.sort(byDistance);
+		otherRemembered.sort(byDistance);
+		java.util.List<BlockPos> places = new java.util.ArrayList<>(naming);
+		places.addAll(otherRemembered);
+		java.util.List<BlockPos> visible = visibleContainers(level, feet);
+		for (BlockPos near : visible) {
+			if (!places.contains(near)) places.add(near);
+		}
+		for (BlockPos place : places) {
+			if (fetch.look.size() >= FETCH_MAX_LOOKS) break;
+			if (feet.distSqr(place) > (double) FETCH_WALK_LIMIT * FETCH_WALK_LIMIT) continue;
+			if (fetch.look.isEmpty()) fetch.firstPlaceRemembered = remembered.containsKey(place);
+			fetch.look.addLast(place);
+		}
+
+		// Nothing to look in: the registry is the only thing left to ask, and its answer is a name, not
+		// a way to get the thing — which the ending says.
+		if (fetch.item == null && fetch.look.isEmpty()) {
+			com.rishi.cobbie.action.ItemWords.Result anywhere =
+					com.rishi.cobbie.action.ItemWords.resolve(fetch.words, registryIds);
+			if (anywhere.ok()) {
+				fetch.item = anywhere.id();
+			} else if (anywhere.ambiguous()) {
+				return fetchQuestion(fetch.words, anywhere.candidates());
+			} else {
+				return "there is nothing I know of called " + fetch.words;
+			}
+		}
+
+		if (fetch.item != null && (countItem(fetch.item) >= fetch.wanted
+				|| (countItem(fetch.item) > 0 && fetch.look.isEmpty()))) {
+			fetch.returning = true;
+		}
+		return null;
+	}
+
+	/** The containers in front of him, decided by the game's own block entities, nearest first. */
+	private java.util.List<BlockPos> visibleContainers(ServerLevel level, BlockPos feet) {
+		java.util.List<BlockPos> found = new java.util.ArrayList<>();
+		for (BlockPos pos : BlockPos.betweenClosed(
+				feet.offset(-FETCH_LOOK_RADIUS, -4, -FETCH_LOOK_RADIUS),
+				feet.offset(FETCH_LOOK_RADIUS, 4, FETCH_LOOK_RADIUS))) {
+			if (!level.isLoaded(pos)) continue;
+			if (!(level.getBlockEntity(pos) instanceof Container)) continue;
+			found.add(pos.immutable());
+		}
+		found.sort(java.util.Comparator
+				.comparingDouble((BlockPos p) -> feet.distSqr(p))
+				.thenComparingInt(BlockPos::getY));
+		return found;
+	}
+
+	/**
+	 * Whether an errand for this item could start right now: he carries some, or a container he remembers
+	 * names it and is close enough to walk to.
+	 *
+	 * <p>Asked by the assessor before it offers to fetch, so an offer is never made about a thing he has
+	 * no lead on. It is deliberately the stricter half of the fetch's own search: a box he can merely
+	 * <i>see</i> is worth opening when the owner asked, and is not a reason to volunteer.
+	 */
+	public boolean fetchCouldStart(String itemId) {
+		try {
+			if (itemId == null || itemId.isBlank()) return false;
+			if (countItem(itemId) > 0) return true;
+			if (!(level() instanceof ServerLevel serverLevel)) return false;
+			UUID ownerId = getOwner();
+			if (ownerId == null) return false;
+			String dimension = serverLevel.dimension().identifier().toString();
+			BlockPos feet = blockPosition();
+			for (com.rishi.cobbie.memory.OperationalMemory.Entry entry
+					: com.rishi.cobbie.memory.OperationalMemory.entries(ownerId)) {
+				if (entry.kind() != com.rishi.cobbie.memory.OperationalMemory.Kind.CONTAINER) continue;
+				if (!entry.at() || !dimension.equals(entry.dimension())) continue;
+				BlockPos pos = new BlockPos(entry.x(), entry.y(), entry.z());
+				if (feet.distSqr(pos) > (double) FETCH_WALK_LIMIT * FETCH_WALK_LIMIT) continue;
+				if (!com.rishi.cobbie.action.ItemWords.idsNamedIn(entry.fact(), List.of(itemId)).isEmpty()) {
+					return true;
+				}
+			}
+			return false;
+		} catch (Throwable unreadable) {
+			return false;
+		}
+	}
+
+	/** "more than one thing is called iron — did you mean iron ingot, raw iron?" */
+	private static String fetchQuestion(String words, java.util.List<String> candidates) {
+		java.util.List<String> shown = new java.util.ArrayList<>();
+		for (String id : candidates) {
+			if (shown.size() >= FETCH_MAX_OPTIONS) break;
+			shown.add(com.rishi.cobbie.action.ItemWords.path(id).replace('_', ' '));
+		}
+		return "more than one thing I know of is called " + words + " — did you mean "
+				+ String.join(", ", shown) + "?";
+	}
+
+	/** Reached where he was walking: a container to open, or the owner to give to. */
+	private ActionOutcome fetchArrived() {
+		Fetch job = this.fetch;
+		if (job == null) return ActionOutcome.fail("fetch", "i lost track of what you asked for");
+		if (job.legTo != null) {
+			job.at = job.legTo;
+			job.legTo = null;
+		} else {
+			job.atOwner = true;
+		}
+		return null;
+	}
+
+	/** One tick of the errand, whenever he is not walking somewhere for it. */
+	private ActionOutcome fetchTick() {
+		Fetch job = this.fetch;
+		if (job == null) {
+			interrupt();
+			return ActionOutcome.fail("fetch", "i lost track of what you asked for");
+		}
+		if (this.tickCount > job.deadline) {
+			return endFetch(ActionOutcome.fail("fetch", holdingLine(job, "it was taking too long")));
+		}
+		if (job.atOwner) {
+			job.atOwner = false;
+			return endFetch(handOverFetch(job));
+		}
+		if (job.returning) return endFetch(startReturnLeg(job));
+		if (job.at != null) {
+			BlockPos place = job.at;
+			job.at = null;
+			return endFetch(emptyIntoBag(job, place));
+		}
+		BlockPos next = job.look.pollFirst();
+		if (next != null) return startLookLeg(job, next);
+		return endFetch(finishFetch(job));
+	}
+
+	/**
+	 * The errand is over: forget it and let go of the step.
+	 *
+	 * <p>Every ending goes through here because the alternative is the failure that made a companion
+	 * unusable once already — an in-flight verb left on the body, so every later instruction answers
+	 * "still busy with fetch" and only a reload cures it. A null outcome means the errand is still
+	 * running and nothing is let go.
+	 */
+	private ActionOutcome endFetch(ActionOutcome outcome) {
+		if (outcome == null) return null;
+		this.fetch = null;
+		clearActive();
+		return outcome;
+	}
+
+	/** Walk to a container, or open it now when it is already in reach. */
+	private ActionOutcome startLookLeg(Fetch job, BlockPos container) {
+		if (!(level() instanceof ServerLevel serverLevel)) return ActionOutcome.fail("fetch", "no server world");
+		if (!serverLevel.isLoaded(container)) return null;
+		if (Containers.resolve(serverLevel, container, owner(), CobbieConfig.isEnderChestAllowed()) == null) {
+			return null;
+		}
+		if (this.blockPosition().distSqr(container) <= reachSquared()) {
+			job.at = container;
+			return null;
+		}
+		BlockPos stand = standingSpotNear(container);
+		if (stand == null) return null;
+		job.legTo = container;
+		beginWalking(active, stand, stand);
+		return null;
+	}
+
+	/**
+	 * Open the container he is standing at, and move what he came for into his bag.
+	 *
+	 * <p>This is the moment a remembered fact meets the world. What the words mean is decided from the
+	 * slots in front of him when it is still undecided, the take is the same verified transfer the
+	 * {@code take} verb uses (its whole proof is that his bag grew by exactly what left), and a box that
+	 * has nothing is walked away from rather than reported as a failure of the errand.
+	 */
+	private ActionOutcome emptyIntoBag(Fetch job, BlockPos place) {
+		if (!CobbieConfig.isContainersAllowed()) {
+			return ActionOutcome.fail("fetch", "I am not allowed to open containers — /cobbie permit containers on");
+		}
+		if (!(level() instanceof ServerLevel serverLevel)) return ActionOutcome.fail("fetch", "no server world");
+		Container container = Containers.resolve(serverLevel, place, owner(), CobbieConfig.isEnderChestAllowed());
+		if (container == null) return nextOrFinish(job);
+		job.checked++;
+		job.chestName = Containers.nameOf(serverLevel, place);
+
+		if (job.item == null) {
+			java.util.Set<String> seen = new java.util.LinkedHashSet<>(carriedByItem().keySet());
+			for (int i = 0; i < container.getContainerSize(); i++) {
+				ItemStack stack = container.getItem(i);
+				if (!stack.isEmpty()) seen.add(itemId(stack));
+			}
+			com.rishi.cobbie.action.ItemWords.Result match =
+					com.rishi.cobbie.action.ItemWords.resolve(job.words, seen);
+			if (match.ambiguous()) {
+				return ActionOutcome.fail("fetch", fetchQuestion(job.words, match.candidates()));
+			}
+			if (!match.ok()) return nextOrFinish(job);
+			job.item = match.id();
+		}
+
+		int need = job.wanted - countItem(job.item);
+		int moved = 0;
+		while (need > 0) {
+			int before = countItem(job.item);
+			ActionOutcome outcome = takeFrom(place, new ActionIntent(ActionVocabulary.TAKE, job.item,
+					place.getX(), place.getY(), place.getZ(), String.valueOf(Math.min(need, 64))));
+			if (!outcome.success()) break;
+			int got = countItem(job.item) - before;
+			if (got <= 0) break;
+			moved += got;
+			need -= got;
+		}
+		job.taken += moved;
+		if (need > 0 && Containers.count(container, job.item) > 0) job.shortOf = "my bag filled up";
+		return nextOrFinish(job);
+	}
+
+	/** Enough in the bag, another place to look, or the end of the errand. */
+	private ActionOutcome nextOrFinish(Fetch job) {
+		if (job.item != null && countItem(job.item) >= job.wanted) return beginReturn(job);
+		if (!job.look.isEmpty()) return null;
+		if (job.item != null && countItem(job.item) > 0) return beginReturn(job);
+		return finishFetch(job);
+	}
+
+	private ActionOutcome beginReturn(Fetch job) {
+		job.returning = true;
+		return startReturnLeg(job);
+	}
+
+	/** Walk back to wherever the owner is now, re-aiming a bounded number of times. */
+	private ActionOutcome startReturnLeg(Fetch job) {
+		ServerPlayer owner = owner();
+		if (owner == null) {
+			return ActionOutcome.fail("fetch", holdingLine(job, "I cannot see you right now"));
+		}
+		double reach = Math.max(2.0, CobbieConfig.getInteractionReach());
+		if (this.distanceToSqr(owner) <= reach * reach) return handOverFetch(job);
+		if (job.returns >= FETCH_MAX_RETURNS) {
+			return ActionOutcome.fail("fetch", holdingLine(job, "I could not get back to you"));
+		}
+		job.returns++;
+		BlockPos to = owner.blockPosition();
+		if (!BodySpace.fits(this::solidAt, to.getX(), to.getY(), to.getZ())) {
+			BlockPos stand = standingSpotNear(to);
+			if (stand == null) {
+				return ActionOutcome.fail("fetch", holdingLine(job, "there is nowhere for me to stand by you"));
+			}
+			to = stand;
+		}
+		job.legTo = null;
+		job.atOwner = false;
+		beginWalking(active, to, to);
+		return null;
+	}
+
+	/** Hand over what he has, and say the count — including when it is short of the ask. */
+	private ActionOutcome handOverFetch(Fetch job) {
+		if (job.item == null) return ActionOutcome.fail("fetch", "i never worked out what you meant");
+		int carried = countItem(job.item);
+		if (carried <= 0) return ActionOutcome.fail("fetch", nothingLine(job));
+		ItemStack sample = sampleOf(job.item);
+		if (sample.isEmpty()) return ActionOutcome.fail("fetch", "there is no item called " + job.item);
+		String name = spokenName(sample);
+		int n = Math.min(job.wanted, carried);
+		Handed handed = moveToOwner(sample, n);
+		if (!handed.ok() || handed.delivered() <= 0) {
+			return ActionOutcome.fail("fetch", handed.refusal() == null
+					? "your bag would not take any " + name : handed.refusal());
+		}
+		int delivered = handed.delivered();
+		String summary;
+		if (delivered >= job.wanted) {
+			summary = "brought you " + delivered + " " + name;
+		} else if (job.shortOf.isBlank()) {
+			summary = "only " + delivered + " of the " + job.wanted + " " + name + " I found — here they are";
+		} else {
+			summary = job.shortOf + " at " + delivered + " of the " + job.wanted + " " + name
+					+ " — here they are";
+		}
+		return ActionOutcome.ok("fetch", summary, ActionEvidence.world(
+				"your bag went from " + handed.yoursBefore() + " to " + handed.yoursNow() + " " + name
+						+ ", mine went from " + handed.mineBefore() + " to " + handed.mineNow()
+						+ (job.taken > 0
+							? ", and the " + job.chestName + " I took them from is " + job.taken + " lighter"
+							: "")));
+	}
+
+	/** Nothing came of it: say which of the honest reasons it was. */
+	private ActionOutcome finishFetch(Fetch job) {
+		if (job.item == null) {
+			if (!job.possible.isEmpty()) return ActionOutcome.fail("fetch", fetchQuestion(job.words, job.possible));
+			return ActionOutcome.fail("fetch", job.checked > 0
+					? "I looked in the " + job.chestName + " and there is nothing like " + job.words + " in it"
+					: "there is nothing I know of called " + job.words);
+		}
+		return ActionOutcome.fail("fetch", nothingLine(job));
+	}
+
+	/** The line for a box that does not have it, in the words the owner needs: memory, or just seen. */
+	private String nothingLine(Fetch job) {
+		String name = spokenName(sampleOf(job.item));
+		if (job.checked > 0 && !job.chestName.isBlank()) {
+			return (job.firstPlaceRemembered ? "the " + job.chestName + " I remembered" : "the " + job.chestName)
+					+ " has no " + name + " in it any more";
+		}
+		return "I have no " + name + " and I do not know where any is";
+	}
+
+	/** An errand that ends with goods still in his bag says so rather than opening his hand. */
+	private String holdingLine(Fetch job, String why) {
+		int carried = job.item == null ? 0 : countItem(job.item);
+		if (carried <= 0) return why + " and I have nothing to give you";
+		return why + ", so I am holding the " + carried + " " + spokenName(sampleOf(job.item));
+	}
+
+	/** The game's own name for an item, as a person says it. */
+	private static String spokenName(ItemStack stack) {
+		if (stack == null || stack.isEmpty()) return "thing";
+		return stack.getHoverName().getString().toLowerCase(java.util.Locale.ROOT);
+	}
+
+	/** The two sides of a hand-over, read back afterwards: what left his bag and what the owner gained. */
+	private record Handed(int delivered, int yoursBefore, int yoursNow, int mineBefore, int mineNow,
+			String refusal) {
+		boolean ok() {
+			return refusal == null;
+		}
+	}
+
+	/**
+	 * Move items from his bag into the owner's inventory and read both sides.
+	 *
+	 * <p>The proof is the owner's own count, not {@code add()}'s answer: until 0.80.0 a gift that merged
+	 * into nothing was still reported given. What does not fit goes back in his bag — a gift that vanishes
+	 * is worse than a gift refused.
+	 */
+	private Handed moveToOwner(ItemStack sample, int count) {
+		ServerPlayer owner = owner();
+		if (owner == null) return new Handed(0, 0, 0, 0, 0, "I cannot see you right now");
+		if (sample == null || sample.isEmpty()) return new Handed(0, 0, 0, 0, 0, "I have nothing to give you");
+		String id = itemId(sample);
+		int mineBefore = countItem(id);
+		if (mineBefore <= 0) return new Handed(0, 0, 0, 0, 0, "I have no " + id);
+		int n = Math.min(Math.max(1, count), mineBefore);
+		int yoursBefore = carrying(owner, sample.getItem());
+		if (!consumeItem(id, n)) {
+			return new Handed(0, yoursBefore, yoursBefore, mineBefore, mineBefore, "I could not let go of the " + id);
+		}
+		ItemStack gift = sample.copyWithCount(n);
+		owner.getInventory().add(gift);
+		int refused = gift.getCount();
+		if (refused > 0) {
+			if (!addItem(gift)) {
+				net.minecraft.world.entity.item.ItemEntity pile = new net.minecraft.world.entity.item.ItemEntity(
+						level(), getX(), getY() + 0.4, getZ(), gift);
+				pile.setDefaultPickUpDelay();
+				if (!level().addFreshEntity(pile)) {
+					addItem(gift);
+					Cobbie.LOGGER.warn("Cobbie could not hand back {} {} and the world would not take it",
+							refused, id);
+				}
+			}
+			return new Handed(0, yoursBefore, carrying(owner, sample.getItem()), mineBefore, countItem(id),
+					"your bag is full, so I kept the " + id);
+		}
+		int yoursNow = carrying(owner, sample.getItem());
+		int mineNow = countItem(id);
+		if (yoursNow != yoursBefore + n) {
+			return new Handed(0, yoursBefore, yoursNow, mineBefore, mineNow,
+					"your bag should hold " + (yoursBefore + n) + " " + id + " now and it says " + yoursNow);
+		}
+		return new Handed(n, yoursBefore, yoursNow, mineBefore, mineNow, null);
+	}
+
+	/** A number written into "data", clamped; the fallback when there is no number in it. */
+	private static int quantity(String data, int max, int fallback) {
+		if (data == null || data.isBlank()) return fallback;
+		String digits = data.replaceAll("[^0-9]", "");
+		if (digits.isEmpty()) return fallback;
+		try {
+			return Math.max(1, Math.min(max, Integer.parseInt(digits)));
+		} catch (NumberFormatException e) {
+			return fallback;
+		}
 	}
 
 	/**

@@ -501,6 +501,10 @@ public final class CobbieConfig {
 			case "explore" -> explorationAllowed && autonomyMode != AutonomyMode.OFF;
 			case "collect" -> collectionAllowed;
 			case "craft", "smelt", "take", "put" -> craftingAllowed || containersAllowed;
+			// Fetching ends in handing something over, which is always his to do; the half that opens a
+			// container is refused by the take itself, where the reason the owner needs to hear is the
+			// permission they switched off, not a verb they never named.
+			case "fetch" -> true;
 			// Mending and dyeing are crafting: they are a grid of his own things, not a station.
 			case "repair", "dye", "enchant", "anvil", "smith", "grind", "weave", "map" -> craftingAllowed;
 			// Brewing is a station job like smelting: a stand in the world he puts things into.
