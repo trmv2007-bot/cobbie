@@ -1,6 +1,12 @@
 package com.rishi.cobbie.metrics;
 
 import com.rishi.cobbie.Cobbie;
+import com.rishi.cobbie.action.ActionVocabulary;
+import com.rishi.cobbie.config.CobbieConfig;
+import com.rishi.cobbie.opportunity.Opportunity;
+import com.rishi.cobbie.opportunity.OpportunitySelector;
+import com.rishi.cobbie.opportunity.Shortlist;
+import com.rishi.cobbie.task.TaskPlan;
 import net.fabricmc.loader.api.FabricLoader;
 
 import java.io.IOException;
@@ -9,8 +15,11 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.EnumMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 
 /**
  * The session's instrument: one line per event, and the totals a person can read afterwards.
@@ -37,11 +46,38 @@ import java.util.Locale;
  * line per tick is not an instrument, it is a flood. Distance is sampled every
  * {@link #SAMPLE_TICKS} and written every {@link #DISTANCE_LINE_TICKS}; a gap past the limit is an event
  * with a start and an end, because that is the thing a person actually cares about.
+ *
+ * <p><b>One recorder, two views.</b> {@link Companion} is the per-companion half: the counters that
+ * belong to one body, including the plan-id accounting that keeps a foreign report from closing a
+ * project, and the activity breakdown {@code /cobbie metrics autonomy} prints. It used to be a second
+ * class ({@code AutonomyMetrics}) in the opportunity package, so the same cancellation was written to
+ * two recorders and the two could disagree about what a session was. The fields moved here unchanged;
+ * only their owner did. The session totals answer "was this session useful", the companion view answers
+ * "how is this companion doing right now", and both now read from one instrument.
  */
 public final class Metrics {
 
-    /** How far he may be from the owner before it counts as a separation. The gate asserts against it. */
-    public static final int SEPARATION_LIMIT = 24;
+    /**
+     * A test's separation limit, so the recorder's arithmetic does not depend on a config file.
+     * Zero means the configured limit is in force. Set through {@link #pinSeparationLimit(int)} and
+     * cleared by {@link #reset()}, exactly like {@link #setFileForTesting(Path)}.
+     */
+    private static int pinnedSeparationLimit;
+
+    /**
+     * How far he may be from the owner before it counts as a separation. The default and the config
+     * key live in {@link CobbieConfig}; this class only asks. A test may pin a number instead.
+     */
+    private static int separationLimit() {
+        return pinnedSeparationLimit > 0 ? pinnedSeparationLimit : CobbieConfig.getSeparationLimitBlocks();
+    }
+
+    /** Pin the separation limit for this test. Package-private: production reads the config. */
+    static void pinSeparationLimit(int blocks) {
+        synchronized (LOCK) {
+            pinnedSeparationLimit = Math.max(1, blocks);
+        }
+    }
 
     /** How often distance is read. Twenty ticks is one second, and costs one square-root a second. */
     public static final int SAMPLE_TICKS = 20;
@@ -121,6 +157,7 @@ public final class Metrics {
     public static void reset() {
         synchronized (LOCK) {
             rotate();
+            written.clear();
             offered = 0;
             chosen = 0;
             waits = 0;
@@ -154,6 +191,7 @@ public final class Metrics {
             answerTicks = 0;
             worstAnswerTicks = -1;
             answerMisses = 0;
+            pinnedSeparationLimit = 0;
         }
     }
 
@@ -315,7 +353,8 @@ public final class Metrics {
             lastSampleTick = tick;
             distanceSamples++;
             if (blocks > maxDistance) maxDistance = blocks;
-            boolean past = blocks > SEPARATION_LIMIT;
+            int limit = separationLimit();
+            boolean past = blocks > limit;
             boolean inGap = gapStartTick >= 0;
             if (past) {
                 if (blocks > gapPeak) gapPeak = (int) Math.round(blocks);
@@ -328,7 +367,7 @@ public final class Metrics {
                 gapsPastLimit++;
                 if (length > longestGapTicks) longestGapTicks = length;
                 if (gapPeak > peakGapDistance) peakGapDistance = gapPeak;
-                lineAt(tick, "gap end length=" + length + " peak=" + gapPeak + " limit=" + SEPARATION_LIMIT);
+                lineAt(tick, "gap end length=" + length + " peak=" + gapPeak + " limit=" + limit);
                 gapStartTick = -1;
                 gapPeak = -1;
             }
@@ -373,7 +412,7 @@ public final class Metrics {
                     + "t), " + answerMisses + " late");
             out.add("Hazards: " + hazardsTried + " attempted, " + hazardsRefused + " refused by the guard");
             out.add("Separation: max " + (maxDistance < 0 ? "-" : Math.round(maxDistance) + " blocks")
-                    + " (limit " + SEPARATION_LIMIT + "), " + gapsPastLimit + " gap(s) past it, longest "
+                    + " (limit " + separationLimit() + "), " + gapsPastLimit + " gap(s) past it, longest "
                     + longestGapTicks + "t, peak " + (peakGapDistance < 0 ? "-" : peakGapDistance + " blocks")
                     + ", " + distanceSamples + " sample(s)");
             out.add("Preferences: " + preferences + " noted, " + vetoes + " candidate(s) removed for one");
@@ -492,6 +531,214 @@ public final class Metrics {
             } catch (Throwable notRunning) {
                 return null;
             }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // The per-companion view
+    // ------------------------------------------------------------------
+
+    /**
+     * One companion's own session: what it was offered, what it started, and how that plan ended.
+     *
+     * <p>This is the second view of the same instrument, not a second instrument. It lives on the body
+     * it measures, so a reload starts it at zero — the answer to "how is he doing right now" must not
+     * carry numbers from a body that no longer exists. A plan settles only by its own id: a report from
+     * a plan that was never the active one here cannot close this companion's project, which is the
+     * property {@code AutonomyMetrics} existed for and the reason this view is kept separate from the
+     * session counters rather than folded into them.
+     *
+     * <p>Nothing here writes a {@code [metrics]} line. The session recorder writes one line per event;
+     * the companion view is arithmetic over the same events, kept in memory for
+     * {@code /cobbie metrics autonomy}. Adding a line per activity counter would turn a five-minute
+     * session into a flood without adding a fact the session already records.
+     */
+    public static final class Companion {
+
+        public enum Activity {
+            HUNT, COLLECT, TIDY, GATHER, RETURN, PROTECT, FIGHT, FARM, BUILD, HELP, FIND, INTERACT, TRADE, OTHER;
+
+            public String label() {
+                return name().toLowerCase(Locale.ROOT);
+            }
+        }
+
+        public record ActivityCounts(int offered, int chosen, int started, int completed,
+                int failed, int cancelled, int expired) {
+            ActivityCounts offer() {
+                return new ActivityCounts(offered + 1, chosen, started, completed, failed, cancelled, expired);
+            }
+
+            ActivityCounts choose() {
+                return new ActivityCounts(offered, chosen + 1, started, completed, failed, cancelled, expired);
+            }
+
+            ActivityCounts start() {
+                return new ActivityCounts(offered, chosen, started + 1, completed, failed, cancelled, expired);
+            }
+
+            ActivityCounts finish(TaskPlan.Status status) {
+                return switch (status) {
+                    case COMPLETED -> new ActivityCounts(offered, chosen, started, completed + 1, failed, cancelled, expired);
+                    case FAILED -> new ActivityCounts(offered, chosen, started, completed, failed + 1, cancelled, expired);
+                    case CANCELLED -> new ActivityCounts(offered, chosen, started, completed, failed, cancelled + 1, expired);
+                    case EXPIRED -> new ActivityCounts(offered, chosen, started, completed, failed, cancelled, expired + 1);
+                    default -> this;
+                };
+            }
+        }
+
+        public record Snapshot(long startedAtMillis, long elapsedMillis, int offerCycles, int nothingOffered,
+                int choices, int waits, int rejected, int refusedStarts, int started, int completed, int failed,
+                int cancelled, int expired, int ownerInterruptions, long activeMillis,
+                Map<Activity, ActivityCounts> activities) {
+            public Snapshot {
+                EnumMap<Activity, ActivityCounts> copy = new EnumMap<>(Activity.class);
+                for (Activity activity : Activity.values()) {
+                    copy.put(activity, activities == null ? new ActivityCounts(0, 0, 0, 0, 0, 0, 0)
+                            : activities.getOrDefault(activity, new ActivityCounts(0, 0, 0, 0, 0, 0, 0)));
+                }
+                activities = Collections.unmodifiableMap(copy);
+            }
+
+            public double completionRate() {
+                return started == 0 ? 0.0 : completed / (double) started;
+            }
+
+            public double waitRate() {
+                int decisions = choices + waits + rejected;
+                return decisions == 0 ? 0.0 : (waits + rejected) / (double) decisions;
+            }
+
+            public double ownerInterruptionRate() {
+                return started == 0 ? 0.0 : ownerInterruptions / (double) started;
+            }
+
+            public double activePresenceRate() {
+                return elapsedMillis <= 0 ? 0.0 : activeMillis / (double) elapsedMillis;
+            }
+        }
+
+        private final long startedAtMillis;
+        private final EnumMap<Activity, ActivityCounts> activities = new EnumMap<>(Activity.class);
+        private int offerCycles;
+        private int nothingOffered;
+        private int choices;
+        private int waits;
+        private int rejected;
+        private int refusedStarts;
+        private int started;
+        private int completed;
+        private int failed;
+        private int cancelled;
+        private int expired;
+        private int ownerInterruptions;
+        private long activeMillis;
+        private long activePlanId;
+        private Activity activeActivity;
+        private long activeStartedAtMillis;
+
+        public Companion() {
+            this(System.currentTimeMillis());
+        }
+
+        public Companion(long startedAtMillis) {
+            this.startedAtMillis = startedAtMillis;
+            for (Activity activity : Activity.values()) {
+                activities.put(activity, new ActivityCounts(0, 0, 0, 0, 0, 0, 0));
+            }
+        }
+
+        public static Activity classify(Opportunity opportunity) {
+            if (opportunity == null) return Activity.OTHER;
+            return switch (opportunity.kind()) {
+                case RETURN -> Activity.RETURN;
+                case PROTECT -> Activity.PROTECT;
+                case FIGHT -> Activity.FIGHT;
+                case FARM -> Activity.FARM;
+                case BUILD -> Activity.BUILD;
+                case HELP -> Activity.HELP;
+                case FIND -> Activity.FIND;
+                case INTERACT -> Activity.INTERACT;
+                case TRADE -> Activity.TRADE;
+                case MINE -> opportunity.request().startsWith("clearing the rubble") ? Activity.TIDY : Activity.GATHER;
+                case REPLENISH -> opportunity.steps().stream()
+                        .anyMatch(step -> ActionVocabulary.ATTACK.equals(step.action())) ? Activity.HUNT : Activity.COLLECT;
+                default -> Activity.OTHER;
+            };
+        }
+
+        public void offered(Shortlist shortlist, long nowMillis) {
+            if (shortlist == null || shortlist.isEmpty()) return;
+            offerCycles++;
+            for (Opportunity opportunity : shortlist.items()) {
+                Activity activity = classify(opportunity);
+                activities.put(activity, activities.get(activity).offer());
+            }
+        }
+
+        public void nothingOffered(long nowMillis) {
+            nothingOffered++;
+        }
+
+        public void chosen(Opportunity opportunity, long nowMillis) {
+            choices++;
+            Activity activity = classify(opportunity);
+            activities.put(activity, activities.get(activity).choose());
+        }
+
+        public void waited(OpportunitySelector.Origin origin, long nowMillis) {
+            if (origin == OpportunitySelector.Origin.MODEL_REJECTED) waits++;
+            else rejected++;
+        }
+
+        public void refusedStart(long nowMillis) {
+            refusedStarts++;
+        }
+
+        public void started(long planId, Activity activity, long nowMillis) {
+            if (planId <= 0 || activePlanId != 0) return;
+            activePlanId = planId;
+            activeActivity = activity == null ? Activity.OTHER : activity;
+            activeStartedAtMillis = nowMillis;
+            started++;
+            activities.put(activeActivity, activities.get(activeActivity).start());
+        }
+
+        public void settled(long planId, TaskPlan.Status status, long nowMillis) {
+            finish(planId, status, nowMillis, false);
+        }
+
+        public void ownerInterrupted(long planId, long nowMillis) {
+            finish(planId, TaskPlan.Status.CANCELLED, nowMillis, true);
+        }
+
+        public Snapshot snapshot(long nowMillis) {
+            long inFlight = activePlanId == 0 ? 0L : Math.max(0L, nowMillis - activeStartedAtMillis);
+            return new Snapshot(startedAtMillis, Math.max(0L, nowMillis - startedAtMillis), offerCycles,
+                    nothingOffered, choices, waits, rejected, refusedStarts, started, completed, failed, cancelled,
+                    expired, ownerInterruptions, activeMillis + inFlight, activities);
+        }
+
+        private void finish(long planId, TaskPlan.Status status, long nowMillis, boolean ownerInterrupted) {
+            if (planId <= 0 || planId != activePlanId || status == null) return;
+            if (status != TaskPlan.Status.COMPLETED && status != TaskPlan.Status.FAILED
+                    && status != TaskPlan.Status.CANCELLED && status != TaskPlan.Status.EXPIRED) return;
+            activeMillis += Math.max(0L, nowMillis - activeStartedAtMillis);
+            Activity activity = activeActivity;
+            activePlanId = 0;
+            activeActivity = null;
+            activeStartedAtMillis = 0L;
+            activities.put(activity, activities.get(activity).finish(status));
+            switch (status) {
+                case COMPLETED -> completed++;
+                case FAILED -> failed++;
+                case CANCELLED -> cancelled++;
+                case EXPIRED -> expired++;
+                default -> {
+                }
+            }
+            if (ownerInterrupted) ownerInterruptions++;
         }
     }
 

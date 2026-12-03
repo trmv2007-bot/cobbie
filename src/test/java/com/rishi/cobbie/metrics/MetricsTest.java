@@ -19,9 +19,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class MetricsTest {
 
+    /** The published limit, pinned so the recorder's arithmetic does not read a config file. */
+    private static final int LIMIT = 24;
+
     @BeforeEach
     void fresh() {
         Metrics.reset();
+        Metrics.pinSeparationLimit(LIMIT);
     }
 
     @AfterEach
@@ -78,22 +82,34 @@ class MetricsTest {
     void aGapPastTheLimitIsOneEventWithADuration() {
         // Sampled every SAMPLE_TICKS ticks: five samples past the limit then back inside it.
         for (int i = 0; i <= 5; i++) {
-            Metrics.distance(1000 + i * Metrics.SAMPLE_TICKS, Metrics.SEPARATION_LIMIT + 10);
+            Metrics.distance(1000 + i * Metrics.SAMPLE_TICKS, LIMIT + 10);
         }
         assertEquals(0, Metrics.gapsPastLimit(), "the gap is still open, so it is not finished");
         Metrics.distance(1000 + 6 * Metrics.SAMPLE_TICKS, 3);
         assertEquals(1, Metrics.gapsPastLimit());
         assertEquals(6 * Metrics.SAMPLE_TICKS, longestGapInReport(),
                 "the gap runs from the first sample past the limit to the first one back inside it");
-        assertEquals(Metrics.SEPARATION_LIMIT + 10, Metrics.maxDistance(), 0.001);
+        assertEquals(LIMIT + 10, Metrics.maxDistance(), 0.001);
     }
 
     @Test
     void aGapStillOpenWhenTheSessionEndsIsNotCountedAsClosed() {
-        Metrics.distance(500, Metrics.SEPARATION_LIMIT + 4);
-        Metrics.distance(520, Metrics.SEPARATION_LIMIT + 4);
+        Metrics.distance(500, LIMIT + 4);
+        Metrics.distance(520, LIMIT + 4);
         assertEquals(0, Metrics.gapsPastLimit());
         assertTrue(Metrics.summary().contains("gaps=0"), Metrics.summary());
+    }
+
+    @Test
+    void theSeparationLimitIsTheConfiguredOneNotAConstant() {
+        Metrics.pinSeparationLimit(40);
+        Metrics.distance(100, 39);
+        Metrics.distance(200, 41);
+        Metrics.distance(220, 5);
+        assertEquals(1, Metrics.gapsPastLimit(), "41 blocks is past a 40-block limit");
+        assertEquals(41, Metrics.maxDistance(), 0.001);
+        assertTrue(Metrics.report().stream().anyMatch(l -> l.contains("(limit 40)")),
+                "the report must name the limit in force: " + Metrics.report());
     }
 
     @Test

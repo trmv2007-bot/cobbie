@@ -68,6 +68,9 @@ public final class CobbiePermissionTest implements FabricClientGameTest {
             CobbieTestSupport.permit(server, "combat", true);
             CobbieTestSupport.permit(server, "collection", true);
             CobbieTestSupport.permit(server, "building", true);
+            // The tidying case reads the mining switch, and this class is selected on its own often
+            // enough that it must set every switch it reads instead of inheriting one from an earlier class.
+            CobbieTestSupport.permit(server, "mining", true);
             // His own cycle stands down: every decision here is either injected or asked directly, and a
             // plan starting underneath an assertion is the flakiest thing in this suite.
             CobbieTestSupport.command(server, "cobbie autonomy assistive");

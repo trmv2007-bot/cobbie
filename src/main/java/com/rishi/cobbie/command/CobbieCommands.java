@@ -13,7 +13,7 @@ import com.rishi.cobbie.entity.CobbieEntity;
 import com.rishi.cobbie.memory.CobbieMemory;
 import com.rishi.cobbie.memory.OperationalMemory;
 import com.rishi.cobbie.memory.WorldMemory;
-import com.rishi.cobbie.opportunity.AutonomyMetrics;
+import com.rishi.cobbie.metrics.Metrics;
 import com.rishi.cobbie.skill.Skill;
 import com.rishi.cobbie.skill.SkillRegistry;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
@@ -36,7 +36,7 @@ import java.util.Locale;
  *       collection, crafting, containers, ender_chest (persisted; re-checked at execution time, not just
  *       when a reply is parsed)</li>
  *   <li>{@code autonomy <off|assistive|creative>}</li>
- *   <li>{@code metrics} — this companion's autonomy session counters and activity breakdown</li>
+ *   <li>{@code metrics} — the session totals, or {@code metrics autonomy} for the companion's own view</li>
  *   <li>{@code skills [list|on|off|delete]} and {@code memory [show|clear]}</li>
  *   <li>{@code reload} — re-read config/cobbie.json without restarting the game</li>
  * </ul>
@@ -146,7 +146,7 @@ public final class CobbieCommands {
 	 */
 	private static int metrics(CommandContext<CommandSourceStack> ctx) {
 		reply(ctx, "§fCobbie, this session:");
-		for (String line : com.rishi.cobbie.metrics.Metrics.report()) {
+		for (String line : Metrics.report()) {
 			reply(ctx, "  §f" + line);
 		}
 		return 1;
@@ -154,20 +154,20 @@ public final class CobbieCommands {
 
 	/** Start counting from now: a person reading a session wants their session, not the last one. */
 	private static int resetMetrics(CommandContext<CommandSourceStack> ctx) {
-		com.rishi.cobbie.metrics.Metrics.reset();
-		reply(ctx, "§fCounting from now. " + com.rishi.cobbie.metrics.Metrics.sessionFile());
+		Metrics.reset();
+		reply(ctx, "§fCounting from now. " + Metrics.sessionFile());
 		return 1;
 	}
 
 	/**
-	 * The companion's own counters, since it spawned: a different question from {@code /cobbie metrics},
-	 * which is the world-scoped session recorder. This one lives on the entity, keeps its own plan-id
-	 * accounting, and resets when he is reloaded.
+	 * The companion's own counters, since it spawned: the second view of the same recorder that writes
+	 * the session totals. This one lives on the entity, keeps its own plan-id accounting, and resets
+	 * when he is reloaded; {@code /cobbie metrics} answers for the world session instead.
 	 */
 	private static int autonomyMetrics(CommandContext<CommandSourceStack> ctx) {
 		CobbieEntity cobbie = requireCompanion(ctx);
 		if (cobbie == null) return 0;
-		AutonomyMetrics.Snapshot snapshot = cobbie.autonomyMetrics().snapshot(System.currentTimeMillis());
+		Metrics.Companion.Snapshot snapshot = cobbie.autonomyMetrics().snapshot(System.currentTimeMillis());
 		reply(ctx, "§fAutonomy metrics — since this companion spawned");
 		reply(ctx, String.format(Locale.ROOT, "§f  Time: %s · Plan time: %s (%.1f%%)",
 				duration(snapshot.elapsedMillis()), duration(snapshot.activeMillis()),
@@ -185,8 +185,8 @@ public final class CobbieCommands {
 				snapshot.completionRate() * 100.0, snapshot.waitRate() * 100.0,
 				snapshot.ownerInterruptionRate() * 100.0));
 		StringBuilder activities = new StringBuilder();
-		for (AutonomyMetrics.Activity activity : AutonomyMetrics.Activity.values()) {
-			AutonomyMetrics.ActivityCounts counts = snapshot.activities().get(activity);
+		for (Metrics.Companion.Activity activity : Metrics.Companion.Activity.values()) {
+			Metrics.Companion.ActivityCounts counts = snapshot.activities().get(activity);
 			if (counts.offered() + counts.chosen() + counts.started() + counts.completed()
 					+ counts.failed() + counts.cancelled() + counts.expired() == 0) continue;
 			if (activities.length() > 0) activities.append(" · ");
