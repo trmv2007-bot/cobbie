@@ -399,7 +399,20 @@ public final class CobbieConfig {
 
 	private static void applyToBrain() {
 		CobbieBrain.configure(llmBaseUrl, llmModel, llmApiKey, llmProvider, temperature, maxTokens,
-				connectTimeoutSeconds, readTimeoutSeconds, maxRetries);
+				connectTimeoutSeconds, readTimeoutFor(llmProvider, readTimeoutSeconds), maxRetries);
+	}
+
+	/**
+	 * A local model's first request includes loading it onto the card. Measured on this machine:
+	 * {@code lfm2.5:8b} took 32.4 s to load beside a running client, and the 30 s default read timeout
+	 * turned that first chat into "the AI took too long to answer" while the model was ready a moment
+	 * later. A hosted endpoint pays no such load, so its configured timeout is left alone; a local one
+	 * gets a floor it can actually meet.
+	 */
+	static int readTimeoutFor(String provider, int configured) {
+		int seconds = Math.max(5, configured);
+		if (provider != null && provider.startsWith("openai")) return seconds;
+		return Math.max(120, seconds);
 	}
 
 	/** Never prints the key itself, only whether one is present. */
