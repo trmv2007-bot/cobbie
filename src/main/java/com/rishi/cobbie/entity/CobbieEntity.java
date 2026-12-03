@@ -6740,9 +6740,23 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	LivingEntity findThreatToDefendAgainst() {
 		if (!CobbieConfig.isCombatAllowed()) return null;
 		List<LivingEntity> around = level().getEntitiesOfClass(LivingEntity.class,
-				new AABB(this.blockPosition()).inflate(16.0),
+				new AABB(this.blockPosition()).inflate(threatRange()),
 				e -> e.isAlive() && isThreat(e) && threatTier(e) <= 1 && this.hasLineOfSight(e));
 		return realThreat(around);
+	}
+
+	/**
+	 * How far away a threat is worth acting on.
+	 *
+	 * <p>This is the attack verb's own scan ({@code max(8, navigation_range)}) and not a number of its
+	 * own, because the promise and the first step have to agree: the assessor offers a {@code protect}
+	 * only after this read returns something, the defensive goal takes its target from the same read, and
+	 * the attack verb then looks for its target over this radius. They used to differ — the offer scanned
+	 * sixteen blocks and the verb twenty-four — so the owner could be hit by something seventeen blocks
+	 * away that both the shortlist and the defence goal called "not here".
+	 */
+	public static int threatRange() {
+		return Math.max(8, CobbieConfig.getNavigationRange());
 	}
 
 	/**

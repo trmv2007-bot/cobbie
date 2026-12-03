@@ -125,6 +125,23 @@ class OpportunitySelectorTest {
 	}
 
 	@Test
+	void theDeckCarriesWhatWaitingCostsAndSaysWhatTheWordMeans() {
+		Opportunity urgent = new Opportunity(null, Opportunity.Kind.PROTECT,
+				"a Zombie 1 blocks from you, coming for you", "someone stops it", List.of(), 140,
+				Opportunity.Risk.MEDIUM, Opportunity.Urgency.NOW, 3, List.of("it dies"), "fighting it",
+				List.of(new ActionIntent(ActionVocabulary.ATTACK, "minecraft:zombie", 0, 64, 0, "")));
+		List<OpportunitySelector.Card> cards =
+				List.of(new OpportunitySelector.Card("abc2", urgent));
+		String line = OpportunitySelector.bounded(cards.get(0));
+		assertTrue(line.contains("urgency now"), line);
+		String prompt = OpportunitySelector.userPrompt(OpportunitySelector.Style.OPAQUE, null, cards);
+		assertTrue(prompt.contains("urgency is what waiting costs"), prompt);
+		assertTrue(prompt.contains("later = nothing changes"), prompt);
+		// The legend defines the field and asks for nothing: the choice stays the model's.
+		assertFalse(prompt.toLowerCase(java.util.Locale.ROOT).contains("choose the most urgent"), prompt);
+	}
+
+	@Test
 	void anEmptyShortlistCannotBeAnsweredAtAll() {
 		OpportunitySelector.Decision d = OpportunitySelector.parse(Shortlist.assemble(List.of()),
 				"{\"choice\":\"op-1\"}");

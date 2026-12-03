@@ -9,6 +9,8 @@ import com.rishi.cobbie.brain.CobbieBrain;
 import com.rishi.cobbie.brain.LlmClient;
 import com.rishi.cobbie.entity.CobbieEntity;
 import com.rishi.cobbie.presence.ActionTiming;
+import com.rishi.cobbie.presence.ThreatWatch;
+import net.minecraft.world.entity.LivingEntity;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -434,6 +436,7 @@ public final class OpportunitySelector {
 				+ " | needs: " + (o.requires().isEmpty() ? "nothing" : words(String.join(", ", o.requires()), 6))
 				+ " | " + Math.max(1, o.estimatedTicks() / 20) + "s"
 				+ " | risk " + o.risk().label()
+				+ " | urgency " + o.urgency().label()
 				+ " | owner " + ownerWord(o.ownerRelevance())
 				+ " | cancels if: " + (o.cancelsOn().isEmpty()
 						? "anything changes" : words(String.join("; ", o.cancelsOn()), 10));
@@ -525,6 +528,10 @@ public final class OpportunitySelector {
 		StringBuilder sb = new StringBuilder(900);
 		sb.append("Where things stand: ").append(sceneLine(cobbie)).append("\n\n");
 		sb.append("THINGS YOU COULD START RIGHT NOW (alternatives, not a ranking):").append('\n');
+		// The meaning of the one field a reader cannot guess. A definition, not an instruction: it says
+		// what each word stands for and leaves the choice where it was.
+		sb.append("urgency is what waiting costs: now = something is being hurt this second, soon = it")
+				.append(" gets worse within seconds, later = nothing changes.").append('\n');
 		for (Card card : cards) sb.append(bounded(card)).append('\n');
 		sb.append("The order of this list is not a ranking. The ids are labels, not numbers.");
 		if (style == Style.SCORECARD) {
@@ -604,12 +611,22 @@ public final class OpportunitySelector {
 		} else {
 			sb.append(", your owner is ").append((int) Math.sqrt(cobbie.distanceToSqr(owner))).append(" blocks away");
 		}
-		sb.append(", ").append(switch (cobbie.threatsNear(16)) {
-			case 1 -> "something hostile is coming for you or me";
+		sb.append(", ").append(switch (cobbie.threatsNear(CobbieEntity.threatRange())) {
+			case 1 -> "something hostile is coming for you or your owner";
 			case 2 -> "something hostile is in sight";
-			case 3 -> "something hostile is coming and something else is in sight";
+			case 3 -> "something hostile is coming for you or your owner, and something else is in sight";
 			default -> "nothing hostile in sight";
 		});
+		// A threat that has chosen the owner is a fact about them, not about the space around him: the
+		// owner can be hit while every hostile is further off than his own scan, and a header that only
+		// counts what is near him would say "nothing hostile" through it.
+		LivingEntity onOwner = cobbie.closingOnOwner(ThreatWatch.REACH);
+		if (onOwner != null) {
+			String what = onOwner.getName().getString().toLowerCase(Locale.ROOT);
+			sb.append(cobbie.threatsNear(CobbieEntity.threatRange()) == 0
+					? ", a " + what + " is on your owner right now"
+					: ", and a " + what + " is on your owner right now");
+		}
 		sb.append(", carrying ").append(cobbie.carriedSummary()).append('.');
 		return sb.toString();
 	}

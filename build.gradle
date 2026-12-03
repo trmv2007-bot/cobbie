@@ -127,6 +127,12 @@ tasks.matching { it.name == "runClientGameTest" }.configureEach { t ->
 	if (repair) {
 		t.jvmArgs "-Dcobbie.repair=${repair}"
 	}
+	// A live session is named in its journal ("before" / "after"), because the same measurement class
+	// is run twice on two worklists and the two runs have to be tellable apart in one file.
+	def session = findProperty("cobbieSession")
+	if (session) {
+		t.jvmArgs "-Dcobbie.session=${session}"
+	}
 	// 0.17.0: the suite talks to a real model. Let the surrounding environment supply one without any
 	// key reaching a file: the same COBBIE_* variables the mod reads at runtime.
 	if (t instanceof JavaExec) {
