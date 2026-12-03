@@ -53,7 +53,8 @@ public record Situation(int ownerBucket, int healthBucket, int foodBucket, int t
 		int healthBucket = (int) Math.round(14.0 * Math.max(0.0, Math.min(1.0, health)));
 		int foodBucket = Math.max(0, Math.min(5, cobbie.foodLevel() / 4));
 		int planId = cobbie.lastPlan() == null ? 0 : (int) cobbie.lastPlan().id();
-		return new Situation(ownerBucket, healthBucket, foodBucket, cobbie.threatsNear(16),
+		return new Situation(ownerBucket, healthBucket, foodBucket,
+				cobbie.threatsNear(CobbieEntity.threatRange()),
 				cobbie.bagFingerprint(), cobbie.isBusy(), planId, cobbie.lastOwnerContactTick());
 	}
 

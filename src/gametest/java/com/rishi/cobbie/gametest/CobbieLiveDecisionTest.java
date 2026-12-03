@@ -583,7 +583,7 @@ public final class CobbieLiveDecisionTest implements FabricClientGameTest {
      * not about the model. Without this the first decision would measure a 30-second model load, and a
      * cold load is already reported as its own finding (the chat class lost its first request to it).
      */
-    private static void warmModel() {
+    static void warmModel() {
         if (CobbieConfig.getProvider().startsWith("openai")) return;
         try {
             JsonObject body = new JsonObject();

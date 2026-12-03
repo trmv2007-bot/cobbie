@@ -5,6 +5,7 @@ import com.rishi.cobbie.action.ActionVocabulary;
 import com.rishi.cobbie.config.CobbieConfig;
 import com.rishi.cobbie.entity.CobbieEntity;
 import com.rishi.cobbie.memory.OperationalMemory;
+import com.rishi.cobbie.presence.ThreatWatch;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -127,18 +128,32 @@ public final class OpportunityAssessor {
 	// The candidates. Each one asks the gate its own first step will ask.
 	// ------------------------------------------------------------------
 
-	/** Something is already coming for him or for his owner. The one thing that cannot wait. */
+	/**
+	 * Something is already coming for him or for his owner, inside the attack verb's own reach.
+	 *
+	 * <p>The reason carries the three facts that make it urgent — what it is, how far it is from the body
+	 * it has chosen, and that body — because a card that only says "coming for you" cannot be told from a
+	 * card about a zombie that has not moved. The urgency states the same facts as a cost of waiting: the
+	 * game's own melee test ({@code Mob.isWithinMeleeAttackRange}) says whether the next blow can land
+	 * this second. No adjective is added and nothing here orders the list.
+	 */
 	private static void protect(List<Opportunity> out, CobbieEntity cobbie) {
 		if (!CobbieConfig.permits(ActionVocabulary.ATTACK) || cobbie.isRetreating()) return;
 		LivingEntity threat = cobbie.threatToDefendAgainst();
 		if (threat == null) return;
 		String what = threat.getName().getString();
+		boolean onOwner = ownsIt(cobbie, threat);
+		String whom = onOwner ? "you" : "me";
+		LivingEntity victim = threat instanceof net.minecraft.world.entity.Mob mob ? mob.getTarget() : null;
+		if (victim == null) return; // a threat with no target is not one anything is coming for
+		int gap = (int) Math.round(Math.sqrt(threat.distanceToSqr(victim)));
 		out.add(new Opportunity(null, Opportunity.Kind.PROTECT,
-				"a " + what + " is already coming for " + (ownsIt(cobbie, threat) ? "you" : "me"),
+				"a " + what + " " + gap + " blocks from " + whom + ", coming for " + whom,
 				"whoever it reaches first is hurt if nobody stops it",
 				List.of(),
 				140,
 				Opportunity.Risk.MEDIUM,
+				urgencyOf(threat, victim),
 				3,
 				List.of("it dies or runs", "you speak", "my health drops below a third"),
 				"fighting the " + what,
@@ -164,12 +179,23 @@ public final class OpportunityAssessor {
 		for (BlockPos leg : legs) {
 			steps.add(new ActionIntent(ActionVocabulary.WALK_TO, "", leg.getX(), leg.getY(), leg.getZ(), ""));
 		}
+		// The danger fact belongs on the candidate that can act on it first. When the threat already
+		// offered as a protect is the one on his owner, this walk keeps its ordinary reason; when nothing
+		// reachable is coming for them, the walk home is the only help there is and it says why.
+		LivingEntity reachable = cobbie.threatToDefendAgainst();
+		LivingEntity onOwner = reachable != null && ownsIt(cobbie, reachable)
+				? null : cobbie.closingOnOwner(ThreatWatch.REACH);
+		boolean danger = onOwner != null;
+		String reason = danger
+				? "a " + onOwner.getName().getString() + " is on you and I am " + (int) away + " blocks off"
+				: "you are " + (int) away + " blocks off and I am not with you";
 		out.add(new Opportunity(null, Opportunity.Kind.RETURN,
-				"you are " + (int) away + " blocks off and I am not with you",
+				reason,
 				"back at your side, where a companion is useful",
 				List.of(),
 				(int) Math.max(20, away * 4),
 				Opportunity.Risk.LOW,
+				danger ? urgencyOf(onOwner, owner) : Opportunity.Urgency.LATER,
 				3,
 				List.of("you come back to me", "you speak"),
 				"coming back to you",
@@ -320,6 +346,7 @@ public final class OpportunityAssessor {
 				List.of(),
 				120,
 				Opportunity.Risk.LOW,
+				Opportunity.Urgency.SOON,
 				1,
 				List.of("you speak", "I find something to eat", "it moves out of sight"),
 				request,
@@ -373,6 +400,7 @@ public final class OpportunityAssessor {
 				spends,
 				kitchen.ticks() + (kitchen.building() ? 260 : 80),
 				Opportunity.Risk.LOW,
+				Opportunity.Urgency.SOON,
 				1,
 				List.of("you speak", "the furnace is gone", "I find something to eat"),
 				request,
@@ -462,6 +490,7 @@ public final class OpportunityAssessor {
 				List.of("1 torch"),
 				60,
 				Opportunity.Risk.LOW,
+				Opportunity.Urgency.SOON,
 				3,
 				List.of("you speak", "the sun comes up", "it is lit already"),
 				request,
@@ -556,6 +585,16 @@ public final class OpportunityAssessor {
 		BlockPos at = target.blockPosition();
 		String id = net.minecraft.core.registries.BuiltInRegistries.ENTITY_TYPE.getKey(target.getType()).toString();
 		return new ActionIntent(ActionVocabulary.ATTACK, id, at.getX(), at.getY(), at.getZ(), "");
+	}
+
+	/**
+	 * What waiting costs, from the game's own melee test: if the thing it has chosen is already inside its
+	 * attack range, its next blow lands this second and waiting costs health; otherwise it has to walk.
+	 */
+	private static Opportunity.Urgency urgencyOf(LivingEntity threat, LivingEntity victim) {
+		if (threat == null || victim == null || !victim.isAlive()) return Opportunity.Urgency.LATER;
+		return threat instanceof net.minecraft.world.entity.Mob mob && mob.isWithinMeleeAttackRange(victim)
+				? Opportunity.Urgency.NOW : Opportunity.Urgency.SOON;
 	}
 
 	/** Whether the hostile's own target is his owner rather than him: it decides how the reason reads. */
