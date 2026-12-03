@@ -57,7 +57,8 @@ public final class CobbieUnseenTest implements FabricClientGameTest {
 
     @Override
     public void runTest(ClientGameTestContext context) {
-        try (TestSingleplayerContext world = CobbieTestSupport.createFlatWorld(context, Difficulty.PEACEFUL,
+        try (CobbieTestSupport.Switches switchesBefore = CobbieTestSupport.Switches.now();
+                TestSingleplayerContext world = CobbieTestSupport.createFlatWorld(context, Difficulty.PEACEFUL,
                 WorldCreationUiState.SelectedGameMode.CREATIVE)) {
             CobbieTestSupport.awaitWorld(context);
             TestServerContext server = world.getServer();
