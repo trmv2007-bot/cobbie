@@ -71,7 +71,7 @@ the most companion-like sentence in the game does not wait behind a brain.
 
 ## Evidence
 
-`CobbieFetchTest`, one flat world, five cases, every figure read from the game in the same run:
+`CobbieFetchTest`, one flat world, six cases, every figure read from the game in the same run:
 
 | case | what was set up | what was read back |
 |---|---|---|
@@ -80,12 +80,13 @@ the most companion-like sentence in the game does not wait behind a brain.
 | 3 | the note says 30, the chest emptied behind him | **nothing delivered**, the plan **FAILED**, and neither the report nor the spoken line contains "30" |
 | 4 | 20 in his own bag | **8 handed over** without going anywhere; 12 left |
 | 5 | `cobbie bring me 4 iron` typed in chat, no model in the loop | chat matched to plan in **0 ms**, **0 model calls**, the errand settled in **3943 ms**, chest **10 → 6**, four in the owner's bag |
+| 6 | the owner holding 3 oak planks, a remembered box that names 16 | an offer whose data says **13**, and **no fetch offer at all** once they hold 30 |
 
 Unit tier, on the merged tree (0.95.0 + this slice): **426 tests / 48 classes / 0 failed / 6 skipped**
 (the six are the opt-in live-provider checks).
 
 In game, on the merged tree, with `--no-build-cache --rerun-tasks`: **5 passed, 0 failed of 5** —
-`Fetch` (new, the five cases above), `Capability` (the new verb reaches an executor and appears in the
+`Fetch` (new, the six cases above), `Capability` (the new verb reaches an executor and appears in the
 prompt; 37 verbs), `Craft`, `Container` (the take and the chest round-trip), and 0.95.0's own `Presence`,
 because this slice edits the assessor that class drives. An earlier, wider run on the pre-rebase tree also
 passed `Abilities`, `Imperative`, `Narration`, `Spend` and `MemoryWorld` — the `give` transfer and the
