@@ -102,11 +102,11 @@ public final class CobbieInitiativeTest implements FabricClientGameTest {
             if (gatherCounts.offered() != 1 || gatherCounts.chosen() != 1 || gatherCounts.completed() != 1) {
                 throw new AssertionError("The gather activity breakdown is wrong: " + gatherCounts);
             }
-            String shownMetrics = CobbieTestSupport.captureCommand(server, "cobbie metrics");
+            String shownMetrics = CobbieTestSupport.captureCommand(server, "cobbie metrics autonomy");
             if (!shownMetrics.contains("Autonomy metrics") || !shownMetrics.contains("Offers: 1")
                     || !shownMetrics.contains("Choices: 1") || !shownMetrics.contains("Started: 1")
                     || !shownMetrics.contains("Completed: 1") || !shownMetrics.contains("gather")) {
-                throw new AssertionError("/cobbie metrics did not show the completed gather: " + shownMetrics);
+                throw new AssertionError("/cobbie metrics autonomy did not show the completed gather: " + shownMetrics);
             }
             AutonomyMetrics.Snapshot afterRead = server.computeOnServer(s ->
                     CobbieTestSupport.cobbie(s).orElseThrow().autonomyMetrics().snapshot(System.currentTimeMillis()));
@@ -114,7 +114,7 @@ public final class CobbieInitiativeTest implements FabricClientGameTest {
                     || afterRead.choices() != afterGather.choices()
                     || afterRead.started() != afterGather.started()
                     || afterRead.completed() != afterGather.completed()) {
-                throw new AssertionError("Reading /cobbie metrics changed the counters: " + afterRead);
+                throw new AssertionError("Reading /cobbie metrics autonomy changed the counters: " + afterRead);
             }
             CobbieTestSupport.command(server, "cobbie autonomy assistive");
             int logsLeft = server.computeOnServer(s -> {
