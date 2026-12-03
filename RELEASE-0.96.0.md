@@ -82,15 +82,16 @@ the most companion-like sentence in the game does not wait behind a brain.
 | 5 | `cobbie bring me 4 iron` typed in chat, no model in the loop | chat matched to plan in **0 ms**, **0 model calls**, the errand settled in **3943 ms**, chest **10 → 6**, four in the owner's bag |
 | 6 | the owner holding 3 oak planks, a remembered box that names 16 | an offer whose data says **13**, and **no fetch offer at all** once they hold 30 |
 
-Unit tier, on the merged tree (0.95.0 + this slice): **426 tests / 48 classes / 0 failed / 6 skipped**
+Unit tier, on the merged tree (0.95.1 + this slice): **437 tests / 50 classes / 0 failed / 6 skipped**
 (the six are the opt-in live-provider checks).
 
-In game, on the merged tree, with `--no-build-cache --rerun-tasks`: **5 passed, 0 failed of 5** —
+In game, on the merged tree, with `--no-build-cache --rerun-tasks`: **7 passed, 0 failed of 7** —
 `Fetch` (new, the six cases above), `Capability` (the new verb reaches an executor and appears in the
-prompt; 37 verbs), `Craft`, `Container` (the take and the chest round-trip), and 0.95.0's own `Presence`,
-because this slice edits the assessor that class drives. An earlier, wider run on the pre-rebase tree also
-passed `Abilities`, `Imperative`, `Narration`, `Spend` and `MemoryWorld` — the `give` transfer and the
-closing line are shared with this slice, so they were in the list on purpose.
+prompt; 37 verbs), `Craft`, `Container` (the take and the chest round-trip), and `Presence`, which drives
+the assessor this slice edits, plus 0.95.1's own `Initiative` (it reads the same shortlist) and
+`MiningFidelity` (the guard on the entity that this slice and 0.95.1 both edit). An earlier, wider run on
+the pre-rebase tree also passed `Abilities`, `Imperative`, `Narration`, `Spend` and `MemoryWorld` — the
+`give` transfer and the closing line are shared with this slice, so they were in the list on purpose.
 
 ## The one red, named, and what it was
 
