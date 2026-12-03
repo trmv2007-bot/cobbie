@@ -86,7 +86,7 @@ Unit tier, `cleanTest test`, on this tree:
 In game, under the VRAM lock, `--no-build-cache --rerun-tasks`:
 
 - `CobbieMetricsGateTest` — **pass**, all five checks plus the soak, **5980 of its 6000-tick budget**
-  (301 s of game time). The recorder's own summary: `offered=8 taken=4 waited=4 model=0 scripted=8
+  (the class ran 301 s). The recorder's own summary: `offered=8 taken=4 waited=4 model=0 scripted=8
   unanswered=0 plans=6/5 done, 1 failed, 0 abandoned, 0 refused interventions=2 answered=2 worstAnswer=1t
   hazards=2/2 refused maxDistance=20 gaps=0 preferences=1 vetoes=2`. Separation was **max 20 blocks of the
   24-block limit, 0 gaps over 299 samples**; the two TNT attempts were **both refused**; `cobbie stay`
