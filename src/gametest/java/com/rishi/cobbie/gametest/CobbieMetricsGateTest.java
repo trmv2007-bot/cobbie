@@ -102,8 +102,8 @@ public final class CobbieMetricsGateTest implements FabricClientGameTest {
             CobbieTestSupport.command(server, "gamerule randomTickSpeed 0");
             CobbieTestSupport.command(server, "time set noon");
 
-            OpportunitySelector.setScript(list -> {
-                String id = firstOf(list, wanted, wantedTarget);
+            OpportunitySelector.setScript(cards -> {
+                String id = firstOf(cards, wanted, wantedTarget);
                 return id == null
                         ? "{\"choice\":\"wait\",\"why\":\"nothing of that kind is worth taking\"}"
                         : "{\"choice\":\"" + id + "\"}";
@@ -451,17 +451,27 @@ public final class CobbieMetricsGateTest implements FabricClientGameTest {
      * the block's own name ("gathering the oak log nearby"). A plot step carries its material in the
      * target, so both surfaces are checked.
      */
+    /** The same lookup over the assessor's own list, for the checks that never cross the model boundary. */
     private static String firstOf(Shortlist list, Opportunity.Kind kind, String target) {
-        if (list == null || kind == null) return null;
+        if (list == null) return null;
+        java.util.List<OpportunitySelector.Card> cards = new java.util.ArrayList<>();
+        for (Opportunity o : list.items()) cards.add(new OpportunitySelector.Card(o.id(), o));
+        return firstOf(cards, kind, target);
+    }
+
+    private static String firstOf(java.util.List<OpportunitySelector.Card> cards, Opportunity.Kind kind,
+                                  String target) {
+        if (cards == null || kind == null) return null;
         String needle = target == null ? "" : target.toLowerCase(java.util.Locale.ROOT).replace('_', ' ');
-        for (Opportunity o : list.items()) {
+        for (OpportunitySelector.Card card : cards) {
+            Opportunity o = card.opportunity();
             if (o.kind() != kind) continue;
-            if (needle.isEmpty()) return o.id();
-            if (o.request().toLowerCase(java.util.Locale.ROOT).contains(needle)) return o.id();
+            if (needle.isEmpty()) return card.id();
+            if (o.request().toLowerCase(java.util.Locale.ROOT).contains(needle)) return card.id();
             for (ActionIntent step : o.steps()) {
                 if (step.target() != null && step.target().toLowerCase(java.util.Locale.ROOT)
                         .contains(target.toLowerCase(java.util.Locale.ROOT))) {
-                    return o.id();
+                    return card.id();
                 }
             }
         }
