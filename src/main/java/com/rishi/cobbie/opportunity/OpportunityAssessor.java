@@ -51,7 +51,8 @@ import java.util.UUID;
  *   <tr><td>{@code find}</td><td>ground he has not walked, when exploring is allowed</td></tr>
  *   <tr><td>{@code help}</td><td>the ground by the owner is dark enough for the game to spawn a hostile
  *       on, and he carries a torch that would put the light above the dimension's own spawning
- *       ceiling</td></tr>
+ *       ceiling; or the owner is building with a block they are nearly out of and he knows where more
+ *       of it is</td></tr>
  *   <tr><td>{@code interact}, {@code trade}</td><td><b>not offered</b> — no deterministic gate says a
  *       station or a villager's offer is both affordable and his to use unasked</td></tr>
  *   <tr><td>{@code wait}</td><td><b>not a candidate</b> — rejecting the list already means WAIT; an
@@ -81,6 +82,13 @@ public final class OpportunityAssessor {
 	/** Closer than this the owner does not need collecting: he is already there. */
 	private static final int RETURN_NEAR = 8;
 
+	/** How few of the block they are building with counts as "nearly out". */
+	private static final int OWNER_LOW = 8;
+	/** What one offer puts back in their hands: the same sixteen blocks a person tops a stack up to. */
+	private static final int HELP_STOCK = 16;
+	/** How close the owner has to be for their held block to be what they are building with now. */
+	private static final int HELP_RADIUS = 24;
+
 	/** A return is walked in legs the verb will accept; more than four legs is out of a walk's range. */
 	private static final int MAX_RETURN_LEGS = 4;
 
@@ -103,6 +111,7 @@ public final class OpportunityAssessor {
 		collecting(found, cobbie);
 		hunting(found, cobbie);
 		cooking(found, cobbie);
+		fetching(found, cobbie, level);
 		farming(found, cobbie, level, feet);
 		fighting(found, cobbie);
 		lighting(found, cobbie);
@@ -472,6 +481,45 @@ public final class OpportunityAssessor {
 				List.of("you speak", "something worth doing turns up"),
 				"looking around a bit",
 				List.of(new ActionIntent(ActionVocabulary.EXPLORE, "", 0, 0, 0, ""))));
+	}
+
+	/**
+	 * The owner is building and nearly out of the block they are holding, and he knows where more of it
+	 * is: go and fetch it.
+	 *
+	 * <p>This is the one kind of help that is not a fight, and it is gated the way the others are: the
+	 * permission, then a source that already exists — the item in his bag, or a container he remembers
+	 * as holding it near enough to walk to ({@code CobbieEntity.fetchCouldStart}). The block is whatever
+	 * the game says the held stack is ({@link net.minecraft.world.item.BlockItem}), never a list of
+	 * building materials, and "nearly out" is their own inventory's count.
+	 *
+	 * <p>He is not deciding to help. He is saying what could be started, and the model still chooses —
+	 * one of these among the fights, the crops and the cooking, or waiting.
+	 */
+	private static void fetching(List<Opportunity> out, CobbieEntity cobbie, ServerLevel level) {
+		if (!CobbieConfig.permits(ActionVocabulary.FETCH) || !CobbieConfig.isContainersAllowed()) return;
+		ServerPlayer owner = cobbie.owner();
+		if (owner == null || owner.level() != level) return;
+		if (cobbie.distanceToSqr(owner) > (double) HELP_RADIUS * HELP_RADIUS) return;
+		// The game decides what a building block is: a held stack that can be placed as a block.
+		ItemStack held = owner.getMainHandItem();
+		if (held.isEmpty() || !(held.getItem() instanceof net.minecraft.world.item.BlockItem)) return;
+		int theyHave = owner.getInventory().countItem(held.getItem());
+		if (theyHave > OWNER_LOW) return;
+		String id = net.minecraft.core.registries.BuiltInRegistries.ITEM.getKey(held.getItem()).toString();
+		if (!cobbie.fetchCouldStart(id)) return;
+		String name = held.getHoverName().getString().toLowerCase(Locale.ROOT);
+		out.add(new Opportunity(null, Opportunity.Kind.HELP,
+				"you are down to " + theyHave + " " + name + " and I know where more are",
+				"your building does not have to stop for it",
+				List.of(),
+				200,
+				Opportunity.Risk.LOW,
+				3,
+				List.of("you put that block away", "you speak", "the " + name + " is gone when I get there"),
+				"fetching " + name,
+				List.of(new ActionIntent(ActionVocabulary.FETCH, id, 0, 0, 0,
+						String.valueOf(Math.max(1, HELP_STOCK - theyHave))))));
 	}
 
 	// ------------------------------------------------------------------
