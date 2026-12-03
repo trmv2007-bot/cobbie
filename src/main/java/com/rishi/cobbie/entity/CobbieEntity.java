@@ -19,13 +19,16 @@ import com.rishi.cobbie.net.CobbiePanelPayload;
 import com.rishi.cobbie.opportunity.AutonomyMetrics;
 import com.rishi.cobbie.presence.FollowSight;
 import com.rishi.cobbie.presence.Narrator;
+import com.rishi.cobbie.presence.NightLight;
 import com.rishi.cobbie.presence.Sight;
+import com.rishi.cobbie.presence.ThreatWatch;
 import com.rishi.cobbie.task.StepCheck;
 import com.rishi.cobbie.task.TaskPlan;
 import com.rishi.cobbie.task.TaskRunner;
 import com.rishi.cobbie.task.TaskStep;
 import com.rishi.cobbie.world.BodySpace;
 import com.rishi.cobbie.world.Falls;
+import com.rishi.cobbie.world.SpawnLight;
 import com.rishi.cobbie.world.WorldPerception;
 import com.rishi.cobbie.world.WorldSnapshot;
 import net.minecraft.core.BlockPos;
@@ -208,6 +211,12 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	private static final int INITIATIVE_QUIET_TICKS = 200;
 	/** How often the situation is read: twice a second, which is what the cadence compares. */
 	private static final int SITUATION_INTERVAL_TICKS = 10;
+	/**
+	 * How often the unseen-threat check reads the world. Four times a second: a walking zombie covers about
+	 * a block in five ticks, so the worst-case delay is one stride, and the check is one entity query
+	 * rather than a scan.
+	 */
+	private static final int WARN_INTERVAL_TICKS = 5;
 	/** How far round himself he will look for two animals of a kind. */
 	private static final int BREED_RADIUS = 8;
 	/** How far round himself he will tend a farm. A plot is small; a field he walks. */
@@ -319,6 +328,16 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	 */
 	private final com.rishi.cobbie.presence.RecentLines recentLines =
 			new com.rishi.cobbie.presence.RecentLines();
+	/**
+	 * What he has already warned the owner about. One line per threat, never one per tick — a companion
+	 * that repeats itself is worse than a quiet one, because it teaches the owner to stop reading.
+	 */
+	private final ThreatWatch threatWatch = new ThreatWatch();
+	/**
+	 * The cooldown and the per-night cap on unprompted torches, so lighting what is dark cannot become
+	 * carpeting the ground.
+	 */
+	private final NightLight nightLight = new NightLight();
 	/**
 	 * The request of the project that was in flight, saved with him so a reload can own up to it, and
 	 * cleared the moment that project settles. Blank means nothing was running: a reload then has nothing
@@ -700,6 +719,12 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 			interruptedPlan = opportunity.request();
 			autonomyMetrics.started(initiativePlanId, AutonomyMetrics.classify(opportunity),
 					System.currentTimeMillis());
+			for (ActionIntent step : opportunity.steps()) {
+				if (ActionVocabulary.LIGHT.equals(step.action())) {
+					noteLightChosen();
+					break;
+				}
+			}
 		}
 		return refusal;
 	}
@@ -1385,6 +1410,7 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		shieldTick();
 		updateNameplate();
 		followOwnerTick();
+		threatWatchTick();
 		sampleDistance();
 		swimTick();
 		climbTick();
@@ -1456,6 +1482,36 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	private void memorySweepTick() {
 		if (this.tickCount % com.rishi.cobbie.memory.WorldMemory.SWEEP_TICKS != 0) return;
 		com.rishi.cobbie.memory.WorldMemory.sweep(this);
+	}
+
+	/**
+	 * Say, once, that something is coming for the owner and they have not seen it.
+	 *
+	 * <p><b>This is the one thing he may say without a plan</b>, and the exception is worth stating: a
+	 * warning that waits for the assessor, a model round trip and a plan would arrive after the bite. The
+	 * words are the whole behaviour and they are one sentence long, so they are said here. What he may
+	 * <em>do</em> about it is still an opportunity like everything else — the threat that is coming for
+	 * the owner is already offered as a {@code protect}, through the same assessor and the same model.
+	 *
+	 * <p>Two readings decide it, both the game's: the hostile's own AI has chosen the owner as its target,
+	 * and the owner's eyes are not on it — {@code hasLineOfSight} <em>and</em> the owner's own look
+	 * vector, because either one alone calls a zombie behind them "seen".
+	 */
+	private void threatWatchTick() {
+		if (this.tickCount % WARN_INTERVAL_TICKS != 0) return;
+		// Off is off. Assistive and creative both warn: a warning is a fact about the world, not work.
+		if (!CobbieConfig.isAutonomous()) return;
+		ServerPlayer owner = owner();
+		if (owner == null) return;
+		LivingEntity threat = closingOnOwner(ThreatWatch.REACH);
+		if (threat == null) return;
+		Vec3 look = owner.getViewVector(1.0F);
+		Vec3 toward = threat.getEyePosition().subtract(owner.getEyePosition());
+		String line = threatWatch.lineFor(threat.getUUID(), threat.getName().getString(),
+				look.x, look.y, look.z, toward.x, toward.y, toward.z, owner.hasLineOfSight(threat));
+		if (line == null) return;
+		if (!sayToOwner(line)) return;
+		Cobbie.LOGGER.info("[presence] warned the owner: {} ({})", line, describe(threat.blockPosition()));
 	}
 
 	/**
@@ -5806,8 +5862,17 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		}
 		consumeItem(itemId, 1);
 		int held = countItem(itemId);
+		// A torch's whole point is the light it makes, so the light it makes is part of the evidence
+		// rather than a fact the caller has to go and find: the placed state's own emission, read back
+		// after the click, against the dimension's own spawning ceiling.
+		String light = "";
+		if (now.is(Blocks.TORCH)) {
+			light = ", and its own light is " + now.getLightEmission()
+					+ " against a spawn ceiling of block light "
+					+ serverLevel.dimensionType().monsterSpawnBlockLightLimit();
+		}
 		return ActionOutcome.ok("place", "placed " + stateText(now) + " at " + describe(pos),
-				ActionEvidence.world("the world reads " + stateText(now) + " at " + describe(pos)
+				ActionEvidence.world("the world reads " + stateText(now) + " at " + describe(pos) + light
 						+ ", and my bag holds " + held + " of " + itemId + " now"));
 	}
 
@@ -6887,6 +6952,27 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	}
 
 	/**
+	 * The nearest hostile whose own AI has chosen the owner — the game's answer to "something is coming
+	 * for them", not a distance of his own invention. Used by the warning and by nothing that fights:
+	 * what he does about it is still an opportunity the model chooses.
+	 */
+	public LivingEntity closingOnOwner(double radius) {
+		ServerPlayer owner = owner();
+		if (owner == null || !(level() instanceof ServerLevel)) return null;
+		LivingEntity best = null;
+		double bestDistance = Double.MAX_VALUE;
+		for (LivingEntity e : level().getEntitiesOfClass(LivingEntity.class,
+				new AABB(owner.blockPosition()).inflate(radius),
+				e -> e.isAlive() && e instanceof Enemy && e instanceof Mob mob && mob.getTarget() == owner)) {
+			double distance = e.distanceToSqr(owner);
+			if (distance >= bestDistance) continue;
+			bestDistance = distance;
+			best = e;
+		}
+		return best;
+	}
+
+	/**
 	 * An animal he may take for food, in sight, or null.
 	 *
 	 * <p>The hunting rule's own question, asked of the world: it answers only while {@link #mayHunt()} is
@@ -6956,6 +7042,78 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 			}
 		}
 		return ripe;
+	}
+
+	/** Whether the cooldown and the per-night cap allow another unprompted torch. */
+	public boolean mayLightNow() {
+		if (!(level() instanceof ServerLevel serverLevel)) return false;
+		return nightLight.mayPlace(this.tickCount, NightLight.nightOf(serverLevel));
+	}
+
+	/** A torch is counted when he sets out to place one, so a refused one cannot be retried all night. */
+	public void noteLightChosen() {
+		if (level() instanceof ServerLevel serverLevel) {
+			nightLight.placed(this.tickCount, NightLight.nightOf(serverLevel));
+		}
+	}
+
+	/** A dark square by the owner, the game's reading of it, and the light a torch would bring. */
+	public record DarkSpot(BlockPos at, SpawnLight.Reading now, int torchLight) {}
+
+	/**
+	 * A free, supported square near the owner that the game would spawn a hostile on, and where a torch
+	 * from his own bag would put the block light above the dimension's own spawning ceiling — or null.
+	 *
+	 * <p>Every clause is a game answer or an already-shipped rule: {@link SpawnLight} for the darkness,
+	 * {@link com.rishi.cobbie.safety.Hazards#RADIUS} for the ground the owner cares about, {@link #canPlace}
+	 * for the placement verb's own gate, {@link #canReachPlacement} for the walk to it, and
+	 * {@link #mayLightNow()} for the cooldown and the cap. The only choice made here is "nearest to the
+	 * owner", and it is not a judgement about worth: if there is going to be one torch, that is where it
+	 * is most useful.
+	 */
+	public DarkSpot darkSpotByOwner(int radius) {
+		if (!(level() instanceof ServerLevel serverLevel)) return null;
+		ServerPlayer owner = owner();
+		if (owner == null) return null;
+		if (!mayLightNow()) return null;
+		int torchLight = Blocks.TORCH.defaultBlockState().getLightEmission();
+		List<com.rishi.cobbie.safety.Hazards.Protected> anchors = com.rishi.cobbie.safety.Hazards.anchors(this);
+		BlockPos centre = owner.blockPosition();
+		DarkSpot best = null;
+		double bestDistance = Double.MAX_VALUE;
+		for (BlockPos pos : BlockPos.betweenClosed(centre.offset(-radius, -2, -radius),
+				centre.offset(radius, 2, radius))) {
+			BlockPos at = pos.immutable();
+			if (!serverLevel.isLoaded(at)) continue;
+			// Inside the radius the fire and tidying guards already keep around the owner's things.
+			if (!com.rishi.cobbie.safety.Hazards.within(anchors, at, com.rishi.cobbie.safety.Hazards.RADIUS)) continue;
+			SpawnLight.Reading now = SpawnLight.read(serverLevel, at);
+			if (!now.canSpawn()) continue;                      // already too light to spawn on: nothing to fix
+			if (torchLight <= now.blockLightLimit()) continue;  // a torch here would not stop a spawn
+			// The torch's own answer to "could I stand here": a floor torch needs something to stand on,
+			// and asking the block is the only way to be sure the click will not simply be refused.
+			if (!Blocks.TORCH.defaultBlockState().canSurvive(serverLevel, at)) continue;
+			if (!canPlace("minecraft:torch", at)) continue;      // the same gate the place verb will apply
+			if (!canReachPlacement(at)) continue;                // and the walk to it, asked before it is queued
+			double distance = centre.distSqr(at);
+			if (distance >= bestDistance) continue;
+			bestDistance = distance;
+			best = new DarkSpot(at, now, torchLight);
+		}
+		return best;
+	}
+
+	/**
+	 * The walk half of the place verb, asked before a placement is offered: close enough to click from
+	 * here, or a standing spot he can reach inside his navigation range.
+	 */
+	public boolean canReachPlacement(BlockPos pos) {
+		if (pos == null) return false;
+		if (this.blockPosition().distSqr(pos) <= reachSquared()) return true;
+		BlockPos stand = standingSpotNear(pos);
+		if (stand == null) return false;
+		double navLimit = Math.max(8, CobbieConfig.getNavigationRange());
+		return this.blockPosition().distSqr(stand) <= navLimit * navLimit;
 	}
 
 	/**

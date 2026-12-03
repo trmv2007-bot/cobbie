@@ -49,13 +49,20 @@ import java.util.UUID;
  *   <tr><td>{@code farm}</td><td>ripe crops around his feet</td></tr>
  *   <tr><td>{@code fight}</td><td>a hostile in sight that is not yet engaging</td></tr>
  *   <tr><td>{@code find}</td><td>ground he has not walked, when exploring is allowed</td></tr>
+ *   <tr><td>{@code help}</td><td>the ground by the owner is dark enough for the game to spawn a hostile
+ *       on, and he carries a torch that would put the light above the dimension's own spawning
+ *       ceiling</td></tr>
  *   <tr><td>{@code interact}, {@code trade}</td><td><b>not offered</b> — no deterministic gate says a
  *       station or a villager's offer is both affordable and his to use unasked</td></tr>
- *   <tr><td>{@code help}</td><td><b>not offered</b> — the one kind of help the game lets him read is a
- *       fight, and that is {@code protect}</td></tr>
  *   <tr><td>{@code wait}</td><td><b>not a candidate</b> — rejecting the list already means WAIT; an
  *       idleness candidate would let the assessor offer doing nothing as if it were a choice</td></tr>
  * </table>
+ *
+ * <p>One behaviour in this slice is deliberately <b>not</b> a candidate: the warning line itself. When a
+ * hostile is coming for the owner and they have not seen it, he says one sentence without asking anyone —
+ * a warning that waits for a model round trip arrives after the bite, and the words are the whole
+ * behaviour. What he may <em>do</em> about the same threat is still the {@code protect} candidate below,
+ * so the two halves of presence go through the same gate as everything else the moment they cost a step.
  */
 public final class OpportunityAssessor {
 
@@ -67,6 +74,9 @@ public final class OpportunityAssessor {
 	/** How far a hostile counts, how far a loose item or a crop counts. */
 	private static final int FIGHT_RADIUS = 16;
 	private static final int FARM_RADIUS = 4;
+
+	/** How far round the owner a square is worth lighting, in blocks. Closer than the hazard radius. */
+	public static final int LIGHT_RADIUS = 6;
 
 	/** Closer than this the owner does not need collecting: he is already there. */
 	private static final int RETURN_NEAR = 8;
@@ -95,6 +105,7 @@ public final class OpportunityAssessor {
 		cooking(found, cobbie);
 		farming(found, cobbie, level, feet);
 		fighting(found, cobbie);
+		lighting(found, cobbie);
 		finding(found, cobbie);
 
 		// The owner's standing prohibitions come off last, and before the ids are handed out, so a list
@@ -413,6 +424,39 @@ public final class OpportunityAssessor {
 				List.of("it moves out of sight", "you speak", "my health drops below a third"),
 				"putting down the " + what,
 				List.of(swingAt(hostile))));
+	}
+
+	/**
+	 * The ground by the owner is dark enough for the game to spawn on, and he carries torches.
+	 *
+	 * <p>This is the other half of presence, and it is the kind of help only a companion standing in the
+	 * room can give: a player mining or building cannot stop to light the square behind them. The darkness
+	 * is not a guess — {@link CobbieEntity#darkSpotByOwner} reads the game's own spawning numbers for the
+	 * square ({@link com.rishi.cobbie.world.SpawnLight}: the dimension's block-light ceiling and the
+	 * brightness the game rolls against), so night and a cave are one answer, and a torch that would not
+	 * beat the ceiling is not offered at all.
+	 *
+	 * <p>It is a {@code help} because that is what it is: work that is not his, done for the person he is
+	 * beside. The cooldown and the per-night cap live in the same read, so the candidate simply stops
+	 * appearing once he has spent the night's torches — no plan is started to be refused later.
+	 */
+	private static void lighting(List<Opportunity> out, CobbieEntity cobbie) {
+		if (!CobbieConfig.permits(ActionVocabulary.LIGHT)) return;
+		CobbieEntity.DarkSpot dark = cobbie.darkSpotByOwner(LIGHT_RADIUS);
+		if (dark == null) return;
+		BlockPos at = dark.at();
+		String request = "lighting the dark by you";
+		out.add(new Opportunity(null, Opportunity.Kind.HELP,
+				"the ground beside you is dark enough to spawn things" + lastTime(cobbie, request),
+				"block light " + dark.torchLight() + " there, where the game spawns at "
+						+ dark.now().blockLightLimit() + " or less",
+				List.of("1 torch"),
+				60,
+				Opportunity.Risk.LOW,
+				3,
+				List.of("you speak", "the sun comes up", "it is lit already"),
+				request,
+				List.of(new ActionIntent(ActionVocabulary.LIGHT, "", at.getX(), at.getY(), at.getZ(), ""))));
 	}
 
 	/** Ground he has not walked. The only candidate that takes him away from his owner. */
