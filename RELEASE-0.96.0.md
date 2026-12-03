@@ -81,21 +81,24 @@ the most companion-like sentence in the game does not wait behind a brain.
 | 4 | 20 in his own bag | **8 handed over** without going anywhere; 12 left |
 | 5 | `cobbie bring me 4 iron` typed in chat, no model in the loop | chat matched to plan in **0 ms**, **0 model calls**, the errand settled in **3943 ms**, chest **10 → 6**, four in the owner's bag |
 
-Unit tier: **411 tests / 45 classes / 0 failed / 6 skipped** (the six are the opt-in live-provider checks).
+Unit tier, on the merged tree (0.95.0 + this slice): **426 tests / 48 classes / 0 failed / 6 skipped**
+(the six are the opt-in live-provider checks).
 
-In game, the classes this slice can touch, **8 of 8 green**: `Fetch` (new, 5 cases), `Capability` (the new
-verb reaches an executor and appears in the prompt — 37 verbs), `Container` (the take and the chest
-round-trip), `MemoryWorld` (the note the errand reads), `Imperative` (the chat path), `Abilities` and
-`Spend` (`give`, now shared with the errand, still one item and still component-preserving), `Narration`
-(the closing line). All runs with `--no-build-cache --rerun-tasks`.
+In game, on the merged tree, with `--no-build-cache --rerun-tasks`: **5 passed, 0 failed of 5** —
+`Fetch` (new, the five cases above), `Capability` (the new verb reaches an executor and appears in the
+prompt; 37 verbs), `Craft`, `Container` (the take and the chest round-trip), and 0.95.0's own `Presence`,
+because this slice edits the assessor that class drives. An earlier, wider run on the pre-rebase tree also
+passed `Abilities`, `Imperative`, `Narration`, `Spend` and `MemoryWorld` — the `give` transfer and the
+closing line are shared with this slice, so they were in the list on purpose.
 
 ## The one red, named, and what it was
 
-`CobbieContainerTest` was red in the first run with **"making things is switched off — /cobbie permit
-crafting"**: its smelting half relies on an earlier class having turned crafting on, and the selection I
-ran did not include one. It is the ordering trap already written in `CREW.md`, not this slice —
-`startCraft`'s first line is untouched. The re-run with `Craft` ahead of it: **3 passed, 0 failed of 3**
-(`Craft`, `Container`, `Fetch`), and the smelt that had stalled went through.
+`CobbieContainerTest` was red in the first, eight-class run with **"making things is switched off —
+/cobbie permit crafting"**: its smelting half relies on an earlier class having turned crafting on, and
+that selection did not include one. It is the ordering trap already written in `CREW.md`, not this slice —
+`startCraft`'s first line is untouched. With `Craft` ahead of it the smelt went through, in the re-run
+(**3 passed, 0 failed of 3**) and again on the merged tree. Anyone running `Container` alone will meet the
+same red.
 
 ## Not settled, stated as such
 
