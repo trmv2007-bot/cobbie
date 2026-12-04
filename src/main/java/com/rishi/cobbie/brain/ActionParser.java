@@ -22,7 +22,8 @@ import java.util.Locale;
  *   <li>Every verb must be in {@link ActionVocabulary}; anything else is dropped <em>and
  *       reported</em> in {@link ActionPlan#problems()} so the model can be told next turn.</li>
  *   <li>{@code walk-to}/{@code mine}/{@code place} must actually carry numeric x, y and z — no
- *       silent defaulting to 0,0,0 (which in 0.4.0 meant mining bedrock at world origin).</li>
+ *       silent defaulting to 0,0,0 (which in 0.4.0 meant mining bedrock at world origin), and no
+ *       copy of the reply shape's all-zero placeholder standing in for a place nobody supplied.</li>
  *   <li>At most {@link ActionVocabulary#MAX_ACTIONS} actions; extras are counted as a problem.</li>
  *   <li>Parsing never throws and never leaves Cobbie mute: worst case is his raw text as the
  *       answer with a single {@code answer} action.</li>
@@ -43,16 +44,32 @@ public final class ActionParser {
 	 * @param problems what was rejected, empty when the reply was clean
 	 */
 	public record ActionPlan(String answer, List<ActionIntent> actions, List<String> problems,
-			Boolean doing) {
+			Boolean doing, boolean placeMissing) {
 
 		/** Plans built without a declaration: the caller decides from the words. */
 		public ActionPlan(String answer, List<ActionIntent> actions, List<String> problems) {
-			this(answer, actions, problems, null);
+			this(answer, actions, problems, null, false);
+		}
+
+		public ActionPlan(String answer, List<ActionIntent> actions, List<String> problems, Boolean doing) {
+			this(answer, actions, problems, doing, false);
 		}
 
 		public ActionPlan {
 			actions = actions == null ? List.of() : List.copyOf(actions);
 			problems = problems == null ? List.of() : List.copyOf(problems);
+		}
+
+		/**
+		 * A step was dropped because it named no place at all — every coordinate was the reply shape's
+		 * zero. The reply's own sentence is then a promise about work with nowhere to happen, and the
+		 * owner is the only one who can say where, so the caller asks instead of guessing.
+		 *
+		 * <p>Distinct from {@link #problems()}, which is what the model got wrong and is fed back to it:
+		 * this is the one problem the <em>owner</em> answers.
+		 */
+		public boolean askedWhere() {
+			return placeMissing;
 		}
 
 		/**
@@ -135,6 +152,7 @@ public final class ActionParser {
 			problems.add("asked for " + arr.size() + " actions, capped at " + ActionVocabulary.MAX_ACTIONS);
 		}
 		int index = 0;
+		boolean placeMissing = false;
 		for (JsonElement el : arr) {
 			index++;
 			if (index > ActionVocabulary.MAX_ACTIONS) break;
@@ -143,20 +161,25 @@ public final class ActionParser {
 				continue;
 			}
 			JsonObject o = el.getAsJsonObject();
-			ActionIntent intent = toIntent(o, index, problems);
-			if (intent != null) actions.add(intent);
+			Attempt attempt = toIntent(o, index, problems);
+			if (attempt == null) continue;
+			placeMissing |= attempt.placeMissing();
+			if (attempt.intent() != null) actions.add(attempt.intent());
 		}
 
 		if (actions.isEmpty()) {
 			actions.add(silentAnswer());
 			if (problems.isEmpty()) problems.add("no usable actions in reply");
 		}
-		return new ActionPlan(answer, actions, problems, doing);
+		return new ActionPlan(answer, actions, problems, doing, placeMissing);
 	}
 
 	// ---- one action entry ----
 
-	private static ActionIntent toIntent(JsonObject o, int index, List<String> problems) {
+	/** One parsed entry: the intent when it can run, and whether its place was the shape's zero. */
+	private record Attempt(ActionIntent intent, boolean placeMissing) {}
+
+	private static Attempt toIntent(JsonObject o, int index, List<String> problems) {
 		JsonElement nameEl = o.get("action");
 		if (nameEl == null || !nameEl.isJsonPrimitive()) {
 			problems.add("action #" + index + " has no \"action\" name");
@@ -199,13 +222,19 @@ public final class ActionParser {
 				problems.add("action #" + index + " has coordinates outside the map");
 				return null;
 			}
+			// All three zero is the reply shape's placeholder, not a place: a model with no position
+			// to give copies it, and 0.103.0 started a plan for exactly that on four live sessions
+			// ("light 0,0,0", "place torch at 0 0 0"). A real position may hold zeros; all three at
+			// once, in a reply nobody gave coordinates for, is the template. Dropped rather than
+			// guessed, and flagged so the owner is asked where instead of being told about a failure.
+			if (px == 0 && py == 0 && pz == 0) {
+				problems.add("action #" + index + " (" + verb + ") names no place: x, y and z are all 0, "
+						+ "which is the reply shape's placeholder");
+				return new Attempt(null, true);
+			}
 			x = px;
 			y = py;
 			z = pz;
-			// (0,0,0) is legal but almost always a model mistake — say so without blocking it.
-			if (x == 0 && y == 0 && z == 0) {
-				problems.add("action #" + index + " targets exactly 0 0 0, which is usually wrong");
-			}
 		}
 
 		String data = "";
@@ -213,7 +242,7 @@ public final class ActionParser {
 		if (dataEl != null && dataEl.isJsonPrimitive()) {
 			data = trim(dataEl.getAsString(), MAX_TARGET_CHARS);
 		}
-		return new ActionIntent(verb, target, x, y, z, data);
+		return new Attempt(new ActionIntent(verb, target, x, y, z, data), false);
 	}
 
 	/** Required numeric coordinate, or null (with a recorded problem) when absent/unusable. */

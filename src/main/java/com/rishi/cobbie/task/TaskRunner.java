@@ -70,6 +70,26 @@ public final class TaskRunner {
 		default ActionIntent replan(ActionIntent broken, StepCheck why) {
 			return null;
 		}
+
+		/**
+		 * Why the first piece of real work in a plan cannot start, in the owner's words, or null when it
+		 * can.
+		 *
+		 * <p>Asked once, before the plan exists. A step that cannot start is not a job that failed — it is
+		 * a job nobody could have begun, and 0.103.0's sessions were full of them: after the TNT guard
+		 * refused, the chat pipeline turned the model's reply into a plan at a place with no room to stand,
+		 * which existed for one tick, failed, reported, and asked the model again for a follow-up that
+		 * failed too. The owner read a promise, a failure and a reason nobody could act on. A refusal here
+		 * is one sentence, no plan id, and no report to answer.
+		 *
+		 * <p>Only the first step that asks anything of the world is checked, and the check stops there: a
+		 * later step may depend on an earlier one having done its work ("put a torch on the wall I am about
+		 * to build"), and a gate that refuses that is worse than a plan that fails at step two with a
+		 * report. A default of null keeps every executor that cannot answer the question exactly as it was.
+		 */
+		default String cannotStart(ActionIntent intent) {
+			return null;
+		}
 	}
 
 	/**
@@ -203,6 +223,14 @@ public final class TaskRunner {
 			return why;
 		}
 
+		// The first real step decides whether this plan may exist at all. Not created, not counted,
+		// not reported: a plan that was never possible is a refusal, and the caller has the sentence.
+		String cannotStart = firstStepRefusal(accepted);
+		if (cannotStart != null) {
+			Metrics.planRefused(request, cannotStart);
+			return cannotStart;
+		}
+
 		TaskPlan candidate = new TaskPlan(summarise(request), accepted, maxRetriesPerStep, durationMillis);
 		created.addLast(candidate);
 		while (created.size() > CREATED_MEMORY) created.removeFirst();
@@ -243,8 +271,26 @@ public final class TaskRunner {
 			accepted.add(intent);
 		}
 		if (accepted.isEmpty()) return "nothing I can add to what I am doing";
+		String cannotStart = firstStepRefusal(accepted);
+		if (cannotStart != null) return cannotStart;   // an addition is not a plan: the caller says why
 		int added = plan.addPending(accepted);
 		plan.note("added " + added + " step(s) from \"" + request + "\"");
+		return null;
+	}
+
+	/**
+	 * The first step that asks something of the world, and what the executor says about it.
+	 *
+	 * <p>Talk costs nothing and cannot fail, so a leading {@code answer} or {@code chat} is skipped and
+	 * the first step that needs the world is the one judged — which is the step that decides whether the
+	 * instruction can begin. The scan stops at the first such step, for the reason in
+	 * {@link Executor#cannotStart}.
+	 */
+	private String firstStepRefusal(List<ActionIntent> intents) {
+		for (ActionIntent intent : intents) {
+			if (intent == null || !ActionVocabulary.provesWorld(intent.action())) continue;
+			return executor.cannotStart(intent);
+		}
 		return null;
 	}
 

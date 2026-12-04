@@ -30,6 +30,10 @@ public final class Narrator {
 	/** How much of a failure reason is worth repeating. */
 	private static final int MAX_REASON = 60;
 
+	/** A registry id in a sentence: the namespace is noise to the owner, the name is not. */
+	private static final java.util.regex.Pattern NAMESPACE =
+			java.util.regex.Pattern.compile("\\b([a-z0-9_.-]+):([a-z0-9_./-]+)");
+
 	/** A position, in the several shapes the game and the planner print one in. */
 	private static final java.util.regex.Pattern COORDS =
 			java.util.regex.Pattern.compile("-?\\d+\\s+-?\\d+(\\s+-?\\d+)?|\\bat\\s+-?\\d|\\[\\s*-?\\d+.*?]");
@@ -310,7 +314,21 @@ public final class Narrator {
 		return s.isBlank() ? null : s;
 	}
 
-	/** Strip positions and JSON debris, collapse whitespace, clamp the length. */
+	/**
+	 * A refusal as the owner should hear it: no position, no registry id, lower case, one line.
+	 *
+	 * <p>The executor's sentences are written for the report as well as for the chat, so they carry
+	 * coordinates and ids ("nothing to support a block at 3 -60 2", "I have no minecraft:torch with me").
+	 * A spoken line carries neither: the owner is looking at the place, and the game's id for a torch is
+	 * not the word they used. This is the same scrub every other spoken line gets, plus the lower case
+	 * his voice already uses.
+	 */
+	public static String spokenRefusal(String line) {
+		String s = scrub(line);
+		return s == null ? null : s.toLowerCase(Locale.ROOT);
+	}
+
+	/** Strip positions, registry ids and JSON debris, collapse whitespace, clamp the length. */
 	static String scrub(String line) {
 		if (line == null) return null;
 		String v = COORDS.matcher(line).replaceAll("");
@@ -319,6 +337,8 @@ public final class Narrator {
 		// Removing a position leaves its preposition behind: "heading over to" -> "heading over".
 		v = v.replaceAll("(?i)\\s+(to|at|in|on|near|by|from|around|towards?)$", "").trim();
 		if (v.isEmpty()) return null;
+		// "minecraft:torch" is the game's name for it, not his: no spoken line carries a namespace.
+		v = NAMESPACE.matcher(v).replaceAll("$2");
 		if (v.length() > MAX_LINE) {
 			int cut = v.lastIndexOf(' ', MAX_LINE);
 			v = v.substring(0, cut > 20 ? cut : MAX_LINE).trim();

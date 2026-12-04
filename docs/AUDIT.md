@@ -970,3 +970,93 @@ an honest blocker.
    for that judgement and for 393 MiB more VRAM headroom with a client resident (6267/1775 against
    6660/1382); both models booted a client today, so the boot is headroom, not a binary.
 
+
+# An order that cannot be carried out — 0.104.0
+
+## The defect, as the owner met it
+
+Four defects were already in this document; this is a fifth shape, and it is the one every other family
+feeds. A plan existed that could not have existed: the instruction was filed as work, given an id, counted
+in the record, and failed one tick later in `begin`, where the world was finally asked a question nobody
+had asked before the plan was made.
+
+The live reading, from the transcript in `RELEASE-0.104.0.md`: a promise, a failure, the failure counted
+back, and then the failure fed to the model as a report so it could try again — three model calls for one
+impossibility, and a position (`0 0 0`) no owner ever named. The count is the symptom that matters: this
+family does not cost one bad line, it costs the turn after it.
+
+## Where a plan is born, and why that is the wrong place to find out
+
+`TaskRunner.start()` had one question in front of it — did the parser keep an intent — and the world was
+consulted only by `begin`, on the first tick, inside the plan. The consequence is structural: by the time
+the world answers, the plan has an id, the narrator has a failure, and the failure has a reader. Correctness
+of the *sentence* was never the problem; the failure sentence was accurate. The problem was that a sentence
+about a job was written before anyone asked whether the job existed.
+
+The fix keeps one owner of the answer. `Executor.cannotStart(intent)` is the executor's own judgement,
+and `TaskRunner` asks it twice — in `start()` and in `append()` — before the plan is created. The gate is a
+**subset** of what `begin` would refuse on the first tick: it may let through work that later fails (which
+is what a report is for), and it may not refuse work that `begin` would have accepted. That containment is
+the whole guarantee, and it is why the gate is written as the same conditions the executor already owns
+rather than as a second opinion about the world.
+
+## The reply shape that taught the bug
+
+Worth recording separately, because it is a defect class of its own: the prompt's example carried
+`"x":0,"y":0,"z":0`, and the parser accepted the all-zero triple for a position verb. An example is
+specification. A model with no position to give copied what it was shown, and the mod read the origin as a
+place. The example now has no coordinates, the rule that asks for them names the placeholder explicitly, and
+the parser treats all three zeroes as "no place named" and asks the owner. Removing the example is the
+fix; the parser rule is the belt.
+
+## The gate's boundary, and the verbs it does not ask about
+
+Two deliberate limits, both of which will look like omissions to the next reader:
+
+1. **Only the first world-touching step.** A later step may depend on an earlier one having done its work.
+   A gate that refuses "put a torch on the wall I am about to build" is worse than a plan that fails at
+   step two with a report, because it refuses work that would have succeeded.
+2. **Thirteen verbs are not asked about at all**: `repair`, `dye`, `enchant`, `anvil`, `grind`, `smith`,
+   `weave`, `map`, `brew`, `farm`, `breed`, `trade`, `board`. Each needs a question about a station's
+   contents or an item's shape; guessing one is the same defect in the other direction — a refusal for work
+   that would have worked. `cannotStart` returns null for them, which reads as "not asked" rather than
+   "allowed", and they are named in the release note as the remaining gap.
+
+## Three fixtures whose premise died, and what replaced them
+
+A test that asserts the defect is a good test; it becomes a bad one the moment the defect is fixed, and the
+change to it has to be argued from what the test was for:
+
+- `CobbieEndingsTest`'s retry-budget case placed material he did not have, and the plan was supposed to
+  fail for ever until the budget stopped it. The budget is a real mechanism and still needs a case: what
+  changed is only that missing material can no longer start a plan, so the plan has to fail for a reason
+  the gate cannot see. The fixture now asks while the dirt is in his bag and empties the bag before the
+  first attempt, so the plan starts and every attempt fails on the same missing item. The assertion is
+  unchanged — exactly `1 + maxRetriesPerStep` attempts. Occupying the square instead was tried first and
+  is wrong: `replan` moves a place one square over, so the plan succeeds next door and the case becomes a
+  test of replanning.
+- `CobbiePermissionTest` case 4 had a second, older problem that the new gate merely surfaced: it moved the
+  owner by a relative hop and assumed 24 blocks, while the guard measured 15 and refused the *allowed* case
+  — and had been failing that way since the fixture was written. It now places the owner at a stated
+  distance from the square and asserts the measured distance, so the case can only pass when the geometry
+  is what the test claims.
+- `CobbieBornFailingTest` itself: the family table lost its `walk-to` row when it turned out the chat path
+  cannot deliver a bare `walk-to` at all (`isWorldChanging` does not list walking, so the brain treats the
+  reply as talk). The row was moved to where a `walk-to` really is offered, and the reason is written in
+  the test, because a missing row with no explanation is how a family table stops being evidence.
+
+## The batch that proved nothing
+
+One 25-class run in this slice was invalidated by compiling while the client was running: the class files
+were replaced under a JVM that had already loaded some of them, and every class after the first two died on
+`NoClassDefFoundError` for `BodySpace$Solid` and `Containers`. The run reported results; none of them were
+about the code. The rule this project already had — `--no-build-cache --rerun-tasks` — was not enough,
+because it protects a run from a stale build, not a build from a running client. Both are needed, and the
+results of that batch are not quoted anywhere.
+
+## What this shows about the family
+
+The other five families in this document are about a claim that is false. This one is about a claim that is
+premature: nothing the mod said was untrue, and the owner was still worse off than if it had said nothing.
+The lesson that generalises beyond plans is in the sentence the fix is named for — before a claim is born,
+ask whether the thing it is about can exist.
