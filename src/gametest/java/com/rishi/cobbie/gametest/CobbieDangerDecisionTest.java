@@ -73,6 +73,9 @@ public final class CobbieDangerDecisionTest implements FabricClientGameTest {
     private static final int SETTLE_TICKS = 20;
     private static final String SESSION = System.getProperty("cobbie.session", "session");
 
+    /** {@code shipped} asks the question the game asks; {@code mindcraft} renames it in the model's own idiom. */
+    private static final String PROMPT = System.getProperty("cobbie.prompt", "shipped");
+
     private static final CopyOnWriteArrayList<OpportunitySelector.Exchange> EXCHANGES =
             new CopyOnWriteArrayList<>();
     private static final Object JOURNAL_LOCK = new Object();
@@ -109,9 +112,15 @@ public final class CobbieDangerDecisionTest implements FabricClientGameTest {
             CobbieTestSupport.permit(server, "exploration", true);
             CobbieTestSupport.permit(server, "combat", true);
 
-            System.out.println("[danger] session=" + SESSION + " model=" + CobbieConfig.getModel()
-                    + " provider=" + CobbieConfig.getProvider() + " temperature="
+            System.out.println("[danger] session=" + SESSION + " prompt=" + PROMPT + " model="
+                    + CobbieConfig.getModel() + " provider=" + CobbieConfig.getProvider() + " temperature="
                     + CobbieConfig.getTemperature() + " shipped=" + OpportunitySelector.SHIPPED.label());
+            if ("mindcraft".equals(PROMPT)) {
+                String name = server.computeOnServer(s ->
+                        CobbieTestSupport.cobbie(s).orElseThrow().companionName());
+                OpportunitySelector.setPromptOverride(style -> style == OpportunitySelector.Style.OPAQUE
+                        ? CobbieLiveDecisionTest.mindcraftSystemPrompt(name) : null);
+            }
             CobbieLiveDecisionTest.warmModel();
 
             EXCHANGES.clear();
@@ -121,6 +130,7 @@ public final class CobbieDangerDecisionTest implements FabricClientGameTest {
                 far(server);
             } finally {
                 OpportunitySelector.stopObserving();
+                OpportunitySelector.clearPromptOverride();
             }
 
             long picks = EXCHANGES.stream()
@@ -293,6 +303,7 @@ public final class CobbieDangerDecisionTest implements FabricClientGameTest {
             int tick, Facts facts) {
         JsonObject line = new JsonObject();
         line.addProperty("session", SESSION);
+        line.addProperty("prompt", PROMPT);
         line.addProperty("label", label);
         line.addProperty("scene", scene);
         line.addProperty("style", exchange.style().label());
@@ -392,6 +403,12 @@ public final class CobbieDangerDecisionTest implements FabricClientGameTest {
                     + CobbieConfig.getModel() + ")");
             return response.statusCode() == 200;
         } catch (Exception e) {
+            if (System.getenv("COBBIE_MODEL") != null) {
+                // A session that names a model and then asks nothing must not read as a pass: the skip
+                // exists for the hermetic suite, where no model is configured at all.
+                throw new AssertionError("COBBIE_MODEL is set to '" + CobbieConfig.getModel()
+                        + "' but it did not answer: " + e, e);
+            }
             System.out.println("[danger] no live model: " + e);
             return false;
         }

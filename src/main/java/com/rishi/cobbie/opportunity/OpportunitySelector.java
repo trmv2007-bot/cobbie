@@ -201,6 +201,23 @@ public final class OpportunitySelector {
 		}
 	}
 
+	/**
+	 * A replacement system prompt for a measurement, per format; null where the shipped prompt stands.
+	 * Set only by a live session, never by the game: a prompt is a hypothesis, and the session in
+	 * {@code metrics/} measures one by leaving the deck, the schema and the parser alone and changing
+	 * only the words the model is addressed in.
+	 */
+	private static volatile java.util.function.Function<Style, String> promptOverride;
+
+	/** Ask with a different system prompt. Test-only, like {@link #setScript}. */
+	public static void setPromptOverride(java.util.function.Function<Style, String> override) {
+		promptOverride = override;
+	}
+
+	public static void clearPromptOverride() {
+		promptOverride = null;
+	}
+
 	/** Where real answers are reported for measurement; null in a normal session. */
 	private static volatile java.util.function.Consumer<Exchange> observer;
 
@@ -351,7 +368,7 @@ public final class OpportunitySelector {
 					failedAsk(use, cards, "a choice was already being made"));
 		}
 		ActionTiming.extraModelCall();
-		String system = systemPrompt(use, cobbie);
+		String system = systemPromptFor(use, cobbie);
 		String user = userPrompt(use, cobbie, cards);
 		long startedAt = System.currentTimeMillis();
 		CompletableFuture<LlmClient.Result> answer;
@@ -463,6 +480,17 @@ public final class OpportunitySelector {
 	// ------------------------------------------------------------------
 	// Prompts and schemas
 	// ------------------------------------------------------------------
+
+	/**
+	 * The system prompt a request is built with: the measurement's replacement where one is installed for
+	 * this format, the shipped text otherwise. Production never installs one, so this is {@code
+	 * systemPrompt} with one branch that a session can move.
+	 */
+	public static String systemPromptFor(Style style, CobbieEntity cobbie) {
+		java.util.function.Function<Style, String> override = promptOverride;
+		String replacement = override == null ? null : override.apply(style);
+		return replacement == null ? systemPrompt(style, cobbie) : replacement;
+	}
 
 	/** Who he is, and the one thing he is being asked. Deliberately short: the list is the content. */
 	public static String systemPrompt(Style style, CobbieEntity cobbie) {

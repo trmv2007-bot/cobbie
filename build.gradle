@@ -133,6 +133,12 @@ tasks.matching { it.name == "runClientGameTest" }.configureEach { t ->
 	if (session) {
 		t.jvmArgs "-Dcobbie.session=${session}"
 	}
+	// A live session asks the shipped question or the same question in the specialist model's own
+	// idiom; the deck and the parser are identical either way, so the journal records which was used.
+	def prompt = findProperty("cobbiePrompt")
+	if (prompt) {
+		t.jvmArgs "-Dcobbie.prompt=${prompt}"
+	}
 	// The metrics gate runs either with the script at the model boundary (the default, the pipeline) or
 	// with the configured brain answering (the live session a model comparison needs).
 	def gate = findProperty("cobbieGate")
