@@ -1121,6 +1121,246 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		};
 	}
 
+	// ==================================================================
+	// Can this step start? — asked once, before a plan exists
+	// ==================================================================
+
+	/**
+	 * Why the first piece of work in a plan cannot start, in the owner's words, or null when it can.
+	 *
+	 * <p>This is the answer the plan gate asks for before a plan id exists. It is deliberately a
+	 * <b>subset of what {@link #begin(ActionIntent)} would refuse on its first tick</b>: every sentence
+	 * here is a condition the executor already owns, and a step this method lets through is handed to
+	 * the world exactly as before. The value is only in <em>when</em> it is asked — one tick earlier,
+	 * with the plan not yet made, so the owner hears one sentence instead of a promise followed by a
+	 * failure about work that never had a chance.
+	 *
+	 * <p>Only the first step that asks anything of the world reaches this method
+	 * ({@link com.rishi.cobbie.task.TaskRunner} decides that), and a later step is deliberately not
+	 * checked: it may depend on an earlier step having done its work.
+	 */
+	public String cannotStart(ActionIntent intent) {
+		if (intent == null || level() == null) return null;
+		if (!(level() instanceof ServerLevel serverLevel)) return null;
+		String verb = intent.action() == null ? "" : intent.action();
+		BlockPos pos = new BlockPos(intent.x(), intent.y(), intent.z());
+		return switch (verb) {
+			case ActionVocabulary.PLACE -> placeCannotStart(intent.target(), pos);
+			case ActionVocabulary.LIGHT -> placeCannotStart("minecraft:torch", pos);
+			case ActionVocabulary.MINE -> mineCannotStart(intent.target(), pos);
+			case ActionVocabulary.WALK_TO -> walkCannotStart(intent, pos);
+			case ActionVocabulary.TAKE -> takeCannotStart(pos, true);
+			case ActionVocabulary.PUT -> takeCannotStart(pos, false);
+			case ActionVocabulary.SMELT -> smeltCannotStart(intent, pos, serverLevel);
+			case ActionVocabulary.WRITE -> writeCannotStart(pos);
+			case ActionVocabulary.COLLECT -> collectCannotStart();
+			case ActionVocabulary.ATTACK -> attackCannotStart(intent.target());
+			case ActionVocabulary.USE -> useCannotStart(intent, pos);
+			case ActionVocabulary.FETCH -> fetchCannotStart(intent, serverLevel);
+			case ActionVocabulary.GIVE -> giveCannotStart(intent.target());
+			case ActionVocabulary.EQUIP -> equipCannotStart(intent.target());
+			case ActionVocabulary.DROP -> dropCannotStart(intent.target());
+			default -> null;
+		};
+	}
+
+	/** Can he put that block on that square? The same questions placement asks, asked before it starts. */
+	private String placeCannotStart(String blockName, BlockPos pos) {
+		BlockState wanted = resolveState(blockName, pos);
+		if (wanted == null) return "i don't know a block called " + blockName;
+		if (!level().isLoaded(pos)) return "i can't see that part of the world yet";
+		if (this.blockPosition().distSqr(pos) > reachSquared()) {
+			BlockPos stand = standingSpotNear(pos);
+			if (stand == null) return "there's nowhere for me to stand and build that";
+			double navLimit = Math.max(8, CobbieConfig.getNavigationRange());
+			if (this.blockPosition().distSqr(stand) > navLimit * navLimit) {
+				return "that's further than i'll walk to build";
+			}
+		} else {
+			String refusal = placementRefusal(blockName, pos);
+			if (refusal != null) return refusal;
+		}
+		String itemId = BuiltInRegistries.BLOCK.getKey(wanted.getBlock()).toString();
+		return countItem(itemId) < 1 ? "i have no " + plainWords(itemId, blockName) + " to put down" : null;
+	}
+
+	/** Can he dig that block? Air, protected blocks and a place to stand are all reasons it cannot begin. */
+	private String mineCannotStart(String target, BlockPos pos) {
+		if (!level().isLoaded(pos)) return "i can't see that part of the world yet";
+		BlockState state = level().getBlockState(pos);
+		if (state.isAir()) return "there's nothing there to dig";
+		if (PROTECTED.contains(state.getBlock())) return "i won't break " + wordsFor(blockId(state));
+		if (this.blockPosition().distSqr(pos) > reachSquared()) {
+			BlockPos stand = standingSpotNear(pos);
+			if (stand == null) return "there's nowhere for me to stand and dig that";
+			double navLimit = Math.max(8, CobbieConfig.getNavigationRange());
+			if (this.blockPosition().distSqr(stand) > navLimit * navLimit) {
+				return "that's further than i'll walk to dig";
+			}
+			return null;
+		}
+		float hardness = state.getDestroySpeed((ServerLevel) level(), pos);
+		if (hardness < 0) return wordsFor(blockId(state)) + " can't be broken";
+		return breakRefusal(state, blockId(state), hardness);
+	}
+
+	/** Can he walk there? The body has to fit and the walk has to be inside his range. */
+	private String walkCannotStart(ActionIntent intent, BlockPos pos) {
+		if (!level().isLoaded(pos)) return "i can't see that part of the world yet";
+		if (!BodySpace.fits(this::solidAt, pos.getX(), pos.getY(), pos.getZ())) {
+			return "i cannot stand there";
+		}
+		double navLimit = Math.max(8, CobbieConfig.getNavigationRange());
+		if (EXPLORE_WALK.equals(intent.data())) {
+			navLimit = Math.max(navLimit, CobbieConfig.getExplorationRadius());
+		}
+		return this.blockPosition().distSqr(pos) > navLimit * navLimit
+				? "that's further than i'll walk" : null;
+	}
+
+	/** Is there something to open there, and is his arm long enough — the same walk take and put do. */
+	private String takeCannotStart(BlockPos pos, boolean taking) {
+		if (!(level() instanceof ServerLevel serverLevel)) return null;
+		if (!serverLevel.isLoaded(pos)) return "i can't see that part of the world yet";
+		if (Containers.resolve(serverLevel, pos, owner(), CobbieConfig.isEnderChestAllowed()) == null) {
+			return taking ? "there's nothing to take from there" : "there's nothing to put things in there";
+		}
+		if (this.blockPosition().distSqr(pos) > reachSquared() && standingSpotNear(pos) == null) {
+			return "there's nowhere for me to stand by that";
+		}
+		return null;
+	}
+
+	/** Is there a furnace there, and does he know what that thing cooks into? */
+	private String smeltCannotStart(ActionIntent intent, BlockPos pos, ServerLevel serverLevel) {
+		Container furnace = Containers.resolve(serverLevel, pos, owner(), CobbieConfig.isEnderChestAllowed());
+		if (furnace == null || !Containers.isFurnace(furnace)) return "there's no furnace there";
+		String input = resolveItemId(intent.target());
+		if (smeltResultFor(serverLevel, input) != null) return null;
+		return input == null ? "tell me what to cook"
+				: "i don't know how to cook " + plainWords(input, intent.target());
+	}
+
+	/** Is the sign he was sent to actually a sign? */
+	private String writeCannotStart(BlockPos pos) {
+		if (!level().isLoaded(pos)) return "i can't see that part of the world yet";
+		if (!(level().getBlockEntity(pos) instanceof net.minecraft.world.level.block.entity.SignBlockEntity)) {
+			return "there's no sign there";
+		}
+		if (this.blockPosition().distSqr(pos) > reachSquared() && standingSpotNear(pos) == null) {
+			return "there's nowhere for me to stand by that";
+		}
+		return null;
+	}
+
+	/** Is there a pile at all? "pick up" with nothing on the ground is not a job. */
+	private String collectCannotStart() {
+		ItemEntity nearest = nearestCollectable();
+		if (nearest == null) return "there's nothing to pick up around here";
+		double navLimit = Math.max(8, CobbieConfig.getNavigationRange());
+		return this.blockPosition().distSqr(nearest.blockPosition()) > navLimit * navLimit
+				? "that's further than i'll walk for it" : null;
+	}
+
+	/** Is there anything he is allowed to fight? The hunting rule's own sentence when it is the reason. */
+	private String attackCannotStart(String target) {
+		if (!CobbieConfig.isCombatAllowed()) return "fighting is switched off";
+		if (chooseAttackTarget(target) != null) return null;
+		String animal = refusedAnimalNear(target);
+		return animal == null ? "nothing I am allowed to fight is nearby" : animal;
+	}
+
+	/**
+	 * Can he use that? The item is resolved without equipping it — the start path moves it into his hand,
+	 * which is a change, and a question must not make one — and the hazard guard is asked here because
+	 * it is the one refusal that is known before he walks anywhere.
+	 */
+	private String useCannotStart(ActionIntent intent, BlockPos pos) {
+		if (!(level() instanceof ServerLevel serverLevel)) return null;
+		boolean atBlock = intent.x() != 0 || intent.y() != 0 || intent.z() != 0;
+		if (atBlock && !level().isLoaded(pos)) return "i can't see that part of the world yet";
+		String target = intent.target() == null ? "" : intent.target().trim();
+		ItemStack held;
+		if (target.isEmpty()) {
+			held = this.getMainHandItem();
+		} else if (matchesItem(target, this.getMainHandItem())) {
+			held = this.getMainHandItem();
+		} else {
+			var resolved = resolveDescribed(target);
+			if (!resolved.ok()) return resolved.refusal();
+			int slot = slotOf(resolved.chosen());
+			held = slot < 0 ? ItemStack.EMPTY : inventory.getItem(slot);
+			if (slot < 0 && !candidateOf(this.getMainHandItem()).equals(resolved.chosen())) {
+				return "i lost track of my " + target;
+			}
+		}
+		if (held.isEmpty() && !atBlock && (intent.data() == null || intent.data().isBlank())) {
+			return target.isEmpty() ? "i'm not holding anything to use" : "i have no " + target + " to use";
+		}
+		if (held.is(Items.FISHING_ROD)) return NO_FISHING;
+		com.rishi.cobbie.safety.Hazards.Act hazard = com.rishi.cobbie.safety.Hazards.actOf(held,
+				atBlock ? serverLevel.getBlockState(pos) : null);
+		if (hazard != null) {
+			String refusal = com.rishi.cobbie.safety.Hazards.refusalFor(this, hazard,
+					atBlock ? pos : this.blockPosition());
+			if (refusal != null) {
+				Metrics.hazard(hazard.name(), refusal);
+				return refusal;
+			}
+		}
+		if (atBlock && this.blockPosition().distSqr(pos) > reachSquared() && standingSpotNear(pos) == null) {
+			return "there's nowhere for me to stand by that";
+		}
+		return null;
+	}
+
+	/** Can the errand even be planned — does he know what the words mean and where to look? */
+	private String fetchCannotStart(ActionIntent intent, ServerLevel serverLevel) {
+		String words = intent.target() == null ? "" : intent.target().trim();
+		if (words.isEmpty()) return "tell me what to bring you";
+		Fetch probe = new Fetch(words, quantity(intent.data(), FETCH_MAX, 1));
+		probe.deadline = this.tickCount + FETCH_DEADLINE_TICKS;
+		com.rishi.cobbie.action.ItemWords.Result inBag =
+				com.rishi.cobbie.action.ItemWords.resolve(words, carriedByItem().keySet());
+		if (inBag.ok() && countItem(inBag.id()) >= probe.wanted) return null;
+		return planFetchLook(probe, serverLevel);
+	}
+
+	/** Is the thing he was told to hand over actually in his bag? */
+	private String giveCannotStart(String target) {
+		String wanted = target == null ? "" : target.trim();
+		for (int i = 0; i < inventory.getContainerSize(); i++) {
+			ItemStack stack = inventory.getItem(i);
+			if (!stack.isEmpty() && matchesItem(wanted, stack)) return null;
+		}
+		return wanted.isEmpty() ? "i have nothing to give you" : "i have no " + wanted + " to give you";
+	}
+
+	/** Is the thing he was told to put on resolvable at all — an id, or the owner's description of it? */
+	private String equipCannotStart(String target) {
+		String wanted = target == null ? "" : target.trim();
+		var resolved = resolveDescribed(wanted);
+		if (resolved.ok()) return null;
+		return wanted.isEmpty() ? "i have nothing to put on" : resolved.refusal();
+	}
+
+	/** Is there anything to drop, by that name? */
+	private String dropCannotStart(String target) {
+		String wanted = target == null ? "" : target.trim();
+		for (int i = 0; i < inventory.getContainerSize(); i++) {
+			ItemStack stack = inventory.getItem(i);
+			if (!stack.isEmpty() && matchesItem(wanted, stack)) return null;
+		}
+		return wanted.isEmpty() ? "i'm not carrying anything" : "i have no " + wanted + " to drop";
+	}
+
+	/** A block id as the owner says it, falling back to their own word for it. */
+	private static String plainWords(String id, String said) {
+		String plain = Narrator.shortTarget(id);
+		if (plain != null) return plain;
+		return said == null || said.isBlank() ? id : said;
+	}
+
 	/**
 	 * Where else this same step could be done, now that the place it named is taken.
 	 *

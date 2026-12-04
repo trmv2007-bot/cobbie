@@ -119,6 +119,7 @@ public final class CobbieGameTests implements FabricClientGameTest {
             new CobbieMemoryRecallTest(),
             new CobbieMemoryWorldTest(),
             new CobbiePermissionTest(),
+            new CobbieBornFailingTest(),
             new CobbieMetricsGateTest());
 
     @Override

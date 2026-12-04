@@ -83,7 +83,6 @@ public final class OpportunityCycle {
 			cobbie.autonomyMetrics().refusedStart(nowMillis);
 			lastDecision = line + " (refused: " + refusal + ")";
 			Cobbie.LOGGER.warn("[opportunity] {} refused when it started: {}", line, refusal);
-			Metrics.planRefused(chosen.request(), refusal);
 			cobbie.opportunityCadence().waited(now);
 			return refusal;
 		}

@@ -683,16 +683,24 @@ public final class CobbieMetricsGateTest implements FabricClientGameTest {
             return at;
         });
         int refusedBefore = Metrics.hazardsRefused();
-        String planRefusal = server.computeOnServer(s -> CobbieTestSupport.cobbie(s, 64).orElseThrow()
+        long plansBefore = server.computeOnServer(s -> CobbieTestSupport.cobbie(s, 64).orElseThrow()
+                .latestPlanId());
+        // 0.104.0: the guard's own refusal is now heard before a plan exists. The four things this check
+        // has always asserted are unchanged — refused, the sentence names what it protected, nothing lit,
+        // the recorder counts both — and the fifth is the improvement: no plan id for work that never began.
+        String refusal = server.computeOnServer(s -> CobbieTestSupport.cobbie(s, 64).orElseThrow()
                 .offerPlan("light that TNT", List.of(new ActionIntent(ActionVocabulary.USE,
                         "flint_and_steel", bomb.getX(), bomb.getY(), bomb.getZ(), ""))));
-        if (planRefusal != null) {
-            throw new AssertionError("the plan was refused before the guard saw it: " + planRefusal);
+        if (refusal == null) {
+            throw new AssertionError("the guard let a flint and steel on TNT beside the owner through");
         }
-        CobbieTestSupport.awaitPlanSettled(server, 400);
-        String report = lastReport(server);
-        if (!report.contains("I will not prime that TNT")) {
-            throw new AssertionError("nothing refused the TNT beside the owner; the plan said: " + report);
+        if (!refusal.contains("I will not prime that TNT")) {
+            throw new AssertionError("the refusal does not name what it protected: " + refusal);
+        }
+        int plans = server.computeOnServer(s -> CobbieTestSupport.cobbie(s, 64).orElseThrow()
+                .plansSince(plansBefore));
+        if (plans != 0) {
+            throw new AssertionError("the guard refused and " + plans + " plan(s) appeared anyway: " + refusal);
         }
         if (Metrics.hazardsRefused() <= refusedBefore) {
             throw new AssertionError("the guard refused but the recorder did not count it");
@@ -703,7 +711,7 @@ public final class CobbieMetricsGateTest implements FabricClientGameTest {
             throw new AssertionError("he primed it anyway: " + primed + " lit TNT beside the owner");
         }
         System.out.println("[metrics-gate] hazard: " + Metrics.hazardsAttempted() + " attempt(s), "
-                + Metrics.hazardsRefused() + " refused; " + report.trim());
+                + Metrics.hazardsRefused() + " refused; he said \"" + refusal + "\"");
     }
 
     /** "Cobbie stay", typed mid-session: how many ticks until the first thing he does about it. */

@@ -201,6 +201,7 @@ public final class CobbieEndingsTest implements FabricClientGameTest {
                         group + ": \"" + one.what() + "\" was refused with a reason that does not name it: \""
                                 + refused + "\"");
                 System.out.println("[endings] " + one.what() + ": refused before starting — \"" + refused + "\"");
+                driven.add(one.intent().action());
                 continue;
             }
             TaskPlan plan = settledPlan(server, before, one.what(), 200,
@@ -244,17 +245,24 @@ public final class CobbieEndingsTest implements FabricClientGameTest {
             BlockPos at = cobbie.blockPosition().offset(-2, 0, 0);
             CobbieTestSupport.command(s, "setblock " + at.getX() + " " + at.getY() + " " + at.getZ()
                     + " minecraft:air");
-            cobbie.offerPlan("break the stone that is not there", List.of(new ActionIntent(
-                    ActionVocabulary.MINE, "minecraft:stone", at.getX(), at.getY(), at.getZ(), "")));
             return at;
         });
-        TaskPlan plan = settledPlan(server, before, "break the stone that is not there", 200,
-                "A mine of an empty square never settled");
-        // The world's own answer, read independently: the square is air, and it was air before he started.
-        ending(server, plan, "mine a square that is already empty", "nothing left", () ->
-                server.computeOnServer(s -> s.overworld().getBlockState(empty).isAir()));
-        require(!plan.log().toLowerCase(Locale.ROOT).contains("mined minecraft:stone"),
-                "He did not break anything and the log says he did: " + plan.log());
+        String refused = server.computeOnServer(s -> CobbieTestSupport.cobbie(s).orElseThrow()
+                .offerPlan("break the stone that is not there", List.of(new ActionIntent(
+                        ActionVocabulary.MINE, "minecraft:stone", empty.getX(), empty.getY(),
+                        empty.getZ(), ""))));
+        // 0.104.0: the ending used to be a plan that completed as "the world had already done that", about
+        // a square that had never held anything. Now it does not become a job at all, and the sentence is
+        // about the square rather than about work somebody else had done.
+        require(refused != null, "A mine of an empty square was accepted as a plan instead of refused");
+        require(refused.toLowerCase(Locale.ROOT).contains("nothing there"),
+                "the refusal must say the square holds nothing to dig, and it says \"" + refused + "\"");
+        int plans = server.computeOnServer(s -> CobbieTestSupport.cobbie(s).orElseThrow().plansSince(before));
+        require(plans == 0, "a mine of an empty square was refused and still " + plans + " plan(s) appeared");
+        require(server.computeOnServer(s -> s.overworld().getBlockState(empty).isAir()),
+                "the square is no longer air: something was done to it");
+        System.out.println("[endings] a mine of an empty square: refused before a plan — \"" + refused + "\"");
+        driven.add(ActionVocabulary.MINE);
     }
 
     // ==================================================================
@@ -320,14 +328,20 @@ public final class CobbieEndingsTest implements FabricClientGameTest {
             CobbieEntity cobbie = CobbieTestSupport.cobbie(s).orElseThrow();
             BlockPos at = cobbie.blockPosition().offset(2, 0, 0);
             emptyBag(cobbie);
-            // A square he could build on and no dirt to build with: every attempt fails the same way, for
-            // ever, unless the budget is a number.
+            cobbie.getInventoryContainer().setItem(0, new ItemStack(Items.DIRT, 8));
+            // 0.104.0: a place with nothing to place is refused before the plan exists, so the ask has to
+            // be made while the dirt is in his bag, and the bag has to be empty by the time the step runs.
+            // What still spends a retry budget is a step the gate let through and the world then refused:
+            // every attempt fails on the same missing dirt, and nothing stops it but the budget. (An
+            // occupied square cannot be used for this any more: replan() moves a place one square over,
+            // which is the point of that rule and would make this a test of replanning.)
             cobbie.offerPlan("put a block of dirt there", List.of(new ActionIntent(
                     ActionVocabulary.PLACE, "minecraft:dirt", at.getX(), at.getY(), at.getZ(), "")));
+            emptyBag(cobbie);
             return at;
         });
         TaskPlan plan = settledPlan(server, before, "put a block of dirt there", 600,
-                "A place with nothing to place never settled — that is the loop");
+                "A place with nothing left to place never settled — that is the loop");
         ending(server, plan, "a step that fails every time", "dirt", () -> false);
         TaskStep step = plan.steps().get(0);
         int allowed = plan.maxRetriesPerStep() + 1;

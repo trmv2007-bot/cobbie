@@ -80,30 +80,43 @@ public final class CobbieDescribeTest implements FabricClientGameTest {
                 return null;
             });
             // Both swords match "diamond sword", so there is nothing to choose between them on those words.
-            server.computeOnServer(s -> {
-                CobbieTestSupport.cobbie(s).orElseThrow().offerPlan("get my diamond sword",
-                        List.of(new ActionIntent(ActionVocabulary.EQUIP, "diamond sword", 0, 0, 0, "")));
-                return null;
-            });
-            CobbieTestSupport.awaitPlanSettled(server, 600);
-            String ambiguous = lastFailure(server);
+            // 0.104.0: the question is answered before a plan exists, so the refusal is the answer rather
+            // than a failed step — reading lastPlan() here would blame whatever ran last, which is exactly
+            // the attribution mistake CobbieNarrationTest documents.
+            long beforeAmbiguous = server.computeOnServer(s -> CobbieTestSupport.cobbie(s).orElseThrow()
+                    .latestPlanId());
+            String ambiguous = server.computeOnServer(s -> CobbieTestSupport.cobbie(s).orElseThrow()
+                    .offerPlan("get my diamond sword", List.of(new ActionIntent(ActionVocabulary.EQUIP,
+                            "diamond sword", 0, 0, 0, ""))));
             if (ambiguous == null || !ambiguous.toLowerCase().contains("which one")) {
-                throw new AssertionError("Two sharp swords did not produce a question: " + lastReport(server));
+                throw new AssertionError("Two sharp swords did not produce a question: " + ambiguous
+                        + " | last plan " + lastReport(server));
             }
             if (!ambiguous.contains("diamond sword")) {
                 throw new AssertionError("The refusal did not list the candidates: " + ambiguous);
             }
+            int plansForAmbiguous = server.computeOnServer(s -> CobbieTestSupport.cobbie(s).orElseThrow()
+                    .plansSince(beforeAmbiguous));
+            if (plansForAmbiguous != 0) {
+                throw new AssertionError("A question about which sword became " + plansForAmbiguous
+                        + " plan(s): " + ambiguous);
+            }
 
             // --- 3. Something he is not carrying never resolves. ---
-            server.computeOnServer(s -> {
-                CobbieTestSupport.cobbie(s).orElseThrow().offerPlan("get my netherite axe",
-                        List.of(new ActionIntent(ActionVocabulary.EQUIP, "netherite_axe", 0, 0, 0, "")));
-                return null;
-            });
-            CobbieTestSupport.awaitPlanSettled(server, 600);
-            String absent = lastFailure(server);
+            long beforeAbsent = server.computeOnServer(s -> CobbieTestSupport.cobbie(s).orElseThrow()
+                    .latestPlanId());
+            String absent = server.computeOnServer(s -> CobbieTestSupport.cobbie(s).orElseThrow()
+                    .offerPlan("get my netherite axe", List.of(new ActionIntent(ActionVocabulary.EQUIP,
+                            "netherite_axe", 0, 0, 0, ""))));
             if (absent == null || !absent.contains("netherite_axe")) {
-                throw new AssertionError("An item he does not carry resolved to something: " + lastReport(server));
+                throw new AssertionError("An item he does not carry resolved to something: " + absent
+                        + " | last plan " + lastReport(server));
+            }
+            int plansForAbsent = server.computeOnServer(s -> CobbieTestSupport.cobbie(s).orElseThrow()
+                    .plansSince(beforeAbsent));
+            if (plansForAbsent != 0) {
+                throw new AssertionError("An item he does not carry became " + plansForAbsent
+                        + " plan(s): " + absent);
             }
 
             System.out.println("[gametest] describe ok: \"worst pickaxe\" took the worn one (" + remaining

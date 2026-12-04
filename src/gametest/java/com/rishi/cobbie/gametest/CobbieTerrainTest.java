@@ -253,26 +253,27 @@ public final class CobbieTerrainTest implements FabricClientGameTest {
         }
         BlockPos wall = setup[1];
 
+        // 0.104.0: the refusal is the answer before a plan exists, so it is returned rather than spoken
+        // here. The speaking half is asserted where a player actually hears him — CobbieBornFailingTest
+        // sends the same instruction through chat and checks the line that reaches the owner's chat.
         String refusal = server.computeOnServer(s -> CobbieTestSupport.cobbie(s).orElseThrow()
                 .offerPlan("walk into the wall", List.of(new ActionIntent(ActionVocabulary.WALK_TO, "",
                         wall.getX(), wall.getY(), wall.getZ(), ""))));
-        if (refusal != null) throw new AssertionError("walk-to into stone refused the whole plan: " + refusal);
-
-        String said = "";
-        for (int tick = 0; tick < 100 && !said.contains("cannot stand there"); tick++) {
-            context.waitTicks(5);
-            said = stoppedWith(server);
+        if (refusal == null) {
+            throw new AssertionError("walk-to into stone at " + wall.toShortString() + " was accepted as a plan");
         }
+        if (!refusal.contains("cannot stand there")) {
+            throw new AssertionError("the walk into stone at " + wall.toShortString() + " was refused for some"
+                    + " other reason: " + refusal);
+        }
+        // A refusal that still walks is not a refusal: nothing may move him after this answer.
+        context.waitTicks(20);
         Reading after = requireAlive(server, wall, "after being asked to stand in stone");
-        if (!said.contains("cannot stand there")) {
-            throw new AssertionError("Asked to walk into stone at " + wall.toShortString() + " he did not say he "
-                    + "cannot stand there; he said \"" + said + "\" and ended at " + after.where());
-        }
         if (!after.where().startsWith(setup[0].toShortString())) {
             throw new AssertionError("He refused the destination at " + wall.toShortString() + " but moved to "
                     + after.where() + " anyway — a refusal that still walks is not a refusal");
         }
-        System.out.println("[gametest] terrain ok: a destination inside stone is refused — \"" + said
+        System.out.println("[gametest] terrain ok: a destination inside stone is refused — \"" + refusal
                 + "\", still at " + after.where() + " (" + after.healthText() + ")");
     }
 
