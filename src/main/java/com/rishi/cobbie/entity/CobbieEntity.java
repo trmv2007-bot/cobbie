@@ -727,6 +727,7 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		if (refusal == null) {
 			initiativePlan = true;
 			initiativePlanId = tasks.latestPlanId();
+			Metrics.ownInitiative(initiativePlanId);
 			planOrigin = this.blockPosition().immutable();
 			interruptedPlan = opportunity.request();
 			autonomyMetrics.started(initiativePlanId, Metrics.Companion.classify(opportunity),

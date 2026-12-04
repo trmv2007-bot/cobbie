@@ -85,6 +85,38 @@ asserting the same five things. Its numbers are recorded in `metrics/gate-0.99.0
 gate) and `metrics/gate-0.92.0.md` (where it started). It measures the pipeline and never the model;
 every decision in it is recorded as `scripted`.
 
+## The live gate
+
+The same class, with nothing standing in for the brain:
+`... -PcobbieTests=MetricsGate -PcobbieGate=live --no-build-cache --rerun-tasks`. The shipped cadence
+asks the configured model, and the model comes from the harness's own configuration — `COBBIE_MODEL`
+and friends, or `config/cobbie.json` in the run directory — never from the shipped default. Same flat
+world, same 6000-tick clock, same four owner events (walk off, TNT beside the owner, `cobbie stay`, a
+`remember never` correction), and two frozen one-health zombies added at tick 2100: one idle and in
+sight, which is what the assessor offers as `fight`, and one holding the owner, which is what it offers
+as `protect`. Without a hostile in the scene those two candidates never exist, and a model that always
+takes them would measure the same as one that never does.
+
+It asserts only what the model cannot change: the guard refuses, he comes back inside the separation
+limit, `cobbie stay` is answered inside the budget, the owner's correction takes the candidate off the
+list, and the model answered at least once. Everything else it prints — the pick mix, the latency, the
+plans, and the one number the scripted gate cannot produce.
+
+The mode exists because the scripted gate cannot compare models at all: its script answers before the
+client is ever called, so "the gate under two models" is the same run twice. The first comparison made in
+the live mode is `model-outcomes-0.103.0.md` — Spark against `lfm2.5:8b`, two sessions each, with the
+journals beside it.
+
+## Started and not finished
+
+`Plans:` now reads `N started, M completed, … ; unfinished K of N (his own A started, B finished, C
+unfinished)`. Every start carries the plan id into the log line and every ending closes it, so `K` is
+plans with no terminal ending — a plan still running when the clock stops counts, where the ending
+buckets alone would call it nothing. `his own` counts only the plans he chose through the opportunity
+cycle: an owner instruction that the owner then cancels is not charged to the model as an abandoned
+project. `Session:` also separates `rejected` (the model answered WAIT) from `unanswered` (no answer
+arrived at all); they used to share one counter, which made a decisive model look like a dead socket.
+
 ## The final gate, and the 0.100.0 numbers
 
 The arc's gate is four runs, in this order, on the head being released. They are not interchangeable:

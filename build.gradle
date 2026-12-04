@@ -133,6 +133,12 @@ tasks.matching { it.name == "runClientGameTest" }.configureEach { t ->
 	if (session) {
 		t.jvmArgs "-Dcobbie.session=${session}"
 	}
+	// The metrics gate runs either with the script at the model boundary (the default, the pipeline) or
+	// with the configured brain answering (the live session a model comparison needs).
+	def gate = findProperty("cobbieGate")
+	if (gate) {
+		t.jvmArgs "-Dcobbie.gate=${gate}"
+	}
 	// 0.17.0: the suite talks to a real model. Let the surrounding environment supply one without any
 	// key reaching a file: the same COBBIE_* variables the mod reads at runtime.
 	if (t instanceof JavaExec) {

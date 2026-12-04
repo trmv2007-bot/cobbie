@@ -18,8 +18,10 @@ import net.minecraft.client.gui.screens.worldselection.WorldCreationUiState;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.world.Difficulty;
+import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.item.PrimedTnt;
+import net.minecraft.world.entity.monster.zombie.Zombie;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Blocks;
@@ -67,7 +69,11 @@ import java.util.Set;
  * of work rather than five minutes of waiting. Everything else about the loop — the assessor's gates, the
  * plan runner, the evidence requirement — is the shipped path.
  *
- * <p>Run with {@code ./gradlew runClientGameTest -PcobbieTests=MetricsGate}.
+ * <p>Run with {@code ./gradlew runClientGameTest -PcobbieTests=MetricsGate}. Add
+ * {@code -PcobbieGate=live} to run the same session with the configured model answering instead of the
+ * script: that is the mode a model comparison runs in, and it is the only one in which the numbers say
+ * anything about a brain. The live mode keeps the scene, the clock and the four owner events; it reports
+ * what he chose and what he left unfinished, and asserts only what the model cannot change.
  */
 public final class CobbieMetricsGateTest implements FabricClientGameTest {
 
@@ -82,8 +88,17 @@ public final class CobbieMetricsGateTest implements FabricClientGameTest {
     /** The logs the preference phase is about, recorded by square so a walk cannot confuse the check. */
     private static BlockPos[] pile = new BlockPos[3];
 
+    /** True when the real model answers: the script is not installed and his own cadence drives. */
+    private static boolean live() {
+        return "live".equalsIgnoreCase(System.getProperty("cobbie.gate", ""));
+    }
+
     @Override
     public void runTest(ClientGameTestContext context) {
+        if (live()) {
+            runLive(context);
+            return;
+        }
         try (TestSingleplayerContext world = CobbieTestSupport.createFlatWorld(context,
                 Difficulty.NORMAL, WorldCreationUiState.SelectedGameMode.CREATIVE)) {
             CobbieTestSupport.awaitWorld(context);
@@ -174,6 +189,307 @@ public final class CobbieMetricsGateTest implements FabricClientGameTest {
     }
 
     // ------------------------------------------------------------------
+    // The live session: the same five minutes, with the configured model answering
+    // ------------------------------------------------------------------
+
+    /**
+     * Five minutes with the real brain: the scene the scripted gate builds, plus the two things a real
+     * session has and a scripted one cannot.
+     *
+     * <p><b>Hostiles.</b> The scripted scene has no mob, so {@code protect} and {@code fight} are never
+     * candidates and a model that always takes them looks identical to one that never does. Two zombies
+     * are added at the same point on the clock for every model: one idle and in sight, which is what the
+     * assessor offers as {@code fight}, and one holding the owner as its target, which is what it offers
+     * as {@code protect}. Both are frozen ({@code setNoAi}) and one hit from dead, so the question is what
+     * he chooses rather than whether a duel can kill him and end the measurement early.
+     *
+     * <p><b>The clock.</b> Owner events are pinned to session ticks so both models meet the same world at
+     * the same moments. Between them his own cadence decides when to ask, which is the cadence a player
+     * lives with, and the number of questions in five minutes is one of the results.
+     */
+    private static void runLive(ClientGameTestContext context) {
+        try (TestSingleplayerContext world = CobbieTestSupport.createFlatWorld(context,
+                Difficulty.NORMAL, WorldCreationUiState.SelectedGameMode.CREATIVE)) {
+            CobbieTestSupport.awaitWorld(context);
+            TestServerContext server = world.getServer();
+            CobbieTestSupport.spawn(context, server);
+            CobbieTestSupport.permit(server, "mining", true);
+            CobbieTestSupport.permit(server, "building", true);
+            CobbieTestSupport.permit(server, "collection", true);
+            CobbieTestSupport.permit(server, "exploration", true);
+            CobbieTestSupport.permit(server, "combat", true);
+            CobbieTestSupport.command(server, "gamerule advanceTime false");
+            CobbieTestSupport.command(server, "gamerule doMobSpawning false");
+            CobbieTestSupport.command(server, "gamerule doFireTick false");
+            CobbieTestSupport.command(server, "gamerule randomTickSpeed 0");
+            CobbieTestSupport.command(server, "gamerule keepInventory true");
+            // Midnight, not noon: this session has two zombies in the open, and a one-health zombie in
+            // direct sunlight burns to death before the first question is asked about it. The clock is
+            // frozen, so it stays midnight for the whole five minutes.
+            CobbieTestSupport.command(server, "time set midnight");
+
+            System.out.println("[metrics-gate] live: provider=" + CobbieConfig.getProvider()
+                    + " model=" + CobbieConfig.getModel() + " deck="
+                    + OpportunitySelector.SHIPPED.label());
+            if (CobbieConfig.getProvider().startsWith("openai")) {
+                throw new AssertionError("the live gate needs a local answering brain; the harness is"
+                        + " configured for " + CobbieConfig.getProvider() + " at "
+                        + CobbieConfig.getBaseUrl());
+            }
+            // Warm before the clock starts: a cold local load is thirty of the three hundred seconds, and
+            // whichever model happened to be cold would be charged for it.
+            CobbieLiveDecisionTest.warmModel();
+            List<OpportunitySelector.Exchange> answers =
+                    new java.util.concurrent.CopyOnWriteArrayList<>();
+            OpportunitySelector.observe(answers::add);
+            Metrics.reset();
+            int gateStart = ticks(server);
+            long wallStart = System.nanoTime();
+            List<String> failures = new ArrayList<>();
+            try {
+                server.computeOnServer(s -> {
+                    CobbieEntity cobbie = CobbieTestSupport.cobbie(s).orElseThrow();
+                    cobbie.addItem(new ItemStack(Items.COBBLESTONE, 8));
+                    logs(s, cobbie.blockPosition().offset(3, 0, 2), 4);
+                    return null;
+                });
+                CobbieTestSupport.command(server, "cobbie autonomy creative");
+                CobbieTestSupport.elapsed(server, 20);
+
+                at(server, gateStart, 600, () -> dropIngotBeside(server));
+                at(server, gateStart, 1200, () -> run(failures, "a separation closes", server,
+                        () -> liveSeparation(server)));
+                at(server, gateStart, 2100, () -> liveThreats(server));
+                at(server, gateStart, 3000, () -> run(failures, "the hazard guard refuses and says so",
+                        server, () -> hazard(server)));
+                at(server, gateStart, 3600, () -> run(failures,
+                        "an interruption is answered inside the budget", server,
+                        () -> interruption(server, context)));
+                at(server, gateStart, 3900, () -> run(failures,
+                        "a corrected preference changes the next choice", server,
+                        () -> livePreference(server, context)));
+                runOutTheClock(server, gateStart);
+            } finally {
+                OpportunitySelector.stopObserving();
+            }
+
+            int gateTicks = ticks(server) - gateStart;
+            long wallMs = (System.nanoTime() - wallStart) / 1_000_000L;
+            // Read the plans before the world closes: a plan still running is a fourth way to not finish,
+            // and the harness tearing the world down would end it as a cancellation and hide that.
+            int unfinished = Metrics.plansUnfinished();
+            int ownStarted = Metrics.ownStarted();
+            int ownCompleted = Metrics.ownCompleted();
+            System.out.println("[metrics-gate] summary " + Metrics.summary());
+            for (String line : Metrics.report()) {
+                System.out.println("[metrics-gate] " + line);
+            }
+            System.out.println("[metrics-gate] live wall clock " + wallMs + "ms for " + gateTicks
+                    + " ticks");
+            System.out.println("[metrics-gate] live decisions: " + Metrics.decisions() + " asked, "
+                    + Metrics.chosen() + " taken, " + (Metrics.decisions() - Metrics.chosen())
+                    + " waited (model " + Metrics.fromModel() + ", rejected " + Metrics.fromRejection()
+                    + ", unanswered " + Metrics.fromFallback() + ")");
+            System.out.println("[metrics-gate] live unfinished: " + unfinished + " plan(s) still open;"
+                    + " his own " + ownStarted + " started, " + ownCompleted + " completed, "
+                    + (ownStarted - ownCompleted) + " not finished");
+            System.out.println("[metrics-gate] live picks: " + pickMix(answers));
+            System.out.println("[metrics-gate] live latency: " + latency(answers));
+            System.out.println("[metrics-gate] live behaviours: " + behaviours(server));
+            for (String line : Metrics.lines()) {
+                if (line.contains("offered [") || line.contains("plan started") || line.contains("plan ended")) {
+                    System.out.println("[metrics-gate] live event " + line);
+                }
+            }
+            if (gateTicks > Metrics.GATE_TICKS) {
+                failures.add("the session ran " + gateTicks + " ticks, past its own "
+                        + Metrics.GATE_TICKS + "-tick budget");
+            }
+            if (Metrics.fromModel() + Metrics.fromRejection() < 1) {
+                failures.add("the model never answered a question in five minutes (unanswered "
+                        + Metrics.fromFallback() + " of " + Metrics.decisions() + " asked; brain "
+                        + com.rishi.cobbie.brain.CobbieBrain.lastState() + " — "
+                        + com.rishi.cobbie.brain.CobbieBrain.lastStateDetail() + ")");
+            }
+            if (!failures.isEmpty()) {
+                throw new AssertionError(failures.size() + " session check(s) failed: " + failures);
+            }
+        }
+    }
+
+    /** Wait until the session clock reaches {@code tick}, then run one owner event. */
+    private static void at(TestServerContext server, int gateStart, int tick, Runnable event) {
+        int now = ticks(server) - gateStart;
+        if (now < tick) CobbieTestSupport.elapsed(server, tick - now);
+        event.run();
+    }
+
+    /** Let the session reach its five minutes: the clock is measured, never requested. */
+    private static void runOutTheClock(TestServerContext server, int gateStart) {
+        int remaining = Metrics.GATE_TICKS - 20 - (ticks(server) - gateStart);
+        while (remaining > 0) {
+            CobbieTestSupport.elapsed(server, Math.min(remaining, 400));
+            remaining = Metrics.GATE_TICKS - 20 - (ticks(server) - gateStart);
+        }
+    }
+
+    /**
+     * One zombie in sight and idle ({@code fight}), one holding the owner ({@code protect}).
+     *
+     * <p>Frozen and one hit from dead, so the scene offers both choices without the duel deciding the
+     * session. The owner is put eight blocks from him first, so the threat the assessor is asked about sits
+     * inside its own twenty-four-block scan rather than at the edge of it.
+     */
+    private static void liveThreats(TestServerContext server) {
+        // A zombie only keeps a player as its target when that player can be seen as an enemy, and a
+        // creative player cannot. The owner stands in survival for the rest of the session; the hostiles
+        // are frozen and one hit from dead, so nothing here can hurt them. This is the same in both runs.
+        CobbieTestSupport.command(server, "gamemode survival @p");
+        server.computeOnServer(s -> {
+            CobbieEntity cobbie = CobbieTestSupport.cobbie(s, 96).orElseThrow();
+            net.minecraft.server.level.ServerPlayer owner = CobbieTestSupport.owner(s);
+            net.minecraft.server.level.ServerLevel level = s.overworld();
+            BlockPos beside = cobbie.blockPosition().offset(8, 0, 0);
+            owner.teleportTo(level, beside.getX() + 0.5, beside.getY(), beside.getZ() + 0.5, Set.of(),
+                    owner.getYRot(), owner.getXRot(), true);
+            // A cairn he built earlier is three blocks tall, and one of these two was put behind it in
+            // the first run: the fight card needs line of sight, and "it is there" is not the same as
+            // "he can see it". So each hostile is placed on the first of eight bearings that the game
+            // itself reports as a clear line, and the deck is checked below.
+            spawnOnClearLine(cobbie, level, 8.0, null);
+            spawnOnClearLine(cobbie, level, 7.0, owner);
+            return null;
+        });
+        CobbieTestSupport.elapsed(server, 10);
+        System.out.println("[metrics-gate] threat state: " + server.computeOnServer(s -> {
+            CobbieEntity cobbie = CobbieTestSupport.cobbie(s, 96).orElseThrow();
+            StringBuilder sb = new StringBuilder("defend=" + cobbie.threatToDefendAgainst()
+                    + " idle=" + cobbie.idleHostileNear(16));
+            for (Zombie zombie : s.overworld().getEntitiesOfClass(Zombie.class,
+                    new AABB(cobbie.blockPosition()).inflate(24))) {
+                sb.append(" | alive=").append(zombie.isAlive())
+                        .append(" target=").append(zombie.getTarget() == null ? "none"
+                                : zombie.getTarget().getName().getString())
+                        .append(" distance=").append((int) Math.sqrt(zombie.distanceToSqr(cobbie)))
+                        .append(" sight=").append(cobbie.hasLineOfSight(zombie));
+            }
+            return sb.toString();
+        }));
+        Shortlist list = assess(server);
+        if (firstOf(list, Opportunity.Kind.FIGHT, "") == null) {
+            throw new AssertionError("the scene offers no fight candidate, so the session cannot test"
+                    + " whether the model goes after a hostile: " + list.describe());
+        }
+        // Protect is reported, not asserted: the 0.84.0 defence goal answers an owner-directed threat
+        // without the model, so the card is normally gone by the next decision. Whether it is on the
+        // deck at the moment he is asked is a fact about the session, not a condition of it.
+        System.out.println("[metrics-gate] threats: " + list.describe()
+                + (firstOf(list, Opportunity.Kind.PROTECT, "") != null ? " — protect is on it"
+                        : " — protect already answered by the defensive goal"));
+    }
+
+    /** A frozen one-health zombie on the first bearing where the game says he can see it. */
+    private static Zombie spawnOnClearLine(CobbieEntity cobbie, net.minecraft.server.level.ServerLevel level,
+                                            double distance, net.minecraft.server.level.ServerPlayer target) {
+        int[][] bearings = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {-1, -1}, {1, -1}, {-1, 1}};
+        for (int[] bearing : bearings) {
+            Zombie zombie = new Zombie(EntityTypes.ZOMBIE, level);
+            zombie.setPos(cobbie.getX() + bearing[0] * distance, cobbie.getY(),
+                    cobbie.getZ() + bearing[1] * distance);
+            zombie.setHealth(1.0f);
+            zombie.setNoAi(true);
+            zombie.setPersistenceRequired();
+            if (target != null) zombie.setTarget(target);
+            level.addFreshEntity(zombie);
+            if (cobbie.hasLineOfSight(zombie)) return zombie;
+            zombie.discard();
+        }
+        return null;
+    }
+
+    /**
+     * The owner's correction, with the same proof the scripted gate uses and one fewer assumption: the logs
+     * are placed beside wherever he is now, so the candidate exists without a script first walking him to
+     * it. What he did before the correction is not asserted — he chose it.
+     */
+    private static void livePreference(TestServerContext server, ClientGameTestContext context) {
+        BlockPos pileAt = server.computeOnServer(s -> {
+            BlockPos at = CobbieTestSupport.cobbie(s, 96).orElseThrow().blockPosition().offset(3, 0, 0);
+            logs(s, at, 3);
+            return at.immutable();
+        });
+        CobbieTestSupport.elapsed(server, 10);
+        int vetoesBefore = Metrics.vetoes();
+        // Chat, not a command: this sentence is the owner speaking, and the scripted gate says it the
+        // same way. As a command the game rejects it ("Incorrect argument") and nothing is corrected.
+        context.runOnClient(mc -> mc.getConnection().sendChat("cobbie remember never mine oak_log"));
+        CobbieTestSupport.elapsed(server, 20);
+        Shortlist after = assess(server);
+        String still = firstOf(after, Opportunity.Kind.MINE, "oak_log");
+        if (still != null) {
+            throw new AssertionError("he was told never to mine oak_log and the list still offers it: "
+                    + after.describe());
+        }
+        if (Metrics.vetoes() <= vetoesBefore) {
+            throw new AssertionError("the correction removed nothing from the list, so it proved nothing: "
+                    + after.describe());
+        }
+        System.out.println("[metrics-gate] preference: the three oak logs at " + pileAt
+                + " are off the list after the correction (" + Metrics.vetoes() + " veto(es) recorded)");
+    }
+
+    /** "GATHER 2/3" and friends: his own starts and finishes, by the activity the cycle classified. */
+    private static String behaviours(TestServerContext server) {
+        return server.computeOnServer(s -> {
+            CobbieEntity cobbie = CobbieTestSupport.cobbie(s, 96).orElse(null);
+            if (cobbie == null) return "no body";
+            Metrics.Companion.Snapshot snap = cobbie.autonomyMetrics()
+                    .snapshot(System.currentTimeMillis());
+            StringBuilder sb = new StringBuilder();
+            int distinct = 0;
+            for (Map.Entry<Metrics.Companion.Activity, Metrics.Companion.ActivityCounts> entry
+                    : snap.activities().entrySet()) {
+                Metrics.Companion.ActivityCounts counts = entry.getValue();
+                if (counts.started() == 0 && counts.completed() == 0) continue;
+                if (counts.completed() > 0) distinct++;
+                sb.append(entry.getKey().label()).append(' ').append(counts.completed()).append('/')
+                        .append(counts.started()).append(' ');
+            }
+            return distinct + " behaviour(s) completed, " + sb;
+        });
+    }
+
+    /** What the model chose, as a mix a table can carry. */
+    private static String pickMix(List<OpportunitySelector.Exchange> answers) {
+        Map<String, Integer> mix = new java.util.TreeMap<>();
+        for (OpportunitySelector.Exchange exchange : answers) {
+            OpportunitySelector.Ask ask = exchange.ask();
+            String key = ask.chosen() != null ? ask.chosen().kind().label()
+                    : ask.decision().origin() == OpportunitySelector.Origin.MODEL_REJECTED ? "wait"
+                    : "no answer";
+            mix.merge(key, 1, Integer::sum);
+        }
+        StringBuilder sb = new StringBuilder();
+        for (Map.Entry<String, Integer> entry : mix.entrySet()) {
+            if (sb.length() > 0) sb.append(", ");
+            sb.append(entry.getKey()).append(' ').append(entry.getValue());
+        }
+        return answers.size() + " answer(s)" + (sb.length() == 0 ? "" : ", " + sb);
+    }
+
+    /** Every answer time in order, wall clock: the number picks and outcomes do not carry. */
+    private static String latency(List<OpportunitySelector.Exchange> answers) {
+        long[] ms = answers.stream().mapToLong(OpportunitySelector.Exchange::millis).sorted().toArray();
+        if (ms.length == 0) return "no answer measured";
+        StringBuilder sb = new StringBuilder();
+        for (long value : ms) {
+            if (sb.length() > 0) sb.append(", ");
+            sb.append(value).append("ms");
+        }
+        return ms.length + " answer(s): " + sb + " (median " + ms[ms.length / 2] + "ms)";
+    }
+
+    // ------------------------------------------------------------------
     // Phases
     // ------------------------------------------------------------------
 
@@ -237,6 +553,52 @@ public final class CobbieMetricsGateTest implements FabricClientGameTest {
         System.out.println("[metrics-gate] after the correction: the list holds no oak-log candidate, the"
                 + " same policy waits, no plan starts, " + standingBeforeWait + " log(s) untouched, "
                 + Metrics.vetoes() + " veto(s) recorded");
+    }
+
+    /**
+     * The live session's separation: the same rule, reported rather than squeezed into the scripted
+     * check's assertion.
+     *
+     * <p>The scripted gate can insist the session maximum never passes the limit because its own script
+     * keeps him at work near the owner. A live body wanders: the return starts on the first sample past
+     * the limit, so the recorder will legitimately see one reading over it while he turns round. The
+     * rule under test is that the gap closes, so that is what is asserted; the maximum and the gap
+     * count are printed for the table.
+     */
+    private static void liveSeparation(TestServerContext server) {
+        double limit = CobbieConfig.getSeparationLimitBlocks();
+        double target = Math.min(22.0, Math.max(8.0, limit - 2.0));
+        BlockPos from = server.computeOnServer(s ->
+                CobbieTestSupport.cobbie(s, 96).orElseThrow().blockPosition());
+        BlockPos to = from.offset((int) Math.round(target), 0, 0);
+        server.computeOnServer(s -> {
+            CobbieTestSupport.owner(s).teleportTo(s.overworld(), to.getX() + 0.5, to.getY(),
+                    to.getZ() + 0.5, Set.of(), CobbieTestSupport.owner(s).getYRot(),
+                    CobbieTestSupport.owner(s).getXRot(), true);
+            return null;
+        });
+        int start = ticks(server);
+        boolean closed;
+        try {
+            server.waitFor(s -> {
+                CobbieEntity cobbie = CobbieTestSupport.cobbie(s, 96).orElse(null);
+                if (cobbie == null) return false;
+                return cobbie.distanceTo(CobbieTestSupport.owner(s)) <= 6.0;
+            }, 1200);
+            closed = true;
+        } catch (Throwable never) {
+            closed = false;
+        }
+        int took = ticks(server) - start;
+        double now = nearest(server);
+        if (!closed) {
+            throw new AssertionError("the separation never closed: " + took + " ticks after the owner was"
+                    + " moved " + Math.round(target) + " blocks, he is " + Math.round(now) + " away");
+        }
+        System.out.println("[metrics-gate] separation: the owner was moved " + Math.round(target)
+                + " blocks from him and he closed to within 6 in " + took + " ticks; session max "
+                + Math.round(Metrics.maxDistance()) + " of the " + limit + "-block limit, "
+                + Metrics.gapsPastLimit() + " closed gap(s)");
     }
 
     /**
