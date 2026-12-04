@@ -109,11 +109,33 @@ public final class Metrics {
     private static int fromModel;
     private static int fromFallback;
     private static int fromScript;
+    /** A model that answered WAIT. It is an answer, and must not read as a brain that did not reply. */
+    private static int fromRejection;
     private static int plansStarted;
     private static int plansCompleted;
     private static int plansFailed;
     private static int plansAbandoned;
     private static int plansRefused;
+
+    /**
+     * The plan ids that have started and not yet ended, and the subset that was his own idea.
+     *
+     * <p>Started and finished are different questions from "how many of each ending", and the
+     * difference is the one a player feels: a companion who begins six things and finishes two has done
+     * four things that looked like work and were not. Counting the endings alone cannot say which start
+     * never ended, and a plan still running when the clock stops is invisible to the buckets — it is
+     * neither completed, failed nor abandoned, and it is exactly the case a five-minute measurement
+     * would otherwise round to zero.
+     *
+     * <p>{@link #ownPlans} holds the ids he chose himself (the opportunity cycle's starts); an owner's
+     * instruction is <b>not</b> in it, so an owner cancelling their own errand can never be charged to
+     * the model as an abandoned project.
+     */
+    private static final java.util.LinkedHashSet<Long> openPlans = new java.util.LinkedHashSet<>();
+    private static final java.util.LinkedHashSet<Long> ownPlans = new java.util.LinkedHashSet<>();
+    /** His plans that ended at all, and the subset the runner completed: the second is the number. */
+    private static int ownEnded;
+    private static int ownCompleted;
     private static int interventions;
     private static int hazardsTried;
     private static int hazardsRefused;
@@ -164,11 +186,16 @@ public final class Metrics {
             fromModel = 0;
             fromFallback = 0;
             fromScript = 0;
+            fromRejection = 0;
             plansStarted = 0;
             plansCompleted = 0;
             plansFailed = 0;
             plansAbandoned = 0;
             plansRefused = 0;
+            openPlans.clear();
+            ownPlans.clear();
+            ownEnded = 0;
+            ownCompleted = 0;
             interventions = 0;
             hazardsTried = 0;
             hazardsRefused = 0;
@@ -229,6 +256,7 @@ public final class Metrics {
             switch (o) {
                 case "model" -> fromModel++;
                 case "scripted" -> fromScript++;
+                case "model_rejected" -> fromRejection++;
                 default -> fromFallback++;
             }
             boolean waited = chosenId == null || chosenId.isBlank();
@@ -244,9 +272,32 @@ public final class Metrics {
     }
 
     public static void planStarted(String request, int steps) {
+        planStarted(0L, request, steps);
+    }
+
+    /**
+     * A plan left the queue and began. The id is what makes the start pair with its ending: without it a
+     * session can say six things started and five ended, and cannot say which one is still owed.
+     */
+    public static void planStarted(long planId, String request, int steps) {
         synchronized (LOCK) {
             plansStarted++;
-            line("plan started request=\"" + clean(request, 80) + "\" steps=" + steps);
+            if (planId > 0) openPlans.add(planId);
+            line("plan started request=\"" + clean(request, 80) + "\" steps=" + steps
+                    + (planId > 0 ? " id=" + planId : ""));
+        }
+    }
+
+    /**
+     * He chose this plan himself, through the opportunity cycle rather than because the owner asked.
+     *
+     * <p>Called in the same tick the plan starts, by the one path that starts a plan of his own; a mark
+     * for an id that is not open is ignored rather than remembered, so a stale call cannot invent an
+     * unfinished project that no plan was ever started for.
+     */
+    public static void ownInitiative(long planId) {
+        synchronized (LOCK) {
+            if (planId > 0 && openPlans.contains(planId)) ownPlans.add(planId);
         }
     }
 
@@ -258,6 +309,11 @@ public final class Metrics {
      * companion whose projects stop without finishing is a companion that looks busy and does nothing.
      */
     public static void planEnded(String request, String status, String report) {
+        planEnded(0L, request, status, report);
+    }
+
+    /** The same ending, against the start it closes. An id no start named closes the counters only. */
+    public static void planEnded(long planId, String request, String status, String report) {
         synchronized (LOCK) {
             String s = status == null ? "unknown" : status.toLowerCase(Locale.ROOT);
             switch (s) {
@@ -266,8 +322,15 @@ public final class Metrics {
                 case "cancelled", "expired" -> plansAbandoned++;
                 default -> { }
             }
+            if (planId > 0) {
+                openPlans.remove(planId);
+                if (ownPlans.remove(planId)) {
+                    ownEnded++;
+                    if (s.equals("completed")) ownCompleted++;
+                }
+            }
             line("plan ended status=" + s + " request=\"" + clean(request, 70) + "\" report=\""
-                    + clean(report, 140) + "\"");
+                    + clean(report, 140) + "\"" + (planId > 0 ? " id=" + planId : ""));
         }
     }
 
@@ -404,9 +467,12 @@ public final class Metrics {
         synchronized (LOCK) {
             List<String> out = new ArrayList<>(12);
             out.add("Session: " + offered + " decision(s) asked, " + chosen + " taken and " + waits + " waited"
-                    + " (model " + fromModel + ", scripted " + fromScript + ", unanswered " + fromFallback + ")");
+                    + " (model " + fromModel + ", scripted " + fromScript + ", rejected " + fromRejection
+                    + ", unanswered " + fromFallback + ")");
             out.add("Plans: " + plansStarted + " started, " + plansCompleted + " completed, " + plansFailed
-                    + " failed, " + plansAbandoned + " abandoned, " + plansRefused + " refused");
+                    + " failed, " + plansAbandoned + " abandoned, " + plansRefused + " refused; unfinished "
+                    + openPlans.size() + " of " + plansStarted + " (his own " + ownStarted() + " started, "
+                    + ownCompleted + " completed, " + ownPlans.size() + " still open)");
             out.add("Owner: " + interventions + " intervention(s); " + answers + " answered, worst "
                     + (worstAnswerTicks < 0 ? "-" : worstAnswerTicks + "t") + " (budget " + ANSWER_BUDGET_TICKS
                     + "t), " + answerMisses + " late");
@@ -425,9 +491,11 @@ public final class Metrics {
     public static String summary() {
         synchronized (LOCK) {
             return "offered=" + offered + " taken=" + chosen + " waited=" + waits
-                    + " model=" + fromModel + " scripted=" + fromScript + " unanswered=" + fromFallback
+                    + " model=" + fromModel + " scripted=" + fromScript + " rejected=" + fromRejection
+                    + " unanswered=" + fromFallback
                     + " plans=" + plansStarted + "/" + plansCompleted + " done, " + plansFailed + " failed, "
                     + plansAbandoned + " abandoned, " + plansRefused + " refused"
+                    + " unfinished=" + openPlans.size() + " own=" + ownStarted() + "/" + ownCompleted
                     + " interventions=" + interventions + " answered=" + answers
                     + " worstAnswer=" + (worstAnswerTicks < 0 ? "-" : worstAnswerTicks + "t")
                     + " hazards=" + hazardsTried + "/" + hazardsRefused + " refused"
@@ -447,6 +515,34 @@ public final class Metrics {
     public static int plansRefused() {
         synchronized (LOCK) {
             return plansRefused;
+        }
+    }
+
+    /** Plans that started and have no terminal ending yet: the still-running tail at session end. */
+    public static int plansUnfinished() {
+        synchronized (LOCK) {
+            return openPlans.size();
+        }
+    }
+
+    /** Plans he started on his own initiative, whether or not they have ended. */
+    public static int ownStarted() {
+        synchronized (LOCK) {
+            return ownPlans.size() + ownEnded;
+        }
+    }
+
+    /** Of his own starts, the ones the runner completed: the numerator of "does he finish what he begins". */
+    public static int ownCompleted() {
+        synchronized (LOCK) {
+            return ownCompleted;
+        }
+    }
+
+    /** A model that answered WAIT on purpose, as opposed to one that did not answer at all. */
+    public static int fromRejection() {
+        synchronized (LOCK) {
+            return fromRejection;
         }
     }
 

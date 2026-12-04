@@ -266,7 +266,7 @@ public final class TaskRunner {
 		this.pendingReport = null;
 		this.reported = false;
 		this.endRecorded = false;
-		Metrics.planStarted(next.request(), next.steps().size());
+		Metrics.planStarted(next.id(), next.request(), next.steps().size());
 		skipWhatTheWorldAlreadyDid(next);
 	}
 
@@ -577,7 +577,7 @@ public final class TaskRunner {
 			// per plan with the ending the runner itself chose rather than a count of intents.
 			if (!endRecorded && plan.isFinished()) {
 				endRecorded = true;
-				Metrics.planEnded(plan.request(), plan.status().name(), plan.report());
+				Metrics.planEnded(plan.id(), plan.request(), plan.status().name(), plan.report());
 			}
 		}
 	}

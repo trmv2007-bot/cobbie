@@ -49,7 +49,8 @@ class MetricsTest {
         Metrics.noteOpportunity("op-1(mine)", null, "fallback_rejected", "the choice request failed");
         Metrics.noteOpportunity("op-1(mine)", null, "model_rejected", "not worth it");
         Metrics.noteOpportunity("op-1(mine)", "op-1", "model", "");
-        assertEquals(2, Metrics.fromFallback(), "a failed request and a rejection are both non-model answers");
+        assertEquals(1, Metrics.fromFallback(), "only the failed request is unanswered");
+        assertEquals(1, Metrics.fromRejection(), "a deliberate WAIT is an answer, not a missing one");
         assertEquals(1, Metrics.fromModel());
         assertEquals(1, Metrics.chosen());
     }
@@ -135,6 +136,29 @@ class MetricsTest {
         assertEquals(1, Metrics.plansRefused());
         assertTrue(Metrics.report().stream().anyMatch(l -> l.contains("1 started, 1 completed, 1 failed,"
                 + " 2 abandoned, 1 refused")), Metrics.report().toString());
+    }
+
+    @Test
+    void aStartedPlanThatNeverEndedIsTheUnfinishedNumber() {
+        Metrics.planStarted(7, "mine", 3);
+        Metrics.ownInitiative(7);
+        Metrics.planStarted(8, "build", 2);
+        Metrics.planEnded(7, "mine", "COMPLETED", "done");
+        assertEquals(1, Metrics.plansUnfinished(), "plan 8 started and never ended");
+        assertEquals(1, Metrics.ownStarted());
+        assertEquals(1, Metrics.ownCompleted());
+        assertTrue(Metrics.report().stream().anyMatch(l -> l.contains("unfinished 1 of 2")),
+                Metrics.report().toString());
+        Metrics.planEnded(8, "build", "CANCELLED", "dropped it");
+        assertEquals(0, Metrics.plansUnfinished());
+    }
+
+    @Test
+    void anOwnersPlanIsNotHisOwnUnfinishedWork() {
+        Metrics.planStarted(11, "get me wood", 2);
+        Metrics.planEnded(11, "get me wood", "CANCELLED", "stop");
+        assertEquals(0, Metrics.ownStarted(), "the owner asked for it, so its ending is not charged to him");
+        assertEquals(0, Metrics.ownCompleted());
     }
 
     @Test
