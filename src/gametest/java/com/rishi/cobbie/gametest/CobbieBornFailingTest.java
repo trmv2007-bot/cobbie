@@ -1,5 +1,7 @@
 package com.rishi.cobbie.gametest;
 
+import com.rishi.cobbie.action.ActionIntent;
+import com.rishi.cobbie.action.ActionVocabulary;
 import com.rishi.cobbie.brain.CobbieBrain;
 import com.rishi.cobbie.config.CobbieConfig;
 import com.rishi.cobbie.entity.CobbieEntity;
@@ -12,9 +14,23 @@ import net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestSingleplayerContext;
 import net.minecraft.client.gui.screens.worldselection.WorldCreationUiState;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.world.Difficulty;
+import net.minecraft.world.entity.EntityTypes;
+import net.minecraft.world.entity.npc.villager.Villager;
+import net.minecraft.world.entity.npc.villager.VillagerData;
+import net.minecraft.world.entity.npc.villager.VillagerProfession;
+import net.minecraft.world.entity.npc.villager.VillagerType;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.item.MapItem;
+import net.minecraft.world.item.alchemy.PotionContents;
+import net.minecraft.world.item.alchemy.Potions;
+import net.minecraft.world.item.enchantment.Enchantments;
+import net.minecraft.world.item.enchantment.ItemEnchantments;
+import net.minecraft.world.item.trading.MerchantOffer;
 import net.minecraft.world.level.block.Blocks;
 
 import java.io.IOException;
@@ -83,6 +99,8 @@ public final class CobbieBornFailingTest implements FabricClientGameTest {
             TestServerContext server = world.getServer();
             CobbieTestSupport.spawn(context, server);
             CobbieTestSupport.command(server, "cobbie stay");
+            // The pair and flock rows are about absence, so nothing may wander into the scene.
+            CobbieTestSupport.command(server, "gamerule doMobSpawning false");
             CobbieTestSupport.permit(server, "building", true);
             CobbieTestSupport.permit(server, "containers", true);
             CobbieTestSupport.permit(server, "mining", true);
@@ -250,6 +268,263 @@ public final class CobbieBornFailingTest implements FabricClientGameTest {
 
             System.out.println("[born-failing] 5. walk-to with no room -> proven on the plan path"
                     + " (AlreadyDone, Terrain), never a chat row");
+
+            // ---- 6. the station verbs: the thing the verb needs is not there ----
+            // 0.104.0 left these thirteen out because each needed its own question about a station, an
+            // animal pair or a boat. This is that question. Each row must produce one refusal naming the
+            // missing thing, no plan id, and exactly one model call — the same contract as case 5.
+            CobbieTestSupport.permit(server, "crafting", true);
+            CobbieTestSupport.permit(server, "containers", true);
+            CobbieTestSupport.permit(server, "building", true);
+            server.computeOnServer(s -> {
+                var around = new net.minecraft.world.phys.AABB(
+                        CobbieTestSupport.cobbie(s).orElseThrow().blockPosition()).inflate(24);
+                s.overworld().getEntitiesOfClass(net.minecraft.world.entity.animal.Animal.class, around)
+                        .forEach(net.minecraft.world.entity.Entity::discard);
+                s.overworld().getEntitiesOfClass(Villager.class, around)
+                        .forEach(net.minecraft.world.entity.Entity::discard);
+                return null;
+            });
+            List<Row> stationRows = List.of(
+                    new Row("repair", "cobbie mend my diamond sword",
+                            "{\"action\":\"repair\",\"target\":\"diamond_sword\"}", "two damaged"),
+                    new Row("dye", "cobbie dye my boots red",
+                            "{\"action\":\"dye\",\"target\":\"red\",\"data\":\"leather_boots\"}", "no red dye"),
+                    new Row("enchant", "cobbie enchant my sword",
+                            "{\"action\":\"enchant\",\"target\":\"diamond_sword\",\"data\":\"low\"}",
+                            "enchanting table"),
+                    new Row("anvil", "cobbie put that book on my sword",
+                            "{\"action\":\"anvil\",\"target\":\"iron_sword\"}", "an anvil and there is none"),
+                    new Row("grind", "cobbie take the enchantment off my pickaxe",
+                            "{\"action\":\"grind\",\"target\":\"diamond_pickaxe\"}", "a grindstone and there is none"),
+                    new Row("smith", "cobbie make my pickaxe netherite",
+                            "{\"action\":\"smith\",\"target\":\"diamond_pickaxe\",\"data\":\"netherite_ingot\"}",
+                            "a smithing table and there is none"),
+                    new Row("weave", "cobbie put a creeper pattern on the banner",
+                            "{\"action\":\"weave\",\"target\":\"creeper_banner_pattern\",\"data\":\"red\"}",
+                            "a loom and there is none"),
+                    new Row("map", "cobbie make my map bigger",
+                            "{\"action\":\"map\",\"target\":\"filled_map\",\"data\":\"paper\"}",
+                            "a cartography table and there is none"),
+                    new Row("brew", "cobbie brew a potion",
+                            "{\"action\":\"brew\",\"target\":\"nether_wart\"}", "a brewing stand and there is none"),
+                    new Row("farm", "cobbie harvest the wheat",
+                            "{\"action\":\"farm\",\"target\":\"\"}", "no crops near me"),
+                    new Row("breed", "cobbie breed the cows",
+                            "{\"action\":\"breed\",\"target\":\"cow\"}", "cannot see any cow"),
+                    new Row("trade", "cobbie buy some bread",
+                            "{\"action\":\"trade\",\"target\":\"bread\"}", "no villager near me"),
+                    new Row("board", "cobbie get in the boat",
+                            "{\"action\":\"board\",\"target\":\"boat\"}", "no boat or minecart"));
+            for (Row row : stationRows) {
+                planBefore = latestPlan(server);
+                callsBefore = CALLS.get();
+                script("{\"answer\":\"on it\",\"doing\":true,\"actions\":[" + row.reply() + "]}");
+                heard = ask(server, context, row.said());
+                requirePlanNotBorn(server, planBefore, "the " + row.verb() + " station row");
+                requireSaid(heard, row.expected(), "the " + row.verb() + " row did not name the missing"
+                        + " station");
+                require((CALLS.get() - callsBefore) == 1,
+                        "the " + row.verb() + " station row cost " + (CALLS.get() - callsBefore)
+                                + " model call(s)");
+                System.out.println("[born-failing] 6. " + row.verb() + " with no station -> " + heard);
+            }
+
+
+            // ---- 7. the same thirteen with their station standing: a plan must still be born ----
+            // The gate exists to refuse absence, not to refuse the verb. Each row places exactly the
+            // thing the refusal row was missing, asks again through offerPlan, and requires a plan that
+            // exists and finishes COMPLETED. A refusal that fires with the station there would be worse
+            // than the bug this slice fixes.
+            BlockPos home = server.computeOnServer(s -> CobbieTestSupport.cobbie(s).orElseThrow().blockPosition());
+            BlockPos enchantTable = home.offset(-4, -1, 3);
+            BlockPos anvil = home.offset(-2, -1, 3);
+            BlockPos grindstone = home.offset(0, -1, 3);
+            BlockPos smithTable = home.offset(2, -1, 3);
+            BlockPos loom = home.offset(4, -1, 3);
+            BlockPos cartography = home.offset(6, -1, 3);
+            BlockPos stand = home.offset(8, -1, 3);
+            server.computeOnServer(s -> {
+                setblock(s, enchantTable, "minecraft:enchanting_table");
+                // Deliberately a damaged anvil: the game says all three anvil blocks work, and the gate
+                // must ask the game rather than refuse a block whose name is not "anvil".
+                setblock(s, anvil, "minecraft:damaged_anvil");
+                setblock(s, grindstone, "minecraft:grindstone");
+                setblock(s, smithTable, "minecraft:smithing_table");
+                setblock(s, loom, "minecraft:loom");
+                setblock(s, cartography, "minecraft:cartography_table");
+                setblock(s, stand, "minecraft:brewing_stand");
+                return null;
+            });
+
+            // repair: two damaged swords are the pair it needs.
+            server.computeOnServer(s -> {
+                CobbieEntity body = CobbieTestSupport.cobbie(s).orElseThrow();
+                body.addItem(damaged(Items.DIAMOND_SWORD, 40));
+                body.addItem(damaged(Items.DIAMOND_SWORD, 40));
+                return null;
+            });
+            requireReachesPlan(server, "repair", "mend one of my swords",
+                    new ActionIntent(ActionVocabulary.REPAIR, "diamond_sword", 0, 0, 0, ""));
+
+            // dye: a white dye and something for it to colour.
+            server.computeOnServer(s -> {
+                CobbieEntity body = CobbieTestSupport.cobbie(s).orElseThrow();
+                body.addItem(new ItemStack(Items.DYE.white(), 2));
+                body.addItem(new ItemStack(Items.LEATHER_BOOTS, 1));
+                return null;
+            });
+            requireReachesPlan(server, "dye", "dye my boots white",
+                    new ActionIntent(ActionVocabulary.DYE, "white", 0, 0, 0, "leather_boots"));
+
+            // enchant: the table, an enchantable sword, lapis and levels.
+            server.computeOnServer(s -> {
+                CobbieEntity body = CobbieTestSupport.cobbie(s).orElseThrow();
+                body.addItem(new ItemStack(Items.DIAMOND_SWORD, 1));
+                body.addItem(new ItemStack(Items.LAPIS_LAZULI, 8));
+                body.addExperience(40);
+                return null;
+            });
+            int levels = server.computeOnServer(s -> CobbieTestSupport.cobbie(s).orElseThrow().experienceLevel());
+            server.computeOnServer(s -> {
+                CobbieTestSupport.cobbie(s).orElseThrow().setExperience(levels, 0.0f);
+                return null;
+            });
+            requireReachesPlan(server, "enchant", "enchant my sword",
+                    new ActionIntent(ActionVocabulary.ENCHANT, "diamond_sword", 0, 0, 0, "low"));
+
+            // anvil: the damaged anvil above, a sword and a book that fits it.
+            server.computeOnServer(s -> {
+                CobbieEntity body = CobbieTestSupport.cobbie(s).orElseThrow();
+                body.addItem(new ItemStack(Items.IRON_SWORD, 1));
+                body.addItem(sharpnessBook(s, 1));
+                body.setExperience(6, 0.0f);
+                return null;
+            });
+            requireReachesPlan(server, "anvil", "put the book on my sword",
+                    new ActionIntent(ActionVocabulary.ANVIL, "iron_sword", 0, 0, 0, ""));
+
+            // grind: an enchanted pickaxe and the stone. A pickaxe, not the sword the anvil just
+            // enchanted, so the resolver has exactly one eligible thing and the row proves the station.
+            server.computeOnServer(s -> {
+                CobbieTestSupport.cobbie(s).orElseThrow().addItem(enchantedPickaxe(s));
+                return null;
+            });
+            requireReachesPlan(server, "grind", "take the enchantment off my pickaxe",
+                    new ActionIntent(ActionVocabulary.GRIND, "iron_pickaxe", 0, 0, 0, ""));
+
+            // smith: a table, the template and the ingot.
+            server.computeOnServer(s -> {
+                CobbieEntity body = CobbieTestSupport.cobbie(s).orElseThrow();
+                body.addItem(new ItemStack(Items.DIAMOND_PICKAXE, 1));
+                body.addItem(new ItemStack(Items.NETHERITE_UPGRADE_SMITHING_TEMPLATE, 1));
+                body.addItem(new ItemStack(Items.NETHERITE_INGOT, 1));
+                return null;
+            });
+            requireReachesPlan(server, "smith", "make my pickaxe netherite",
+                    new ActionIntent(ActionVocabulary.SMITH, "diamond_pickaxe", 0, 0, 0, "netherite_ingot"));
+
+            // weave: banner, dye and pattern.
+            server.computeOnServer(s -> {
+                CobbieEntity body = CobbieTestSupport.cobbie(s).orElseThrow();
+                body.addItem(new ItemStack(Items.BANNER.white(), 1));
+                body.addItem(new ItemStack(Items.DYE.red(), 2));
+                body.addItem(new ItemStack(Items.CREEPER_BANNER_PATTERN, 1));
+                return null;
+            });
+            requireReachesPlan(server, "weave", "put a creeper pattern on the banner",
+                    new ActionIntent(ActionVocabulary.WEAVE, "creeper_banner_pattern", 0, 0, 0, "red"));
+
+            // map: a filled map and paper to zoom it with.
+            server.computeOnServer(s -> {
+                CobbieEntity body = CobbieTestSupport.cobbie(s).orElseThrow();
+                body.addItem(MapItem.create(s.overworld(), home.getX(), home.getZ(), (byte) 0, true, false));
+                body.addItem(new ItemStack(Items.PAPER, 8));
+                return null;
+            });
+            requireReachesPlan(server, "map", "make my map bigger",
+                    new ActionIntent(ActionVocabulary.MAP, "filled_map", 0, 0, 0, "paper"));
+
+            // brew: a stand the owner named, 14 blocks off and outside the ordinary 12-block search.
+            // This is brewing's second reach, and the gate has to keep it: the square he named is used
+            // whether or not the search would have found it. Twenty seconds of real brewing, so the
+            // longest wait in the class. The ordinary search is proven by CobbieBrewTest.
+            BlockPos farStand = home.offset(14, -1, 0);
+            server.computeOnServer(s -> {
+                setblock(s, farStand, "minecraft:brewing_stand");
+                CobbieEntity body = CobbieTestSupport.cobbie(s).orElseThrow();
+                body.addItem(PotionContents.createItemStack(Items.POTION, Potions.WATER));
+                body.addItem(new ItemStack(Items.NETHER_WART, 1));
+                body.addItem(new ItemStack(Items.BLAZE_POWDER, 1));
+                return null;
+            });
+            requireReachesPlan(server, "brew", "brew the wart into water at that stand",
+                    new ActionIntent(ActionVocabulary.BREW, "nether_wart", farStand.getX(),
+                            farStand.getY(), farStand.getZ(), ""), 2400);
+
+            // farm: one ripe crop and a seed to replant it with.
+            BlockPos field = home.offset(0, -1, -3);
+            server.computeOnServer(s -> {
+                setblock(s, field, "minecraft:farmland[moisture=7]");
+                setblock(s, field.above(), "minecraft:wheat[age=7]");
+                CobbieTestSupport.cobbie(s).orElseThrow().addItem(new ItemStack(Items.WHEAT_SEEDS, 2));
+                return null;
+            });
+            requireReachesPlan(server, "farm", "do the farm",
+                    new ActionIntent(ActionVocabulary.FARM, "wheat", 0, 0, 0, ""));
+
+            // breed: two grown cows and the food they take.
+            server.computeOnServer(s -> {
+                CobbieEntity body = CobbieTestSupport.cobbie(s).orElseThrow();
+                spawnCow(s, body, 2.5);
+                spawnCow(s, body, 3.5);
+                body.addItem(new ItemStack(Items.WHEAT, 4));
+                return null;
+            });
+            requireReachesPlan(server, "breed", "breed the cows",
+                    new ActionIntent(ActionVocabulary.BREED, "cow", 0, 0, 0, ""));
+
+            // trade: a farmer with an offer and the emeralds to meet it.
+            server.computeOnServer(s -> {
+                CobbieEntity body = CobbieTestSupport.cobbie(s).orElseThrow();
+                Villager villager = new Villager(EntityTypes.VILLAGER, s.overworld());
+                villager.setPos(body.getX() - 1.5, body.getY(), body.getZ() + 1.0);
+                villager.setPersistenceRequired();
+                var professions = s.registryAccess().lookupOrThrow(Registries.VILLAGER_PROFESSION);
+                var types = s.registryAccess().lookupOrThrow(Registries.VILLAGER_TYPE);
+                villager.setVillagerData(new VillagerData(types.getOrThrow(VillagerType.PLAINS),
+                        professions.getOrThrow(VillagerProfession.FARMER), 2));
+                s.overworld().addFreshEntity(villager);
+                body.addItem(new ItemStack(Items.EMERALD, 16));
+                return null;
+            });
+            String wares = server.computeOnServer(s -> {
+                var near = s.overworld().getEntitiesOfClass(Villager.class,
+                        CobbieTestSupport.cobbie(s).orElseThrow().getBoundingBox().inflate(8));
+                if (near.isEmpty()) return null;
+                for (MerchantOffer offer : near.get(0).getOffers()) {
+                    if (!offer.getCostA().is(Items.EMERALD)) continue;
+                    return net.minecraft.core.registries.BuiltInRegistries.ITEM
+                            .getKey(offer.getResult().getItem()).getPath();
+                }
+                return null;
+            });
+            require(wares != null, "Setup failed: the farmer offers nothing");
+            requireReachesPlan(server, "trade", "buy " + wares,
+                    new ActionIntent(ActionVocabulary.TRADE, wares, 0, 0, 0, "1"));
+
+            // board: a boat, and he gets in it.
+            server.computeOnServer(s -> {
+                var level = s.overworld();
+                CobbieEntity body = CobbieTestSupport.cobbie(s).orElseThrow();
+                var craft = EntityTypes.OAK_BOAT.create(level, net.minecraft.world.entity.EntitySpawnReason.COMMAND);
+                craft.setPos(body.getX() - 2.5, body.getY(), body.getZ() + 0.5);
+                level.addFreshEntity(craft);
+                return null;
+            });
+            requireReachesPlan(server, "board", "get in the boat",
+                    new ActionIntent(ActionVocabulary.BOARD, "boat", 0, 0, 0, ""));
+
             System.out.println("[born-failing] done");
         } finally {
             stopBrain();
@@ -333,6 +608,80 @@ public final class CobbieBornFailingTest implements FabricClientGameTest {
     private static long latestPlan(TestServerContext server) {
         return server.computeOnServer(s -> CobbieTestSupport.cobbie(s).map(CobbieEntity::latestPlanId)
                 .orElse(-1L));
+    }
+
+    // ------------------------------------------------------------------
+    // The allowed case, and the fixtures each station needs
+    // ------------------------------------------------------------------
+
+    /** Offer one plan at a standing station: it must be accepted, be born, and finish COMPLETED. */
+    private static void requireReachesPlan(TestServerContext server, String what, String request,
+                                           ActionIntent step) {
+        requireReachesPlan(server, what, request, step, 900);
+    }
+
+    private static void requireReachesPlan(TestServerContext server, String what, String request,
+                                           ActionIntent step, int ticks) {
+        long before = latestPlan(server);
+        String refusal = server.computeOnServer(s -> CobbieTestSupport.cobbie(s).orElseThrow()
+                .offerPlan(request, List.of(step)));
+        if (refusal != null) {
+            throw new AssertionError("The " + what + " gate refused an ask with its station standing: "
+                    + refusal);
+        }
+        int made = server.computeOnServer(s -> CobbieTestSupport.cobbie(s).orElseThrow().plansSince(before));
+        require(made == 1, "The allowed " + what + " ask reached " + made + " plan(s), not one");
+        CobbieTestSupport.awaitPlanSettled(server, ticks);
+        String status = server.computeOnServer(s -> {
+            CobbieEntity body = CobbieTestSupport.cobbie(s).orElseThrow();
+            return body.lastPlan() == null ? "no plan" : body.lastPlan().status().toString();
+        });
+        if (!"COMPLETED".equals(status)) {
+            throw new AssertionError("The allowed " + what + " ask with its station standing did not"
+                    + " complete: " + status + " — " + CobbieTestSupport.lastReport(server));
+        }
+        System.out.println("[born-failing] 7. " + what + " with the station -> " + status);
+    }
+
+    private static void setblock(MinecraftServer server, BlockPos pos, String block) {
+        CobbieTestSupport.command(server, "setblock " + pos.getX() + " " + pos.getY() + " "
+                + pos.getZ() + " " + block);
+    }
+
+    private static ItemStack damaged(net.minecraft.world.item.Item item, int damage) {
+        ItemStack stack = new ItemStack(item, 1);
+        stack.setDamageValue(damage);
+        return stack;
+    }
+
+    /** A sharpness book built through the enchantment API, as a real anvil would want. */
+    private static ItemStack sharpnessBook(MinecraftServer server, int level) {
+        ItemStack book = new ItemStack(Items.ENCHANTED_BOOK);
+        var sharpness = server.registryAccess().lookupOrThrow(Registries.ENCHANTMENT)
+                .getOrThrow(Enchantments.SHARPNESS);
+        var mutable = new ItemEnchantments.Mutable(ItemEnchantments.EMPTY);
+        mutable.set(sharpness, level);
+        book.set(DataComponents.STORED_ENCHANTMENTS, mutable.toImmutable());
+        return book;
+    }
+
+    /** A worn pickaxe with a real enchantment on it, for the grindstone to take off. */
+    private static ItemStack enchantedPickaxe(MinecraftServer server) {
+        ItemStack pick = new ItemStack(Items.IRON_PICKAXE, 1);
+        var efficiency = server.registryAccess().lookupOrThrow(Registries.ENCHANTMENT)
+                .getOrThrow(Enchantments.EFFICIENCY);
+        var mutable = new ItemEnchantments.Mutable(ItemEnchantments.EMPTY);
+        mutable.set(efficiency, 2);
+        pick.set(DataComponents.ENCHANTMENTS, mutable.toImmutable());
+        pick.setDamageValue(30);
+        return pick;
+    }
+
+    private static void spawnCow(MinecraftServer server, CobbieEntity cobbie, double dx) {
+        net.minecraft.world.entity.animal.cow.Cow cow =
+                new net.minecraft.world.entity.animal.cow.Cow(EntityTypes.COW, server.overworld());
+        cow.setPos(cobbie.getX() + dx, cobbie.getY(), cobbie.getZ() + 1.0);
+        server.overworld().addFreshEntity(cow);
     }
 
     // ------------------------------------------------------------------

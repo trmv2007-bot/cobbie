@@ -88,14 +88,14 @@ public final class CobbieFarmTest implements FabricClientGameTest {
                 throw new AssertionError("The report does not say what came off: " + lastReport(server));
             }
 
-            // 2. Nothing ripe now: the refusal has to say that, not shrug.
+            // 2. Nothing ripe now: the refusal has to say that, not shrug. Since 0.105.0 the field's
+            // own answer stops the plan before it exists, because a field of seedlings is a station that
+            // is present and not ready — the same distinction as a chipped anvil.
             String again = farm(server, "");
-            if (again != null) throw new AssertionError("farm refused outright: " + again);
-            CobbieTestSupport.awaitPlanSettled(server, 600);
+            if (again == null) throw new AssertionError("A field of seedlings was born as a plan");
             // The refusal's own words: "nothing is ripe yet — N crop(s) are still growing".
-            if (!reportSays(server, "ripe yet")) {
-                throw new AssertionError("A field of seedlings was not refused with the reason: "
-                        + lastReport(server));
+            if (!again.toLowerCase(java.util.Locale.ROOT).contains("ripe yet")) {
+                throw new AssertionError("A field of seedlings was not refused with the reason: " + again);
             }
 
             // 3. Ripe again with no seeds left: harvest, and say plainly that nothing was sown.

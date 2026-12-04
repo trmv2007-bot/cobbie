@@ -77,10 +77,14 @@ public final class ActionVocabulary {
 		return action != null && BRAIN_SIDE.contains(action.toLowerCase(Locale.ROOT));
 	}
 
-	/** Actions that change the world and therefore need verification afterwards. */
+	/**
+	 * Actions that change the world and therefore need verification afterwards. {@code board} is one of
+	 * them: being carried by a boat is a fact about his body in the world, and a chat reply whose only
+	 * action was boarding used to be read as talk and never reach the plan gate at all.
+	 */
 	private static final Set<String> WORLD_CHANGING =
 			Set.of(MINE, PLACE, WRITE, ATTACK, COLLECT, LIGHT, GIVE, DROP, EQUIP, CRAFT, SMELT, TAKE, FETCH, PUT, USE,
-					REPAIR, DYE, ENCHANT, ANVIL, BREW, SMITH, GRIND, WEAVE, MAP, FARM, BREED, TRADE);
+					REPAIR, DYE, ENCHANT, ANVIL, BREW, SMITH, GRIND, WEAVE, MAP, FARM, BREED, TRADE, BOARD);
 
 	/**
 	 * The verbs that claim nothing about the world: he spoke, waved, is following, is waiting, or the brain
