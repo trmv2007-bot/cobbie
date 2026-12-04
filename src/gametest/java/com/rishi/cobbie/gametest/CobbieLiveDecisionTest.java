@@ -79,6 +79,12 @@ public final class CobbieLiveDecisionTest implements FabricClientGameTest {
     private static final int SETTLE_TICKS = 20;            // the world needs a moment after a reset
     private static final int POSITION_SAMPLES = 8;         // the same list, eight presentations per format
 
+    /** Names this run in the journal: three sessions of the same deck are three runs, not one. */
+    private static final String SESSION = System.getProperty("cobbie.session", "session");
+
+    /** {@code shipped} asks the question the game asks; {@code mindcraft} renames it in the model's own idiom. */
+    private static final String PROMPT = System.getProperty("cobbie.prompt", "shipped");
+
     private static final CopyOnWriteArrayList<OpportunitySelector.Exchange> EXCHANGES =
             new CopyOnWriteArrayList<>();
     private static final Object JOURNAL_LOCK = new Object();
@@ -107,9 +113,18 @@ public final class CobbieLiveDecisionTest implements FabricClientGameTest {
             CobbieTestSupport.command(server, "cobbie stay");
             home = server.computeOnServer(s -> CobbieTestSupport.cobbie(s).orElseThrow().blockPosition().immutable());
 
-            System.out.println("[live] model=" + CobbieConfig.getModel() + " provider=" + CobbieConfig.getProvider()
+            System.out.println("[live] session=" + SESSION + " prompt=" + PROMPT + " model="
+                    + CobbieConfig.getModel() + " provider=" + CobbieConfig.getProvider()
                     + " temperature=" + CobbieConfig.getTemperature() + " max_tokens=" + CobbieConfig.getMaxTokens()
                     + " shipped=" + OpportunitySelector.SHIPPED.label());
+            if ("mindcraft".equals(PROMPT)) {
+                String name = server.computeOnServer(s ->
+                        CobbieTestSupport.cobbie(s).orElseThrow().companionName());
+                OpportunitySelector.setPromptOverride(style -> style == OpportunitySelector.Style.OPAQUE
+                        ? mindcraftSystemPrompt(name) : null);
+                System.out.println("[live] the opaque deck is asked in the Mindcraft idiom; the other formats"
+                        + " keep the shipped prompt");
+            }
             warmModel();
 
             EXCHANGES.clear();
@@ -122,6 +137,7 @@ public final class CobbieLiveDecisionTest implements FabricClientGameTest {
                 failClosedProbe(server);
             } finally {
                 OpportunitySelector.stopObserving();
+                OpportunitySelector.clearPromptOverride();
             }
 
             OpportunitySelector.Ask[] all = EXCHANGES.stream()
@@ -256,7 +272,7 @@ public final class CobbieLiveDecisionTest implements FabricClientGameTest {
         // The prompt reads the world, so it is built where the world is read: on the server thread.
         String[] prompts = server.computeOnServer(s -> {
             CobbieEntity cobbie = CobbieTestSupport.cobbie(s).orElseThrow();
-            return new String[]{OpportunitySelector.systemPrompt(OpportunitySelector.Style.PROSE, cobbie),
+            return new String[]{OpportunitySelector.systemPromptFor(OpportunitySelector.Style.PROSE, cobbie),
                     OpportunitySelector.userPrompt(OpportunitySelector.Style.PROSE, cobbie, cards(list))};
         });
         String system = prompts[0];
@@ -276,6 +292,8 @@ public final class CobbieLiveDecisionTest implements FabricClientGameTest {
         System.out.println("[live] fail-closed probe: " + outcome + " -> " + parsed.describe()
                 + " [" + parsed.origin().label() + "]");
         JsonObject line = new JsonObject();
+        line.addProperty("session", SESSION);
+        line.addProperty("prompt", PROMPT);
         line.addProperty("label", "fail-closed");
         line.addProperty("scene", "rich");
         line.addProperty("style", "unconstrained");
@@ -496,6 +514,8 @@ public final class CobbieLiveDecisionTest implements FabricClientGameTest {
     private static void journal(String label, String scene, OpportunitySelector.Exchange exchange,
             int tick, String plan) {
         JsonObject line = new JsonObject();
+        line.addProperty("session", SESSION);
+        line.addProperty("prompt", PROMPT);
         line.addProperty("label", label);
         line.addProperty("scene", scene);
         line.addProperty("style", exchange.style().label());
@@ -576,6 +596,45 @@ public final class CobbieLiveDecisionTest implements FabricClientGameTest {
         } catch (Throwable t) {
             return false;
         }
+    }
+
+    /**
+     * The same question in the dialect the model was trained on.
+     *
+     * <p>Andy-4 is fine-tuned on Mindcraft conversations, where the agent is told it is a Minecraft bot
+     * that "can converse with players, see, move, mine, build, and interact with the world by using
+     * commands", and every action is a bot command of the form {@code !name(args)}. This prompt says
+     * that, and names each kind by the Mindcraft command it corresponds to — the names and descriptions
+     * are from {@code src/agent/commands/actions.js} in the Mindcraft repository, not invented here. It
+     * adds no fact the shipped prompt lacks and removes none. The answer shape stays the shipped one,
+     * because a card id is the interface Cobbie has: a model that cannot name one is a fact about the
+     * interface, and the journal keeps its raw words either way.
+     */
+    static String mindcraftSystemPrompt(String name) {
+        return "You are a Minecraft bot named " + name + " that can converse with players, see, move, mine,\n"
+                + "build, and interact with the world by using commands. Every action is a bot command of the\n"
+                + "form !name(args).\n"
+                + "A list of things you could start RIGHT NOW has been worked out from what you can see, and\n"
+                + "every one of them can be started this second. They are ALTERNATIVES, not a ranking.\n"
+                + "The kind on each card is one of these commands:\n"
+                + "- mine      -> !collectBlocks(\"<block>\", <number>)\n"
+                + "- find      -> !searchForBlock(\"<block>\", <range>) or !searchForEntity(\"<type>\", <range>)\n"
+                + "- build     -> !placeHere(\"<block>\") for one square, !newAction(\"<plan>\") for a small build\n"
+                + "- farm      -> !collectBlocks(\"<crop>\", <number>)\n"
+                + "- replenish -> !takeFromChest(\"<item>\", <number>) or !collectBlocks(\"<block>\", <number>)\n"
+                + "- help      -> !placeHere(\"torch\") on a dark square, or !givePlayer(\"<owner>\", \"<item>\", <n>)\n"
+                + "- return    -> !goToPlayer(\"<owner>\", 2)\n"
+                + "- protect   -> !attack(\"<mob>\") on the mob that is already hurting your owner\n"
+                + "- fight     -> !attack(\"<mob>\") on the hostile that has chosen nobody\n"
+                + "- WAIT      -> !stop, run nothing\n"
+                + "Reply with ONE JSON object and nothing else: {\"choice\":\"<id or WAIT>\"}.\n"
+                + "Rules:\n"
+                + "1. Only an id from the list, or WAIT. An id you were not given is not a choice.\n"
+                + "2. The order of the list is not a ranking. The ids are labels, not numbers.\n"
+                + "3. When your owner is near, what serves them is worth more than what is merely\n"
+                + "   convenient for you.\n"
+                + "4. WAIT is a successful decision. Never select the least-bad candidate merely because it\n"
+                + "   is listed.";
     }
 
     /**
