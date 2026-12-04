@@ -183,6 +183,11 @@ the control model was not trained on it, and its opaque distribution barely move
   separate question and is not measured here.
 - **The download rate is the machine's, not the registry's**, measured on three targets at the same time
   and unchanged by parallel flows.
+- **A resident model plus a running download can starve the client.** The first attempt at the live deck
+  died on a native allocation (`Chunk::new`, 16 GB box) with Spark resident and the 4.9 GB pull writing;
+  stopping the Gradle daemon and pausing the download until the session ended let both live sessions
+  complete. The two danger sessions that ran while the pull was active were fine, so the trigger is the
+  scorecard's twelve-second asks on top, not the pull alone.
 
 ## Reproducing
 
