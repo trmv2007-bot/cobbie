@@ -380,16 +380,22 @@ public final class CobbieEndingsTest implements FabricClientGameTest {
                         + " minecraft:wheat[age=1]");
                 cells.add(at.above());
             }
-            cobbie.offerPlan("do the farm", List.of(new ActionIntent(
-                    ActionVocabulary.FARM, "wheat", 0, 0, 0, "")));
             return cells;
         });
-        TaskPlan nothingRipe = settledPlan(server, before, "do the farm", 200,
-                "A farm with nothing ripe never settled");
-        ending(server, nothingRipe, "farm with nothing ripe", "ripe", () -> false);
+        // Since 0.105.0 a field that is present and not ripe is a station that is not ready, so the
+        // sentence comes before the plan: said once, with no project behind it and nothing taken.
+        String refused = server.computeOnServer(s -> CobbieTestSupport.cobbie(s).orElseThrow()
+                .offerPlan("do the farm", List.of(new ActionIntent(
+                        ActionVocabulary.FARM, "wheat", 0, 0, 0, ""))));
+        require(refused != null, "A farm with nothing ripe was born as a plan instead of refused");
+        require(refused.toLowerCase(Locale.ROOT).contains("ripe"),
+                "The refusal did not say the field is not ripe: \"" + refused + "\"");
+        require(server.computeOnServer(s -> CobbieTestSupport.cobbie(s).orElseThrow().plansSince(before)) == 0,
+                "\"" + refused + "\" was refused and still a plan appeared");
         require(server.computeOnServer(s -> unripe.stream()
                         .allMatch(p -> s.overworld().getBlockState(p).getBlock() == Blocks.WHEAT)),
                 "wheat that was not ripe was taken anyway");
+        System.out.println("[endings] farm with nothing ripe: refused before a plan — \"" + refused + "\"");
 
         // Then the count: two ripe crops, no seeds to replant, so what he says is exactly what he did.
         awaitIdle(server, 60);

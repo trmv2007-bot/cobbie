@@ -1160,6 +1160,19 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 			case ActionVocabulary.GIVE -> giveCannotStart(intent.target());
 			case ActionVocabulary.EQUIP -> equipCannotStart(intent.target());
 			case ActionVocabulary.DROP -> dropCannotStart(intent.target());
+			case ActionVocabulary.REPAIR -> repairCannotStart(intent);
+			case ActionVocabulary.DYE -> dyeCannotStart(intent);
+			case ActionVocabulary.ENCHANT -> enchantCannotStart();
+			case ActionVocabulary.ANVIL -> anvilCannotStart();
+			case ActionVocabulary.GRIND -> grindCannotStart();
+			case ActionVocabulary.SMITH -> smithCannotStart();
+			case ActionVocabulary.WEAVE -> weaveCannotStart();
+			case ActionVocabulary.MAP -> mapCannotStart();
+			case ActionVocabulary.BREW -> brewCannotStart(intent);
+			case ActionVocabulary.FARM -> farmCannotStart(intent);
+			case ActionVocabulary.BREED -> breedCannotStart(intent);
+			case ActionVocabulary.TRADE -> tradeCannotStart();
+			case ActionVocabulary.BOARD -> boardCannotStart(intent);
 			default -> null;
 		};
 	}
@@ -1352,6 +1365,118 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 			if (!stack.isEmpty() && matchesItem(wanted, stack)) return null;
 		}
 		return wanted.isEmpty() ? "i'm not carrying anything" : "i have no " + wanted + " to drop";
+	}
+
+	// ==================================================================
+	// The station verbs — what each one must be able to see before it starts
+	// ==================================================================
+
+	/**
+	 * The thirteen verbs that work at a station, on a pair of animals, or on a boat, asked the one
+	 * question 0.104.0 left for this slice: <b>is the thing this verb needs actually there?</b>
+	 *
+	 * <p>Each method below is the station half of the same refusal {@link #begin(ActionIntent)} gives on
+	 * its first tick, and it asks it of <b>the finder the run itself uses</b> — {@link #findAnvil()},
+	 * {@link #findStation(Block)}, {@link #nearestCraft(String)} — so the gate and the work cannot
+	 * disagree about which station counts. The family keeps four notions of "near", each the running
+	 * verb's own: a station at {@code FURNACE_SEARCH} (12 blocks, ±6 vertically), a vehicle at 10, an
+	 * animal or a villager at {@code BREED_RADIUS} (8), and a crop at {@code FARM_RADIUS} (4). A gate
+	 * that picked one number for all of them would refuse work its verb would have done, which is the
+	 * worse failure this gate exists to avoid. Brewing was the one verb with two reaches — the square
+	 * the owner named, then a 12-block search — and both now go through one finder.
+	 *
+	 * <p><b>What is deliberately not asked here</b> is the contents of his own bag: no lapis for the
+	 * table, no wheat for the cows, no pattern for the loom, no book that fits the sword. Those are the
+	 * run's own answer on its first tick, and they are a different question from a station that is
+	 * missing, out of reach, or not fit to use. The two exceptions are {@code repair} and {@code dye},
+	 * which have no station at all: the pair of damaged things and the dye are exactly what they must be
+	 * able to see, and they live in his bag.
+	 *
+	 * <p><b>A damaged station is not a missing one.</b> Each verb's state question is answered by the
+	 * game: an anvil is any {@code AnvilBlock}, so a chipped or damaged anvil is still an anvil and the
+	 * gate lets it through; a crop is ripe when {@code CropBlock.isMaxAge} says so; an animal pair is
+	 * grown when {@code isBaby} says no; a stand, table, loom, grindstone, boat or minecart has no
+	 * damage state at all. A breeding cooldown is deliberately left to the run: in this version
+	 * {@code canFallInLove} still answers true after a birth, and a gate that guessed "cooldown" would
+	 * be inventing a diagnosis the game does not give.
+	 */
+	private String repairCannotStart(ActionIntent intent) {
+		String wanted = intent.target() == null || intent.target().isBlank() ? null : resolveItemId(intent.target());
+		return repairPair(wanted) == null ? repairRefusal(wanted) : null;
+	}
+
+	private String dyeCannotStart(ActionIntent intent) {
+		return dyeWork(intent).refusal();
+	}
+
+	private String enchantCannotStart() {
+		return findEnchantingTable() == null
+				? "I need an enchanting table and there is none near me" : null;
+	}
+
+	private String anvilCannotStart() {
+		return findAnvil() == null ? "I need an anvil and there is none near me" : null;
+	}
+
+	private String grindCannotStart() {
+		return findGrindstone() == null ? "I need a grindstone and there is none near me" : null;
+	}
+
+	private String smithCannotStart() {
+		if (!(level() instanceof ServerLevel serverLevel)) return null;
+		return Smithing.tableNear(serverLevel, this.blockPosition(), FURNACE_SEARCH) == null
+				? "I need a smithing table and there is none near me" : null;
+	}
+
+	private String weaveCannotStart() {
+		return findStation(Blocks.LOOM) == null ? "I need a loom and there is none near me" : null;
+	}
+
+	private String mapCannotStart() {
+		return findStation(Blocks.CARTOGRAPHY_TABLE) == null
+				? "I need a cartography table and there is none near me" : null;
+	}
+
+	private String brewCannotStart(ActionIntent intent) {
+		return brewingStandFor(intent) == null
+				? "I need a brewing stand and there is none near me" : null;
+	}
+
+	private String farmCannotStart(ActionIntent intent) {
+		return farmScan(intent).refusal();
+	}
+
+	/**
+	 * Are there two grown animals of this kind close enough? The question is age, not willingness:
+	 * food, a cooldown or a cow that has just calved are the run's own answer, not the pair's absence.
+	 */
+	private String breedCannotStart(ActionIntent intent) {
+		String wanted = intent.target() == null || intent.target().isBlank() ? null : intent.target()
+				.trim().toLowerCase(Locale.ROOT).replace(' ', '_');
+		Identifier typeId = entityId(wanted == null ? "" : wanted);
+		String kind = typeId == null ? null : typeId.getPath();
+		int seen = 0;
+		int grown = 0;
+		for (net.minecraft.world.entity.animal.Animal animal : level().getEntitiesOfClass(
+				net.minecraft.world.entity.animal.Animal.class, this.getBoundingBox().inflate(BREED_RADIUS))) {
+			if (typeId != null && !BuiltInRegistries.ENTITY_TYPE.getKey(animal.getType()).equals(typeId)) continue;
+			seen++;
+			if (!animal.isBaby() && animal.canFallInLove()) grown++;
+		}
+		if (seen == 0) return "I cannot see any " + (kind == null ? "animals" : kind) + " to breed";
+		if (grown >= 2) return null;
+		return "I need two grown " + (kind == null ? "animals" : kind)
+				+ " close together and I can see " + seen;
+	}
+
+	private String tradeCannotStart() {
+		return merchantNearby() == null ? "there is no villager near me to trade with" : null;
+	}
+
+	private String boardCannotStart(ActionIntent intent) {
+		if (this.isPassenger()) return null;
+		return nearestCraft(intent.target()) == null
+				? "there is no boat or minecart near me to get into" : null;
 	}
 
 	/** A block id as the owner says it, falling back to their own word for it. */
@@ -4862,6 +4987,32 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	}
 
 	/**
+	 * The two bag slots mending would join, or null when there is no such pair — the same scan the run
+	 * uses, so the start gate cannot promise a mend the executor would refuse.
+	 */
+	private int[] repairPair(String wanted) {
+		for (int i = 0; i < inventory.getContainerSize(); i++) {
+			ItemStack a = inventory.getItem(i);
+			if (!isRepairable(a) || (wanted != null && !wanted.equals(itemId(a)))) continue;
+			for (int j = i + 1; j < inventory.getContainerSize(); j++) {
+				ItemStack b = inventory.getItem(j);
+				if (!isRepairable(b) || !ItemStack.isSameItemSameComponents(a.copyWithCount(1), b.copyWithCount(1))) {
+					continue;
+				}
+				return new int[]{i, j};
+			}
+		}
+		return null;
+	}
+
+	/** Why there is nothing to mend, in the owner's words: the pair is missing, not the recipe. */
+	private static String repairRefusal(String wanted) {
+		return wanted == null
+				? "I need two of the same damaged thing to mend one"
+				: "I need two damaged " + wanted + " to mend one";
+	}
+
+	/**
 	 * Mend two damaged things of the same kind into one, the way a player does it on a grid.
 	 *
 	 * <p>The grid-reading recipes cannot go through the planner: what a repair produces depends on the
@@ -4877,26 +5028,10 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		if (!(level() instanceof ServerLevel serverLevel)) return ActionOutcome.fail("repair", "no server world");
 		String wanted = intent.target() == null || intent.target().isBlank() ? null : resolveItemId(intent.target());
 
-		int first = -1;
-		int second = -1;
-		for (int i = 0; i < inventory.getContainerSize() && second < 0; i++) {
-			ItemStack a = inventory.getItem(i);
-			if (!isRepairable(a) || (wanted != null && !wanted.equals(itemId(a)))) continue;
-			for (int j = i + 1; j < inventory.getContainerSize(); j++) {
-				ItemStack b = inventory.getItem(j);
-				if (!isRepairable(b) || !ItemStack.isSameItemSameComponents(a.copyWithCount(1), b.copyWithCount(1))) {
-					continue;
-				}
-				first = i;
-				second = j;
-				break;
-			}
-		}
-		if (second < 0) {
-			return ActionOutcome.fail("repair", wanted == null
-					? "I need two of the same damaged thing to mend one"
-					: "I need two damaged " + wanted + " to mend one");
-		}
+		int[] pair = repairPair(wanted);
+		if (pair == null) return ActionOutcome.fail("repair", repairRefusal(wanted));
+		int first = pair[0];
+		int second = pair[1];
 
 		ItemStack a = inventory.getItem(first);
 		ItemStack b = inventory.getItem(second);
@@ -4916,21 +5051,16 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 						+ mended + " " + kept.describe()));
 	}
 
-	/**
-	 * Dye something he is carrying. The colour names the dye, and {@code data} is what to dye — the game's
-	 * own {@code DyeRecipe} decides whether that pair is legal and what colours come out.
-	 */
-	private ActionOutcome dyeFromBag(ActionIntent intent) {
-		if (!CobbieConfig.isCraftingAllowed()) {
-			return ActionOutcome.fail("dye", "making things is switched off — /cobbie permit crafting on");
-		}
-		if (!(level() instanceof ServerLevel serverLevel)) return ActionOutcome.fail("dye", "no server world");
+	/** The dye and the thing it would colour, or the first reason one of them is missing. */
+	private record DyeWork(int dyeSlot, int targetSlot, String dyeId, String refusal) {}
+
+	/** One scan for both the run and the start gate: is there a dye, and something for it to colour? */
+	private DyeWork dyeWork(ActionIntent intent) {
 		String colour = intent.target() == null ? "" : intent.target().trim().toLowerCase(Locale.ROOT)
 				.replace(' ', '_');
-		if (colour.isEmpty()) return ActionOutcome.fail("dye", "tell me what colour");
+		if (colour.isEmpty()) return new DyeWork(-1, -1, null, "tell me what colour");
 		String dyeId = resolveItemId(colour.endsWith("_dye") ? colour : colour + "_dye");
-		if (dyeId == null) return ActionOutcome.fail("dye", "there is no " + colour + " dye");
-
+		if (dyeId == null) return new DyeWork(-1, -1, null, "there is no " + colour + " dye");
 		String whatId = intent.data() == null || intent.data().isBlank() ? null : resolveItemId(intent.data());
 		int dyeSlot = -1;
 		int targetSlot = -1;
@@ -4943,10 +5073,28 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 				targetSlot = i;
 			}
 		}
-		if (dyeSlot < 0) return ActionOutcome.fail("dye", "I have no " + colour + " dye");
+		if (dyeSlot < 0) return new DyeWork(-1, -1, dyeId, "I have no " + colour + " dye");
 		if (targetSlot < 0) {
-			return ActionOutcome.fail("dye", whatId == null ? "I have nothing to dye" : "I have no " + whatId);
+			return new DyeWork(-1, -1, dyeId,
+					whatId == null ? "I have nothing to dye" : "I have no " + whatId);
 		}
+		return new DyeWork(dyeSlot, targetSlot, dyeId, null);
+	}
+
+	/**
+	 * Dye something he is carrying. The colour names the dye, and {@code data} is what to dye — the game's
+	 * own {@code DyeRecipe} decides whether that pair is legal and what colours come out.
+	 */
+	private ActionOutcome dyeFromBag(ActionIntent intent) {
+		if (!CobbieConfig.isCraftingAllowed()) {
+			return ActionOutcome.fail("dye", "making things is switched off — /cobbie permit crafting on");
+		}
+		if (!(level() instanceof ServerLevel serverLevel)) return ActionOutcome.fail("dye", "no server world");
+		DyeWork work = dyeWork(intent);
+		if (work.refusal() != null) return ActionOutcome.fail("dye", work.refusal());
+		String dyeId = work.dyeId();
+		int dyeSlot = work.dyeSlot();
+		int targetSlot = work.targetSlot();
 		ItemStack dye = inventory.getItem(dyeSlot);
 		ItemStack target = inventory.getItem(targetSlot);
 		ItemStack result = assembleGrid(serverLevel, List.of(dye.copyWithCount(1), target.copyWithCount(1)));
@@ -5228,13 +5376,9 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		}
 		if (!(level() instanceof ServerLevel serverLevel)) return ActionOutcome.fail("brew", "no server world");
 
-		BlockPos where = new BlockPos(intent.x(), intent.y(), intent.z());
-		net.minecraft.world.level.block.entity.BrewingStandBlockEntity stand = Brewing.at(serverLevel, where);
-		if (stand == null) {
-			where = findBrewingStand();
-			stand = Brewing.at(serverLevel, where);
-		}
+		net.minecraft.world.level.block.entity.BrewingStandBlockEntity stand = brewingStandFor(intent);
 		if (stand == null) return ActionOutcome.fail("brew", "I need a brewing stand and there is none near me");
+		BlockPos where = stand.getBlockPos();
 
 		String asked = intent.target() == null || intent.target().isBlank() ? null : intent.target().trim();
 		int reagentSlot = -1;
@@ -5419,6 +5563,18 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		return endBrew(ActionOutcome.ok("brew", "brewed " + taken + " " + (potion == null ? "potions" : potion),
 				ActionEvidence.world(taken + " " + (potion == null ? "potion(s)" : potion + "(s)")
 						+ " came off the stand and are " + brewedWhere.describe())));
+	}
+
+	/**
+	 * The stand a brew would use: the square he named when a stand actually stands there, otherwise the
+	 * nearest one within {@code FURNACE_SEARCH}. One finder for the run and for the start gate — brewing
+	 * was the only verb in the family with two reaches, and this is the one place they became one.
+	 */
+	private net.minecraft.world.level.block.entity.BrewingStandBlockEntity brewingStandFor(ActionIntent intent) {
+		if (!(level() instanceof ServerLevel serverLevel)) return null;
+		net.minecraft.world.level.block.entity.BrewingStandBlockEntity named =
+				Brewing.at(serverLevel, new BlockPos(intent.x(), intent.y(), intent.z()));
+		return named != null ? named : Brewing.at(serverLevel, findBrewingStand());
 	}
 
 	private BlockPos findBrewingStand() {
@@ -5750,13 +5906,7 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		if (!CobbieConfig.permits("trade")) {
 			return ActionOutcome.fail("trade", "I am not allowed to use villagers — /cobbie permit containers on");
 		}
-		net.minecraft.world.item.trading.Merchant merchant = null;
-		for (net.minecraft.world.entity.Entity e : level().getEntitiesOfClass(
-				net.minecraft.world.entity.Entity.class, this.getBoundingBox().inflate(BREED_RADIUS),
-				e -> e instanceof net.minecraft.world.item.trading.Merchant)) {
-			merchant = (net.minecraft.world.item.trading.Merchant) e;
-			break;
-		}
+		net.minecraft.world.item.trading.Merchant merchant = merchantNearby();
 		if (merchant == null) return ActionOutcome.fail("trade", "there is no villager near me to trade with");
 
 		String wanted = intent.target() == null || intent.target().isBlank() ? null : resolveItemId(intent.target());
@@ -5825,6 +5975,16 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 				+ " for " + describeCost(chosen.getCostA(), chosen.getCostB()),
 				ActionEvidence.world("i paid the villager and there are now " + bought + " "
 						+ (resultName == null ? "of them" : resultName) + " " + boughtWhere.describe()));
+	}
+
+	/** The closest merchant there is, or null — the same query the run uses, asked before a plan. */
+	private net.minecraft.world.item.trading.Merchant merchantNearby() {
+		for (net.minecraft.world.entity.Entity e : level().getEntitiesOfClass(
+				net.minecraft.world.entity.Entity.class, this.getBoundingBox().inflate(BREED_RADIUS),
+				e -> e instanceof net.minecraft.world.item.trading.Merchant)) {
+			return (net.minecraft.world.item.trading.Merchant) e;
+		}
+		return null;
 	}
 
 	/** "1 emerald" or "1 emerald and 2 wheat", for a price that has to be named. */
@@ -5974,6 +6134,35 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		return ItemStack.EMPTY;
 	}
 
+	/** The field he can see: the ripe crops, and the sentence when there are none he can work. */
+	private record FarmScan(List<BlockPos> ripe, String refusal) {}
+
+	/**
+	 * One walk of the field for both the run and the start gate. Ripeness is the crop's own answer
+	 * ({@code CropBlock.isMaxAge}), so a field that is present but young is "nothing ripe yet", never
+	 * "no crops" — the same distinction a chipped anvil gets from a missing one.
+	 */
+	private FarmScan farmScan(ActionIntent intent) {
+		String wanted = intent.target() == null || intent.target().isBlank() ? null : intent.target()
+				.trim().toLowerCase(Locale.ROOT).replace(' ', '_');
+		BlockPos base = this.blockPosition();
+		List<BlockPos> ripe = new ArrayList<>();
+		int growing = 0;
+		for (BlockPos probe : BlockPos.betweenClosed(base.offset(-FARM_RADIUS, -2, -FARM_RADIUS),
+				base.offset(FARM_RADIUS, 2, FARM_RADIUS))) {
+			BlockState state = level().getBlockState(probe);
+			if (!(state.getBlock() instanceof net.minecraft.world.level.block.CropBlock crop)) continue;
+			String cropId = blockPath(crop);
+			if (wanted != null && !wanted.contains(cropId.replace("crop", "")) && !cropId.contains(wanted)) continue;
+			if (crop.isMaxAge(state)) ripe.add(probe.immutable());
+			else growing++;
+		}
+		if (!ripe.isEmpty()) return new FarmScan(ripe, null);
+		return new FarmScan(List.of(), growing == 0
+				? "there are no crops near me to harvest"
+				: "nothing is ripe yet — " + growing + " crop(s) are still growing");
+	}
+
 	/**
 	 * Harvest every ripe crop near him and replant it, which is what a person wants when they say
 	 * "do the farm".
@@ -5996,26 +6185,9 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		}
 		if (!(level() instanceof ServerLevel serverLevel)) return ActionOutcome.fail("farm", "no server world");
 
-		String wanted = intent.target() == null || intent.target().isBlank() ? null : intent.target()
-				.trim().toLowerCase(Locale.ROOT).replace(' ', '_');
-
-		BlockPos base = this.blockPosition();
-		List<BlockPos> ripe = new ArrayList<>();
-		List<BlockPos> growing = new ArrayList<>();
-		for (BlockPos probe : BlockPos.betweenClosed(base.offset(-FARM_RADIUS, -2, -FARM_RADIUS),
-				base.offset(FARM_RADIUS, 2, FARM_RADIUS))) {
-			BlockState state = level().getBlockState(probe);
-			if (!(state.getBlock() instanceof net.minecraft.world.level.block.CropBlock crop)) continue;
-			String cropId = blockPath(crop);
-			if (wanted != null && !wanted.contains(cropId.replace("crop", "")) && !cropId.contains(wanted)) continue;
-			if (crop.isMaxAge(state)) ripe.add(probe.immutable());
-			else growing.add(probe.immutable());
-		}
-		if (ripe.isEmpty()) {
-			return ActionOutcome.fail("farm", growing.isEmpty()
-					? "there are no crops near me to harvest"
-					: "nothing is ripe yet — " + growing.size() + " crop(s) are still growing");
-		}
+		FarmScan scan = farmScan(intent);
+		if (scan.refusal() != null) return ActionOutcome.fail("farm", scan.refusal());
+		List<BlockPos> ripe = scan.ripe();
 
 		int harvested = 0;
 		int replanted = 0;
