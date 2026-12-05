@@ -23,6 +23,6 @@ unchanged. The case now measures the shield instead of the look tick.
 
 ## Evidence
 
-Five consecutive client runs of `CobbieWeaponTest` with `--no-build-cache --rerun-tasks`: **5 passed,
-0 failed of 5**. Before the fix the same class failed on untouched 0.107.0 and again on a branch that had
+Six consecutive client runs of `CobbieWeaponTest` with `--no-build-cache --rerun-tasks`: **6 passed,
+0 failed of 6** (five before the 0.110.0 merge, one after it). Before the fix the same class failed on untouched 0.107.0 and again on a branch that had
 not touched the shield path, and passed on other runs of the same trees.
