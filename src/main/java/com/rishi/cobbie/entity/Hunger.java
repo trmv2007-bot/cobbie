@@ -4,6 +4,7 @@ import com.mojang.authlib.GameProfile;
 import net.fabricmc.fabric.api.entity.FakePlayer;
 import net.minecraft.core.Holder;
 import net.minecraft.core.component.DataComponents;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.util.ProblemReporter;
 import net.minecraft.world.InteractionHand;
@@ -63,10 +64,13 @@ final class Hunger {
 	 */
 	static final int EAT_AT = 14;
 
+	/** Food-source slot: the main hand, considered before the bag. */
+	private static final int HAND_SLOT = -1;
+
 	/** My policy: below this much health he drinks a healing potion if he is carrying one. */
 	static final float DRINK_AT_HEALTH = 8.0f;
 
-	/** One look at the bag every second, which is the cadence a person eats at. */
+	/** One look at the hand and bag every second, which is the cadence a person eats at. */
 	private static final int POLICY_INTERVAL_TICKS = 20;
 
 	/**
@@ -188,6 +192,20 @@ final class Hunger {
 	 * it would be the kind of guess this codebase stopped making. The automatic policy below is what
 	 * keeps him from spending a golden apple at nineteen out of twenty.
 	 */
+	boolean tryEat(String registryId) {
+		if (registryId == null) return false;
+		for (int slot = HAND_SLOT; slot < body.bagSize(); slot++) {
+			ItemStack stack = slot == HAND_SLOT ? body.getMainHandItem() : body.bagStack(slot);
+			if (stack.isEmpty()
+					|| !BuiltInRegistries.ITEM.getKey(stack.getItem()).toString().equals(registryId)) {
+				continue;
+			}
+			FoodProperties food = stack.get(DataComponents.FOOD);
+			if (food != null && food.nutrition() > 0) return consume(slot);
+		}
+		return false;
+	}
+
 	boolean tryEat() {
 		int slot = worstFoodSlot();
 		return slot >= 0 && consume(slot);
@@ -265,7 +283,7 @@ final class Hunger {
 	 */
 	private boolean consume(int slot) {
 		if (!(body.level() instanceof ServerLevel level)) return false;
-		ItemStack source = body.bagStack(slot);
+		ItemStack source = slot == HAND_SLOT ? body.getMainHandItem() : body.bagStack(slot);
 		if (source.isEmpty()) return false;
 		Actor a = actor(level);
 		if (a == null) return false;
@@ -291,7 +309,11 @@ final class Hunger {
 		} finally {
 			a.setItemInHand(InteractionHand.MAIN_HAND, ItemStack.EMPTY);
 		}
-		body.setBagStack(slot, after == null ? ItemStack.EMPTY : after.copy());
+		if (slot == HAND_SLOT) {
+			body.setItemInHand(InteractionHand.MAIN_HAND, after == null ? ItemStack.EMPTY : after.copy());
+		} else {
+			body.setBagStack(slot, after == null ? ItemStack.EMPTY : after.copy());
+		}
 		sweepActorBag(a);
 		return true;
 	}

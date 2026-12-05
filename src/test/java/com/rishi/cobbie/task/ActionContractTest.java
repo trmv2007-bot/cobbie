@@ -101,7 +101,7 @@ class ActionContractTest {
 				ActionVocabulary.EXPLORE, ActionVocabulary.REMEMBER, ActionVocabulary.LOOKUP,
 				ActionVocabulary.WAIT);
 
-		assertEquals(41, ActionVocabulary.allowed().size(), "the verb list is the thing this table is over");
+		assertEquals(42, ActionVocabulary.allowed().size(), "the verb list is the thing this table is over");
 
 		int worldVerbs = 0;
 		for (String verb : ActionVocabulary.allowed()) {
@@ -110,7 +110,7 @@ class ActionContractTest {
 			assertEquals(!owesNothing.contains(verb), owes,
 					verb + " is classified on the wrong side of the world line");
 		}
-		assertEquals(32, worldVerbs, "32 verbs change or read the world; the other 9 claim nothing about it");
+		assertEquals(33, worldVerbs, "33 verbs change or read the world; the other 9 claim nothing about it");
 		assertEquals(9, owesNothing.size());
 	}
 

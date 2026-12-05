@@ -7,10 +7,17 @@ import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestSingleplayerContext;
 import net.minecraft.client.gui.screens.worldselection.WorldCreationUiState;
+import net.minecraft.core.registries.Registries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.util.ProblemReporter;
 import net.minecraft.world.Difficulty;
+import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.ExperienceOrb;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.item.enchantment.Enchantments;
+import net.minecraft.world.item.enchantment.ItemEnchantments;
 import net.minecraft.world.level.storage.TagValueInput;
 import net.minecraft.world.level.storage.TagValueOutput;
 
@@ -85,10 +92,118 @@ public final class CobbieExperienceTest implements FabricClientGameTest {
                 throw new AssertionError("Level was " + level + " before saving and " + reloadedLevel + " after");
             }
 
+            CobbieTestSupport.command(server, "cobbie stay");
+            context.waitTicks(20);
+            mendingRepairsWornGearBeforeBanking(server);
+            mendingRepairsHeldGearAndBanksRemainder(server);
+            unenchantedGearDoesNotMend(server);
+
             System.out.println("[gametest] experience ok: " + ORB_VALUE + " points of orbs took him to level "
                     + level + " with " + progress + " progress, the owner's level untouched at "
                     + ownerLevelAfter + ", and the level survived a save");
         }
+    }
+
+    private void mendingRepairsWornGearBeforeBanking(TestServerContext server) {
+        server.computeOnServer(s -> {
+            CobbieEntity cobbie = CobbieTestSupport.cobbie(s).orElseThrow();
+            cobbie.setExperience(0, 0.0f);
+            cobbie.setItemSlot(EquipmentSlot.CHEST, mendingStack(s, Items.IRON_CHESTPLATE, 1));
+            ExperienceOrb.award(s.overworld(), cobbie.position(), 3);
+            return null;
+        });
+        try {
+            server.waitFor(s -> damageInSlot(s, EquipmentSlot.CHEST) == 0
+                    && experienceTotal(s) > 0, 300);
+        } catch (Throwable t) {
+            throw new AssertionError("Mending did not repair worn gear before banking XP: damage="
+                    + server.computeOnServer(s -> damageInSlot(s, EquipmentSlot.CHEST))
+                    + " total=" + server.computeOnServer(CobbieExperienceTest::experienceTotal), t);
+        }
+        int total = server.computeOnServer(CobbieExperienceTest::experienceTotal);
+        if (server.computeOnServer(s -> damageInSlot(s, EquipmentSlot.CHEST)) != 0 || total != 3) {
+            throw new AssertionError("Vanilla 26.3 allocation should repair one damage and bank three"
+                    + " points from a three-point orb; total=" + total);
+        }
+    }
+
+    private void mendingRepairsHeldGearAndBanksRemainder(TestServerContext server) {
+        server.computeOnServer(s -> {
+            CobbieEntity cobbie = CobbieTestSupport.cobbie(s).orElseThrow();
+            cobbie.setItemSlot(EquipmentSlot.CHEST, ItemStack.EMPTY);
+            cobbie.setExperience(0, 0.0f);
+            cobbie.setItemInHand(net.minecraft.world.InteractionHand.MAIN_HAND,
+                    mendingStack(s, Items.IRON_PICKAXE, 1));
+            ExperienceOrb.award(s.overworld(), cobbie.position(), 2);
+            return null;
+        });
+        try {
+            server.waitFor(s -> heldDamage(s) == 0 && experienceTotal(s) > 0, 300);
+        } catch (Throwable t) {
+            throw new AssertionError("Mending did not repair held gear and preserve its remainder:"
+                    + " heldDamage=" + server.computeOnServer(CobbieExperienceTest::heldDamage)
+                    + " total=" + server.computeOnServer(CobbieExperienceTest::experienceTotal), t);
+        }
+        int total = server.computeOnServer(CobbieExperienceTest::experienceTotal);
+        if (server.computeOnServer(CobbieExperienceTest::heldDamage) != 0 || total != 2) {
+            throw new AssertionError("Vanilla 26.3 allocation should repair one held damage and bank"
+                    + " two points from a two-point orb; total=" + total);
+        }
+    }
+
+    private static int experienceTotal(net.minecraft.server.MinecraftServer server) {
+        CobbieEntity cobbie = CobbieTestSupport.cobbie(server).orElseThrow();
+        int total = Math.round(cobbie.experienceProgress());
+        for (int level = 0; level < cobbie.experienceLevel(); level++) {
+            total += level >= 30 ? 112 + (level - 30) * 9
+                    : level >= 15 ? 37 + (level - 15) * 5
+                    : 7 + level * 2;
+        }
+        return total;
+    }
+
+    private void unenchantedGearDoesNotMend(TestServerContext server) {
+        server.computeOnServer(s -> {
+            CobbieEntity cobbie = CobbieTestSupport.cobbie(s).orElseThrow();
+            cobbie.setItemInHand(net.minecraft.world.InteractionHand.MAIN_HAND, ItemStack.EMPTY);
+            cobbie.setItemSlot(EquipmentSlot.CHEST, ItemStack.EMPTY);
+            ItemStack helmet = new ItemStack(Items.IRON_HELMET);
+            helmet.setDamageValue(1);
+            cobbie.setItemSlot(EquipmentSlot.HEAD, helmet);
+            cobbie.setExperience(0, 0.0f);
+            ExperienceOrb.award(s.overworld(), cobbie.position(), 5);
+            return null;
+        });
+        try {
+            server.waitFor(s -> progressOf(s) == 5, 300);
+        } catch (Throwable t) {
+            throw new AssertionError("XP without mending was not banked", t);
+        }
+        if (server.computeOnServer(s -> damageInSlot(s, EquipmentSlot.HEAD)) != 1) {
+            throw new AssertionError("Unenchanted armour was repaired without mending");
+        }
+    }
+
+    private static ItemStack mendingStack(net.minecraft.server.MinecraftServer server,
+                                          Item item, int damage) {
+        ItemStack stack = new ItemStack(item);
+        var lookup = server.registryAccess().lookupOrThrow(Registries.ENCHANTMENT);
+        var mending = lookup.getOrThrow(Enchantments.MENDING);
+        var mutable = new ItemEnchantments.Mutable(ItemEnchantments.EMPTY);
+        mutable.set(mending, 1);
+        stack.set(net.minecraft.core.component.DataComponents.ENCHANTMENTS, mutable.toImmutable());
+        stack.setDamageValue(damage);
+        return stack;
+    }
+
+    private static int damageInSlot(net.minecraft.server.MinecraftServer server, EquipmentSlot slot) {
+        return CobbieTestSupport.cobbie(server).map(c -> c.getItemBySlot(slot).getDamageValue())
+                .orElse(-1);
+    }
+
+    private static int heldDamage(net.minecraft.server.MinecraftServer server) {
+        return CobbieTestSupport.cobbie(server).map(c -> c.getMainHandItem().getDamageValue())
+                .orElse(-1);
     }
 
     private static int levelOf(net.minecraft.server.MinecraftServer server) {
