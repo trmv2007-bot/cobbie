@@ -378,12 +378,24 @@ class LlmClientTest {
 	}
 
 	@Test
-	void anOrdinaryRequestDoesNotAskForJson() throws Exception {
-		reset(200, "{\"message\":{\"content\":\"ok\"}}");
-		await(ollama("", 0).completeOnce("s", "u"));
+	void anOrdinaryChatRequestAsksForJsonBecauseTheChatReplyIsOneObject() throws Exception {
+		reset(200, "{\"message\":{\"content\":\"{\\\"reply\\\":\\\"ok\\\"}\"}}");
+		LlmClient.Result r = await(ollama("", 0).completeOnce("s", "u"));
+		assertTrue(r.success(), r.error());
 		String body = bodies.get(0);
-		assertFalse(body.contains("\"format\""), body);
-		assertFalse(body.contains("response_format"), body);
+		// Measured on this machine: the same chat request with no shape constraint came back empty
+		// after 35.8 s from lfm2.5:8b, and with it answered in 0.5 s. The chat contract is one JSON
+		// object, so the request now states it; see metrics/live-model-0.100.0.md.
+		assertTrue(body.contains("\"format\":\"json\""), body);
+		assertFalse(body.contains("response_format"), "the Ollama field is not the OpenAI one");
+	}
+
+	@Test
+	void anOrdinaryChatRequestAsksForJsonOnAnOpenAiCompatibleServerToo() throws Exception {
+		reset(200, "{\"choices\":[{\"message\":{\"content\":\"{\\\"reply\\\":\\\"ok\\\"}\"}}]}");
+		LlmClient.Result r = await(openai("", 0).completeOnce("s", "u"));
+		assertTrue(r.success(), r.error());
+		assertTrue(bodies.get(0).contains("\"response_format\":{\"type\":\"json_object\"}"), bodies.get(0));
 	}
 
 	@Test

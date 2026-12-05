@@ -254,6 +254,27 @@ class TaskRunnerTest {
 	}
 
 	@Test
+	void abandoningTheProjectDropsItAndLeavesTheOwnersNextJobWaiting() {
+		Fake exec = new Fake().asynchronous();
+		TaskRunner runner = new TaskRunner(exec, 6, 0, 60_000);
+		runner.start("walk off on his own", List.of(intent(ActionVocabulary.WALK_TO)), false);
+		runner.tick(System.currentTimeMillis());
+		runner.start("the owner's next job", List.of(intent(ActionVocabulary.WAVE)), false);
+
+		assertTrue(runner.abandon("i drifted too far, so i stopped what i was doing"));
+		assertEquals(1, exec.interrupts);
+		assertFalse(runner.hasActiveTask());
+		assertTrue(runner.plan().log().contains("drifted"), runner.plan().log());
+		assertTrue(runner.takeReport().contains("cancelled"), "the ending says what became of it");
+
+		// The difference from cancel: the owner's waiting job is still behind it, and runs.
+		exec.script.add(ActionOutcome.ok("wave", "waved", ActionEvidence.ownAct("i waved")));
+		for (int i = 0; i < 6; i++) runner.tick(System.currentTimeMillis());
+		assertTrue(exec.begun.stream().anyMatch(i -> ActionVocabulary.WAVE.equals(i.action())),
+				"abandon must not clear the queue the way stop does: " + exec.begun);
+	}
+
+	@Test
 	void deadlineExpiresAnOverrunningStep() {
 		Fake exec = new Fake().asynchronous();
 		TaskRunner runner = new TaskRunner(exec, 6, 0, 1_000);

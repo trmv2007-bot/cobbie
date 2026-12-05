@@ -49,6 +49,7 @@ class OpportunityTest {
 		assertEquals(List.of(), o.requires());
 		assertEquals(75, o.estimatedTicks());
 		assertEquals(Opportunity.Risk.LOW, o.risk());
+		assertEquals(Opportunity.Urgency.LATER, o.urgency());
 		assertEquals(1, o.ownerRelevance());
 		assertEquals(List.of("you speak", "the logs are gone"), o.cancelsOn());
 		assertEquals("gathering the oak log nearby", o.request());
@@ -61,6 +62,7 @@ class OpportunityTest {
 		assertTrue(brief.startsWith("op-4 · mine · "), brief);
 		assertTrue(brief.contains("needs: nothing"), brief);
 		assertTrue(brief.contains("risk low"), brief);
+		assertTrue(brief.contains("urgency later"), brief);
 		assertTrue(brief.contains("owner 1/3"), brief);
 		assertTrue(brief.contains("cancels if: you speak; the logs are gone"), brief);
 		assertFalse(brief.contains("\n"), "a brief is one line, or the list it sits in is not a list");
@@ -114,6 +116,24 @@ class OpportunityTest {
 				List.of(mine(0, 64, 0))));
 		assertThrows(IllegalArgumentException.class, () -> new Opportunity("op-1", Opportunity.Kind.MINE,
 				"logs", "wood", List.of(), 0, Opportunity.Risk.LOW, 0, List.of(), "gathering",
+				List.of(mine(0, 64, 0))));
+	}
+
+	@Test
+	void urgencyIsCarriedIntoTheDeckAndSurvivesRenumbering() {
+		Opportunity urgent = new Opportunity(null, Opportunity.Kind.PROTECT,
+				"a Zombie 1 blocks from you, coming for you", "someone stops it", List.of(), 140,
+				Opportunity.Risk.MEDIUM, Opportunity.Urgency.NOW, 3, List.of("it dies"), "fighting it",
+				List.of(mine(0, 64, 0)));
+		assertEquals(Opportunity.Urgency.NOW, urgent.urgency());
+		assertTrue(urgent.withId("op-2").brief().contains("urgency now"), urgent.withId("op-2").brief());
+		assertEquals(Opportunity.Urgency.NOW, urgent.withId("op-2").urgency());
+	}
+
+	@Test
+	void noUrgencyIsRefusedRatherThanAssumed() {
+		assertThrows(IllegalArgumentException.class, () -> new Opportunity("op-1", Opportunity.Kind.MINE,
+				"logs", "wood", List.of(), 20, Opportunity.Risk.LOW, null, 0, List.of(), "gathering",
 				List.of(mine(0, 64, 0))));
 	}
 

@@ -880,3 +880,183 @@ Whether `lfm2.5:8b`, handed eight compact lines about a scene, picks the one a p
 The tests inject the answer at the boundary it would cross, so the parse, the dispatch and the executor
 are all real, and the model's judgement is not. Named, not glossed: that is a live-session question, and
 the log line exists so a session can be read afterwards and scored by hand.
+
+## A green that observed nothing, and the save it was not testing
+
+`CobbiePersistenceTest` exists to prove one thing: that a world save taken while a project is in flight
+wakes him with the line for that project. It used to prove it by asking whether he was **busy** after the
+save came back. Busy is not the marker. The eight-block walk could finish inside the save window; the idle
+tick clears `interruptedPlan` as soon as nothing is running and nothing is queued behind it; and unrelated
+work starting after the write makes him busy again. Each of those slots a green result onto a save that
+carried nothing at all, and the failure it eventually produced looked like a wrong wake line, which points
+the reader at the line instead of at the save.
+
+`b25647b` gates the save on the marker the test is named for — `WALK_REQUEST.equals(interruptedPlanRequest())
+&& isBusy()`, retaken up to three times — and raises a message that says no save carried the project in
+flight, rather than blaming the line. It is a gametest-source fix, not a production one, and `master` never
+carried the defect: the 0.90.0 follow-sight change touches neither `interruptedPlan` nor `isBusy()` nor the
+save path, so nothing was reintroduced by merging it.
+
+**The lesson is the one this file keeps re-learning from the other direction: "he was busy" is a state, and
+the test needed an identity.** A test that proves a fact about a *particular* piece of work has to assert
+that piece — the request, the plan id, the marker — not a neighbouring predicate that happens to be true
+while it runs. This is the same shape as the `waitFor(tickCount % 20 == 0)` family: easy to type, reads as
+the right question, and satisfiable without the thing under test ever existing.
+
+# The arc, closed — 0.87.0 to 0.100.1
+
+This is the closing record for the arc that began with an audit and ended with a live model choosing
+among validated opportunities. Each row states what the release changed and the evidence that exists
+for it.
+
+| release | what changed | evidence |
+|---|---|---|
+| 0.87.0 | `docs/PLAYER-CAPABILITIES.md` re-derived row by row against the code: 150 rows, 108 changed; 84 `yes` with a named proving class, 9 `yes` by one API call, 13 `partial`, 10 `untested`, 31 `no`. No production code. | `CobbieTailTest`, 9 in-game cases (till, milk, name, tame, jukebox, hive, bucket, spawn egg, primed TNT): 1 passed of 1. Unit 325. |
+| 0.88.0 | The inversion: a deterministic assessor lists what can start now, the model names one id or WAITs, the dispatcher re-checks the id, the executor reports evidence. Deleted `Initiative` (a `LinkedHashMap` iteration order) and the one-in-four-hundred random wander. | One world produced 8 validated candidates (capped at 10, never padded); stone without a pickaxe appeared nowhere; choosing the second candidate ran the cairn with the logs untouched; a closed provider port offered 6 and took 0. Unit 369. Whole suite 81 passed, 3 failed of 84 — the two brain-gated reds and one 12% flake in `MemoryWorld` (the anvil's own damage roll, fixed to read the block). |
+| 0.89.0 | What he may do unprompted: hunting for food, a fire/TNT guard that applies to instructed actions too, and a permission audit read against the code. | Unit 378. `CobbiePermissionTest` 2 of 2 twice; with `Initiative,Lifecycle,Interact` 4 of 4. Whole suite 82 passed, 3 failed of 85 — the two brain-gated reds and one `Follow` flake. Capability map totals 94 `yes`, 12 `partial`. |
+| 0.90.0 | The follow freeze, reproduced on purpose and given a reason: `FollowSight` reports UNLOADED, UNREACHABLE or VISIBLE, one line per episode, bounded retries. | `CobbieUnseenTest`: before, 240 ticks with no path and no words; after, the line at tick 77, gave up at 317, walked 3.07 blocks once the room came down. Unit 380 / 42 classes; 11 in-game classes green. |
+| 0.91.0 | Mining as a Cobbie-owned session: the target persists across ticks, vanilla destroy progress drives the crack stages, cancellation resets it, the harvest runs once. (Rishi's local line.) | Unit 389. `MiningFidelity` 9 of 9 cases; `Mine`, `ToolChoice`, `Initiative`, `Opportunity`, `FatalDig`, `Station` each 1 of 1. Whole suite 84 passed, 2 failed of 86 — only the brain-gated pair. |
+| 0.92.0 | One recorder (`Metrics`) writing one line per event, and a preference correction that reaches the shortlist instead of dying in the note book. First scripted gate. | Gate: 5980 of 6000 ticks, five assertions, 8 questions in five minutes (4 taken, 4 waited), max separation 18 of 24. Unit 399 / 44 classes; 4 of 4 classes. |
+| 0.93.0 | Cooking: while hungry with only raw food, he cooks it in a furnace he can see or builds one, then eats. | `CobbieCookTest`, figures read from the game: no eating at food 6 beside a furnace; the furnace at 100 of its own 200 ticks has input 1, result empty; the steak appears at 201, eaten at 220, food 6 → 14; plan COMPLETED 1/1. |
+| 0.95.0 | Presence: a warning for a hostile behind the owner and none for the same hostile in front; a dark square lit with a torch at night and not lit again. | `CobbiePresenceTest`, 58 s: one line in 40 ticks for the zombie behind and none for the one in front; block light 0 before the torch and 14 after, against an overworld ceiling of 0; one torch covers the six-block radius; 8 of 12 torches left when the fifth square was past the cooldown. |
+| 0.95.1 | Rishi's 22 unpublished commits and four master releases reconciled; one real behaviour conflict in `followOwnerTick` resolved by keeping both sides. | Unit 425 / 49 classes. 19 of 19 classes on the tree after three merges; 10 of 10 after the 0.95.0 merge. |
+| 0.96.0 | `fetch`: resolve the owner's word, walk to a remembered or visible container, take with the verified `take`, return and hand over, and say the number that arrived. | `CobbieFetchTest`, six cases: chest 30 → 14 with +16 in the owner's bag; 5 delivered and said "only 5"; a stale note over an empty chest delivered nothing, ended FAILED, and neither report nor line contained "30"; 20 in his bag handed over 8 without walking; a chat errand took 0 model calls and settled in 3943 ms; the offer held when the owner had 3 planks and disappeared at 30. Unit 437 / 50 classes; in-game 7 of 7. |
+| 0.97.0 | One metrics recorder (the companion view folded into `Metrics`), and `separation_limit_blocks` as config, 4–256, default 24. | Unit 441 / 51 classes. Gate: 5980 ticks in 301 s, max separation 20 of 24, 2 of 2 TNT refused, `cobbie stay` in 1 tick. `Permission` 7 of 7. |
+| 0.99.0 | The separation limit as a rule: one line per episode, his own project dropped at the limit (CANCELLED), the owner's plan finished first, a threat suspends the return, BLIND when the recorder sees nothing. | Unit 451 / 52 classes. `CobbieSeparationTest`, 5 cases: owner moved to 30 blocks, line at 30, back to 6, exactly one line; a 40-block own walk dropped at 24 and returned; an owner's 3-leg plan ended COMPLETED; a zombie held the state SUSPENDED with no line; the assessor's own FIND went through the same door. Gate 1 of 1, 5980 ticks in 303 s, max 22. |
+| 0.100.0 | The model interface measured: three sessions × 43 asks on `lfm2.5:8b`, three prompt formats. The opaque deck ships. Local providers get a 120 s read-timeout floor and the chat contract asks for JSON. | 129 real asks: 119 picks, 5 deliberate WAITs, 5 fail-closed (A 41/1/1, B 38/2/3, C 40/2/1). Opaque answered 45 of 45 with a valid pick; prose failed closed 5 of 42, every one the invented `op-2` on a one-candidate deck; the scorecard was 8.6× slower (2648 ms vs 302 ms) and filled its scores incompletely in 10 of 30 eight-card asks. Unit 455 / 53 classes. Gate + Opportunity 2 of 2 (`CobbieMetricsGateTest ok (301345ms)`, 5980 ticks, max 22 of 24). `Chat` + `LiveDecision` 2 of 2 with a genuine cold load (`ok (41545ms)`, `ok (74149ms)`). |
+| 0.100.1 | The whole suite run once, and the two defects it found: the quiet-brain bound that expired on a cold local load, and the promise-with-no-step fallback (including the `doing=false` hole and a plan attributed to the wrong ask). Nine gametest classes now restore the switch state they found. | Whole suite on `043399bb`: 91 passed, 2 failed of 93 in 46m 20s. Both reds fixed and re-run: `Terrain,WallRescue,Narration` 3 of 3, `Narration` 1 of 1 with two asks answered by the honest line. The leak pair `MiningFidelity,Unseen` left `mining=true, exploration=false, collection=false` on master and every value at its default with `CobbieTestSupport.Switches`. Unit 458 / 53 classes. |
+| 0.102.0 | The second local model measured on the same deck; Spark becomes the Ollama preset's default. | 129 real asks (D/E/G): 119 valid picks, 10 WAITs (every one on a one-candidate deck), 0 fail-closed. Shipped opaque deck 45 of 45 valid, 0 WAIT; median 1109 ms against lfm2.5's 300 ms. On the eighteen rebuilt rich-scene asks: fight 8 / protect 9, against lfm2.5's fight 0 / protect 2. Client boots with either resident: Spark 6267/1775 MiB and `Status` green, lfm2.5 6660/1382 and `Status` green (0.16.1's failure was the leaner 529 MiB case). Unit 458 / 53 classes. In game: `ConfigUi` 1/1, `Status` 1/1 with either model resident; `LiveDecision` D/E/G 39/40/40 picks with 0 fail-closed, F 40 picks + 1 timeout, H on 0.101.0's prompt 38 picks + 5 WAITs. |
+
+## The full suite, run once on 0.100.0
+
+The in-game tier had not been run whole since 0.96.0; each slice since ran only its own classes. On
+`043399bb` (0.100.0), under the VRAM lock with `--no-build-cache --rerun-tasks` and no class filter:
+
+- Unit tier, `cleanTest test`: **455 tests, 53 classes, 0 failed, 6 skipped** (the six opt-in live checks).
+- In-game tier: the registry held **93 classes** and the run reported **91 passed, 2 failed of 93** in
+  **46m 20s**. The registry count and the summary agree.
+
+The two reds, named with their causes:
+
+- **`CobbieWallRescueTest`** failed its precondition, not its behaviour.
+  `CobbieTestSupport.awaitQuietBrain` gave one in-flight model request 600 ticks (30 s at the harness's
+  20 ticks/s) and expired while the approved local model was cold-loading; a cold `lfm2.5:8b` takes
+  32–42 s. The counter drained right after and every later class spawned. The bound is now 2600 ticks,
+  matching the client's 120 s local-provider floor.
+- **`CobbieNarrationTest`** failed on the model's promise with no step behind it. For
+  `"cobbie zoom my map out with paper"` the model answered `"On it."` with `doing=false`, the one
+  repair call returned no action, and the fallback then delivered the promise anyway. The predicate now
+  treats the words as a promise even when the model declares none, the fallback delivers only
+  `"i couldn't turn that into a step — tell me again in different words"`, and the class attributes a
+  plan to the ask's own request so a follow-up cannot turn a promise into a green.
+
+Both fixes re-ran in one invocation: `-PcobbieTests=Terrain,WallRescue,Narration` → **3 passed, 0 failed
+of 3**; `Narration` alone after the attribution fix → **1 passed of 1**, 6 of 6 asks carried a plan or
+an honest blocker.
+
+## What is still unproven, after 0.102.0
+
+1. **The model's judgement, now that it is compared across models.** `lfm2.5:8b` chose `fight` zero times
+   on 0.100.0's eighteen rich-scene asks; `Spark-X2.6-4B` chose it seven times and `protect` seven on
+   the same scene family in 0.102.0. Choosing the threat is no longer the open question; whether either
+   model's judgement holds in a person's real session is 2.
+2. **Human play with the shipped deck.** No person has played a session with the opaque deck. Every
+   number above comes from a harness, a scripted scene, or a journal written by a test; the five-minute
+   procedure in `metrics/README.md` has not been performed by an owner.
+3. **~~The second local model.~~ Proven in 0.102.0.** `SparkLLM/Spark-X2.6-4B:q4_k_m` was run on the same
+   deck: `metrics/live-model-0.102.0.md`, 129 asks. It took the same 119 valid picks as `lfm2.5:8b`,
+   never failed closed against five, waited ten times (every WAIT on a one-candidate deck), and chose
+   the threat on the rich scene. It is the Ollama preset's default now
+   for that judgement and for 393 MiB more VRAM headroom with a client resident (6267/1775 against
+   6660/1382); both models booted a client today, so the boot is headroom, not a binary.
+
+
+# An order that cannot be carried out — 0.104.0
+
+## The defect, as the owner met it
+
+Four defects were already in this document; this is a fifth shape, and it is the one every other family
+feeds. A plan existed that could not have existed: the instruction was filed as work, given an id, counted
+in the record, and failed one tick later in `begin`, where the world was finally asked a question nobody
+had asked before the plan was made.
+
+The live reading, from the transcript in `RELEASE-0.104.0.md`: a promise, a failure, the failure counted
+back, and then the failure fed to the model as a report so it could try again — three model calls for one
+impossibility, and a position (`0 0 0`) no owner ever named. The count is the symptom that matters: this
+family does not cost one bad line, it costs the turn after it.
+
+## Where a plan is born, and why that is the wrong place to find out
+
+`TaskRunner.start()` had one question in front of it — did the parser keep an intent — and the world was
+consulted only by `begin`, on the first tick, inside the plan. The consequence is structural: by the time
+the world answers, the plan has an id, the narrator has a failure, and the failure has a reader. Correctness
+of the *sentence* was never the problem; the failure sentence was accurate. The problem was that a sentence
+about a job was written before anyone asked whether the job existed.
+
+The fix keeps one owner of the answer. `Executor.cannotStart(intent)` is the executor's own judgement,
+and `TaskRunner` asks it twice — in `start()` and in `append()` — before the plan is created. The gate is a
+**subset** of what `begin` would refuse on the first tick: it may let through work that later fails (which
+is what a report is for), and it may not refuse work that `begin` would have accepted. That containment is
+the whole guarantee, and it is why the gate is written as the same conditions the executor already owns
+rather than as a second opinion about the world.
+
+## The reply shape that taught the bug
+
+Worth recording separately, because it is a defect class of its own: the prompt's example carried
+`"x":0,"y":0,"z":0`, and the parser accepted the all-zero triple for a position verb. An example is
+specification. A model with no position to give copied what it was shown, and the mod read the origin as a
+place. The example now has no coordinates, the rule that asks for them names the placeholder explicitly, and
+the parser treats all three zeroes as "no place named" and asks the owner. Removing the example is the
+fix; the parser rule is the belt.
+
+## The gate's boundary, and the verbs it does not ask about
+
+Two deliberate limits, both of which will look like omissions to the next reader:
+
+1. **Only the first world-touching step.** A later step may depend on an earlier one having done its work.
+   A gate that refuses "put a torch on the wall I am about to build" is worse than a plan that fails at
+   step two with a report, because it refuses work that would have succeeded.
+2. **Thirteen verbs are not asked about at all**: `repair`, `dye`, `enchant`, `anvil`, `grind`, `smith`,
+   `weave`, `map`, `brew`, `farm`, `breed`, `trade`, `board`. Each needs a question about a station's
+   contents or an item's shape; guessing one is the same defect in the other direction — a refusal for work
+   that would have worked. `cannotStart` returns null for them, which reads as "not asked" rather than
+   "allowed", and they are named in the release note as the remaining gap.
+
+## Three fixtures whose premise died, and what replaced them
+
+A test that asserts the defect is a good test; it becomes a bad one the moment the defect is fixed, and the
+change to it has to be argued from what the test was for:
+
+- `CobbieEndingsTest`'s retry-budget case placed material he did not have, and the plan was supposed to
+  fail for ever until the budget stopped it. The budget is a real mechanism and still needs a case: what
+  changed is only that missing material can no longer start a plan, so the plan has to fail for a reason
+  the gate cannot see. The fixture now asks while the dirt is in his bag and empties the bag before the
+  first attempt, so the plan starts and every attempt fails on the same missing item. The assertion is
+  unchanged — exactly `1 + maxRetriesPerStep` attempts. Occupying the square instead was tried first and
+  is wrong: `replan` moves a place one square over, so the plan succeeds next door and the case becomes a
+  test of replanning.
+- `CobbiePermissionTest` case 4 had a second, older problem that the new gate merely surfaced: it moved the
+  owner by a relative hop and assumed 24 blocks, while the guard measured 15 and refused the *allowed* case
+  — and had been failing that way since the fixture was written. It now places the owner at a stated
+  distance from the square and asserts the measured distance, so the case can only pass when the geometry
+  is what the test claims.
+- `CobbieBornFailingTest` itself: the family table lost its `walk-to` row when it turned out the chat path
+  cannot deliver a bare `walk-to` at all (`isWorldChanging` does not list walking, so the brain treats the
+  reply as talk). The row was moved to where a `walk-to` really is offered, and the reason is written in
+  the test, because a missing row with no explanation is how a family table stops being evidence.
+
+## The batch that proved nothing
+
+One 25-class run in this slice was invalidated by compiling while the client was running: the class files
+were replaced under a JVM that had already loaded some of them, and every class after the first two died on
+`NoClassDefFoundError` for `BodySpace$Solid` and `Containers`. The run reported results; none of them were
+about the code. The rule this project already had — `--no-build-cache --rerun-tasks` — was not enough,
+because it protects a run from a stale build, not a build from a running client. Both are needed, and the
+results of that batch are not quoted anywhere.
+
+## What this shows about the family
+
+The other five families in this document are about a claim that is false. This one is about a claim that is
+premature: nothing the mod said was untrue, and the owner was still worse off than if it had said nothing.
+The lesson that generalises beyond plans is in the sentence the fix is named for — before a claim is born,
+ask whether the thing it is about can exist.

@@ -17,16 +17,20 @@ import com.rishi.cobbie.station.Brewing;
 import com.rishi.cobbie.station.Containers;
 import com.rishi.cobbie.station.Smithing;
 import com.rishi.cobbie.net.CobbiePanelPayload;
-import com.rishi.cobbie.opportunity.AutonomyMetrics;
+import com.rishi.cobbie.metrics.Metrics;
 import com.rishi.cobbie.presence.FollowSight;
 import com.rishi.cobbie.presence.Narrator;
+import com.rishi.cobbie.presence.NightLight;
+import com.rishi.cobbie.presence.SeparationReturn;
 import com.rishi.cobbie.presence.Sight;
+import com.rishi.cobbie.presence.ThreatWatch;
 import com.rishi.cobbie.task.StepCheck;
 import com.rishi.cobbie.task.TaskPlan;
 import com.rishi.cobbie.task.TaskRunner;
 import com.rishi.cobbie.task.TaskStep;
 import com.rishi.cobbie.world.BodySpace;
 import com.rishi.cobbie.world.Falls;
+import com.rishi.cobbie.world.SpawnLight;
 import com.rishi.cobbie.world.WorldPerception;
 import com.rishi.cobbie.world.WorldSnapshot;
 import net.minecraft.core.BlockPos;
@@ -140,6 +144,14 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	/** How many times a walk may be re-handed to the navigator because a climb might get him higher. */
 	private static final int MAX_CLIMB_ASSISTS = 3;
 	private static final int FOLLOW_REPATH_INTERVAL = 12; // the pathfinder is not free
+	/**
+	 * Consecutive refusals, one repath apart, before "no path" is a fact worth telling him about rather
+	 * than a chunk still streaming in. Three is forty ticks of trying: long enough that a gap that closes
+	 * on its own never gets a line, short enough that a companion boxed in does not stand mute.
+	 */
+	private static final int FOLLOW_REFUSALS_BEFORE_BLIND = 3;
+	/** Past the deadline he still tries, one attempt every three seconds, quietly. */
+	private static final int FOLLOW_GAVE_UP_RETRY = 60;
 	private static final int PICKUP_INTERVAL = 20;
 	/** Ticks inside a solid block before he gives up on what he was doing and gets himself out. */
 	private static final int WALL_RESCUE_TICKS = 10;
@@ -196,10 +208,18 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	private static final int STATION_STALL_TICKS = 400;
 	/** How far he will look for a furnace before giving up on making iron. */
 	private static final int FURNACE_SEARCH = 12;
+	/** The furnace's own id: the block a place step sets, and the item the recipe makes. */
+	private static final String FURNACE_ITEM = "minecraft:furnace";
 	/** How quiet the owner must be before he will start something of his own mid-conversation. */
 	private static final int INITIATIVE_QUIET_TICKS = 200;
 	/** How often the situation is read: twice a second, which is what the cadence compares. */
 	private static final int SITUATION_INTERVAL_TICKS = 10;
+	/**
+	 * How often the unseen-threat check reads the world. Four times a second: a walking zombie covers about
+	 * a block in five ticks, so the worst-case delay is one stride, and the check is one entity query
+	 * rather than a scan.
+	 */
+	private static final int WARN_INTERVAL_TICKS = 5;
 	/** How far round himself he will look for two animals of a kind. */
 	private static final int BREED_RADIUS = 8;
 	/** How far round himself he will tend a farm. A plot is small; a field he walks. */
@@ -313,6 +333,16 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	private final com.rishi.cobbie.presence.RecentLines recentLines =
 			new com.rishi.cobbie.presence.RecentLines();
 	/**
+	 * What he has already warned the owner about. One line per threat, never one per tick — a companion
+	 * that repeats itself is worse than a quiet one, because it teaches the owner to stop reading.
+	 */
+	private final ThreatWatch threatWatch = new ThreatWatch();
+	/**
+	 * The cooldown and the per-night cap on unprompted torches, so lighting what is dark cannot become
+	 * carpeting the ground.
+	 */
+	private final NightLight nightLight = new NightLight();
+	/**
 	 * The request of the project that was in flight, saved with him so a reload can own up to it, and
 	 * cleared the moment that project settles. Blank means nothing was running: a reload then has nothing
 	 * to lose and he must stay quiet.
@@ -343,8 +373,10 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	private int recallSampleTick;
 	/** Consecutive far re-paths the pathfinder refused; each one shortens the next step. */
 	private int followMisses;
-	/** What following does while the owner's chunk is not loaded: one line, a deadline, then idle. */
+	/** What following does when he cannot get to the owner: one line, a deadline, then quiet retries. */
 	private final FollowSight followSight = new FollowSight();
+	/** The separation limit as a behaviour: past it he comes back, and says why once per episode. */
+	private final SeparationReturn separationReturn = new SeparationReturn();
 	/** True once he has told the owner he cannot find a portal, so he says it once, not every tick. */
 	private boolean portalNoticeShown;
 
@@ -361,7 +393,13 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	/** True while the plan running is a project he started, so an owner instruction can cancel it. */
 	private boolean initiativePlan;
 	private long initiativePlanId;
-	private final AutonomyMetrics autonomyMetrics = new AutonomyMetrics();
+	/**
+	 * The plan id whose ending he has already spoken on his own path (the separation return says why it
+	 * dropped his own project). The narrator's generic closing line is skipped for that one plan, so he
+	 * does not follow "i drifted too far" with "stopped, like you asked" — nobody asked.
+	 */
+	private long endingToldByMe = -1;
+	private final Metrics.Companion autonomyMetrics = new Metrics.Companion();
 	/** When he may ask the model what to do next: changes wake it, a slow heartbeat keeps it honest. */
 	private final com.rishi.cobbie.opportunity.OpportunityCadence opportunityCadence =
 			new com.rishi.cobbie.opportunity.OpportunityCadence();
@@ -370,6 +408,9 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 
 	/** The batch in the brewing stand, while it is brewing. */
 	private Brew brew;
+
+	/** The errand in flight: going for something, bringing it back, or handing it over. */
+	private Fetch fetch;
 
 	/**
 	 * One resolved chain being worked through, tick by tick.
@@ -633,11 +674,15 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	}
 
 	public void startFollowing() {
+		// Recorded only when it changes something: the verb that runs a follow plan calls this too, and a
+		// second line for the same instruction would count code paths instead of times the owner spoke.
+		if (!this.following) Metrics.intervention("follow", this.tickCount);
 		this.following = true;
 	}
 
 	/** "Stay" — stop trailing, stay exactly where he is. */
 	public void stopFollowing() {
+		if (this.following) Metrics.intervention("stay", this.tickCount);
 		this.following = false;
 		if (level() != null && !level().isClientSide()) getNavigation().stop();
 	}
@@ -660,6 +705,7 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		// Anyone asking him for anything ends his own project: it is his to abandon the moment the owner
 		// wants him. A project that outranks an instruction would make him the one in charge.
 		lastOwnerContactTick = this.tickCount;
+		Metrics.intervention("order: " + request, this.tickCount);
 		if (initiativePlan && tasks.hasActiveTask()) {
 			autonomyMetrics.ownerInterrupted(initiativePlanId, System.currentTimeMillis());
 			tasks.cancel("the owner asked me for something else");
@@ -685,15 +731,22 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		if (refusal == null) {
 			initiativePlan = true;
 			initiativePlanId = tasks.latestPlanId();
+			Metrics.ownInitiative(initiativePlanId);
 			planOrigin = this.blockPosition().immutable();
 			interruptedPlan = opportunity.request();
-			autonomyMetrics.started(initiativePlanId, AutonomyMetrics.classify(opportunity),
+			autonomyMetrics.started(initiativePlanId, Metrics.Companion.classify(opportunity),
 					System.currentTimeMillis());
+			for (ActionIntent step : opportunity.steps()) {
+				if (ActionVocabulary.LIGHT.equals(step.action())) {
+					noteLightChosen();
+					break;
+				}
+			}
 		}
 		return refusal;
 	}
 
-	public AutonomyMetrics autonomyMetrics() {
+	public Metrics.Companion autonomyMetrics() {
 		return autonomyMetrics;
 	}
 
@@ -710,6 +763,7 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	 */
 	public String offerAddition(String request, List<ActionIntent> intents) {
 		lastOwnerContactTick = this.tickCount;
+		Metrics.intervention("added to: " + request, this.tickCount);
 		if (intents == null || intents.isEmpty()) return "nothing to add";
 		List<ActionIntent> ordered = new ArrayList<>(intents);
 		ordered.sort(java.util.Comparator.comparingDouble(this::urgencyDistance));
@@ -733,6 +787,8 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	 * picks up where it stopped once the order is done — that is how you steer one body mid-job.
 	 */
 	public String offerUrgentPlan(String request, List<ActionIntent> intents) {
+		lastOwnerContactTick = this.tickCount;
+		Metrics.intervention("urgent: " + request, this.tickCount);
 		if (intents != null && intents.size() == 1 && intents.get(0) != null
 				&& (ActionVocabulary.STOP_VEHICLE.equals(intents.get(0).action())
 						|| ActionVocabulary.DISMOUNT.equals(intents.get(0).action()))) {
@@ -879,6 +935,7 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	}
 
 	public void say(String text) {
+		Metrics.answered(this.tickCount, "said something");
 		enqueue(new ActionIntent(ActionVocabulary.CHAT, text, 0, 0, 0, ""));
 	}
 
@@ -946,6 +1003,7 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 			initiativePlan = false;
 			initiativePlanId = 0L;
 		}
+		if (stopped) Metrics.intervention("cancel: " + reason, this.tickCount);
 		return stopped;
 	}
 
@@ -1100,6 +1158,371 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 					: StepCheck.satisfied("I am already on foot");
 			default -> StepCheck.ready();
 		};
+	}
+
+	// ==================================================================
+	// Can this step start? — asked once, before a plan exists
+	// ==================================================================
+
+	/**
+	 * Why the first piece of work in a plan cannot start, in the owner's words, or null when it can.
+	 *
+	 * <p>This is the answer the plan gate asks for before a plan id exists. It is deliberately a
+	 * <b>subset of what {@link #begin(ActionIntent)} would refuse on its first tick</b>: every sentence
+	 * here is a condition the executor already owns, and a step this method lets through is handed to
+	 * the world exactly as before. The value is only in <em>when</em> it is asked — one tick earlier,
+	 * with the plan not yet made, so the owner hears one sentence instead of a promise followed by a
+	 * failure about work that never had a chance.
+	 *
+	 * <p>Only the first step that asks anything of the world reaches this method
+	 * ({@link com.rishi.cobbie.task.TaskRunner} decides that), and a later step is deliberately not
+	 * checked: it may depend on an earlier step having done its work.
+	 */
+	public String cannotStart(ActionIntent intent) {
+		if (intent == null || level() == null) return null;
+		if (!(level() instanceof ServerLevel serverLevel)) return null;
+		String verb = intent.action() == null ? "" : intent.action();
+		BlockPos pos = new BlockPos(intent.x(), intent.y(), intent.z());
+		return switch (verb) {
+			case ActionVocabulary.PLACE -> placeCannotStart(intent.target(), pos);
+			case ActionVocabulary.LIGHT -> placeCannotStart("minecraft:torch", pos);
+			case ActionVocabulary.MINE -> mineCannotStart(intent.target(), pos);
+			case ActionVocabulary.WALK_TO -> walkCannotStart(intent, pos);
+			case ActionVocabulary.TAKE -> takeCannotStart(pos, true);
+			case ActionVocabulary.PUT -> takeCannotStart(pos, false);
+			case ActionVocabulary.SMELT -> smeltCannotStart(intent, pos, serverLevel);
+			case ActionVocabulary.WRITE -> writeCannotStart(pos);
+			case ActionVocabulary.COLLECT -> collectCannotStart();
+			case ActionVocabulary.ATTACK -> attackCannotStart(intent.target());
+			case ActionVocabulary.USE -> useCannotStart(intent, pos);
+			case ActionVocabulary.FETCH -> fetchCannotStart(intent, serverLevel);
+			case ActionVocabulary.GIVE -> giveCannotStart(intent.target());
+			case ActionVocabulary.EQUIP -> equipCannotStart(intent.target());
+			case ActionVocabulary.DROP -> dropCannotStart(intent.target());
+			case ActionVocabulary.REPAIR -> repairCannotStart(intent);
+			case ActionVocabulary.DYE -> dyeCannotStart(intent);
+			case ActionVocabulary.ENCHANT -> enchantCannotStart();
+			case ActionVocabulary.ANVIL -> anvilCannotStart();
+			case ActionVocabulary.GRIND -> grindCannotStart();
+			case ActionVocabulary.SMITH -> smithCannotStart();
+			case ActionVocabulary.WEAVE -> weaveCannotStart();
+			case ActionVocabulary.MAP -> mapCannotStart();
+			case ActionVocabulary.BREW -> brewCannotStart(intent);
+			case ActionVocabulary.FARM -> farmCannotStart(intent);
+			case ActionVocabulary.BREED -> breedCannotStart(intent);
+			case ActionVocabulary.TRADE -> tradeCannotStart();
+			case ActionVocabulary.BOARD -> boardCannotStart(intent);
+			default -> null;
+		};
+	}
+
+	/** Can he put that block on that square? The same questions placement asks, asked before it starts. */
+	private String placeCannotStart(String blockName, BlockPos pos) {
+		BlockState wanted = resolveState(blockName, pos);
+		if (wanted == null) return "i don't know a block called " + blockName;
+		if (!level().isLoaded(pos)) return "i can't see that part of the world yet";
+		if (this.blockPosition().distSqr(pos) > reachSquared()) {
+			BlockPos stand = standingSpotNear(pos);
+			if (stand == null) return "there's nowhere for me to stand and build that";
+			double navLimit = Math.max(8, CobbieConfig.getNavigationRange());
+			if (this.blockPosition().distSqr(stand) > navLimit * navLimit) {
+				return "that's further than i'll walk to build";
+			}
+		} else {
+			String refusal = placementRefusal(blockName, pos);
+			if (refusal != null) return refusal;
+		}
+		String itemId = BuiltInRegistries.BLOCK.getKey(wanted.getBlock()).toString();
+		return countItem(itemId) < 1 ? "i have no " + plainWords(itemId, blockName) + " to put down" : null;
+	}
+
+	/** Can he dig that block? Air, protected blocks and a place to stand are all reasons it cannot begin. */
+	private String mineCannotStart(String target, BlockPos pos) {
+		if (!level().isLoaded(pos)) return "i can't see that part of the world yet";
+		BlockState state = level().getBlockState(pos);
+		if (state.isAir()) return "there's nothing there to dig";
+		if (PROTECTED.contains(state.getBlock())) return "i won't break " + wordsFor(blockId(state));
+		if (this.blockPosition().distSqr(pos) > reachSquared()) {
+			BlockPos stand = standingSpotNear(pos);
+			if (stand == null) return "there's nowhere for me to stand and dig that";
+			double navLimit = Math.max(8, CobbieConfig.getNavigationRange());
+			if (this.blockPosition().distSqr(stand) > navLimit * navLimit) {
+				return "that's further than i'll walk to dig";
+			}
+			return null;
+		}
+		float hardness = state.getDestroySpeed((ServerLevel) level(), pos);
+		if (hardness < 0) return wordsFor(blockId(state)) + " can't be broken";
+		return breakRefusal(state, blockId(state), hardness);
+	}
+
+	/** Can he walk there? The body has to fit and the walk has to be inside his range. */
+	private String walkCannotStart(ActionIntent intent, BlockPos pos) {
+		if (!level().isLoaded(pos)) return "i can't see that part of the world yet";
+		if (!BodySpace.fits(this::solidAt, pos.getX(), pos.getY(), pos.getZ())) {
+			return "i cannot stand there";
+		}
+		double navLimit = Math.max(8, CobbieConfig.getNavigationRange());
+		if (EXPLORE_WALK.equals(intent.data())) {
+			navLimit = Math.max(navLimit, CobbieConfig.getExplorationRadius());
+		}
+		return this.blockPosition().distSqr(pos) > navLimit * navLimit
+				? "that's further than i'll walk" : null;
+	}
+
+	/** Is there something to open there, and is his arm long enough — the same walk take and put do. */
+	private String takeCannotStart(BlockPos pos, boolean taking) {
+		if (!(level() instanceof ServerLevel serverLevel)) return null;
+		if (!serverLevel.isLoaded(pos)) return "i can't see that part of the world yet";
+		if (Containers.resolve(serverLevel, pos, owner(), CobbieConfig.isEnderChestAllowed()) == null) {
+			return taking ? "there's nothing to take from there" : "there's nothing to put things in there";
+		}
+		if (this.blockPosition().distSqr(pos) > reachSquared() && standingSpotNear(pos) == null) {
+			return "there's nowhere for me to stand by that";
+		}
+		return null;
+	}
+
+	/** Is there a furnace there, and does he know what that thing cooks into? */
+	private String smeltCannotStart(ActionIntent intent, BlockPos pos, ServerLevel serverLevel) {
+		Container furnace = Containers.resolve(serverLevel, pos, owner(), CobbieConfig.isEnderChestAllowed());
+		if (furnace == null || !Containers.isFurnace(furnace)) return "there's no furnace there";
+		String input = resolveItemId(intent.target());
+		if (smeltResultFor(serverLevel, input) != null) return null;
+		return input == null ? "tell me what to cook"
+				: "i don't know how to cook " + plainWords(input, intent.target());
+	}
+
+	/** Is the sign he was sent to actually a sign? */
+	private String writeCannotStart(BlockPos pos) {
+		if (!level().isLoaded(pos)) return "i can't see that part of the world yet";
+		if (!(level().getBlockEntity(pos) instanceof net.minecraft.world.level.block.entity.SignBlockEntity)) {
+			return "there's no sign there";
+		}
+		if (this.blockPosition().distSqr(pos) > reachSquared() && standingSpotNear(pos) == null) {
+			return "there's nowhere for me to stand by that";
+		}
+		return null;
+	}
+
+	/** Is there a pile at all? "pick up" with nothing on the ground is not a job. */
+	private String collectCannotStart() {
+		ItemEntity nearest = nearestCollectable();
+		if (nearest == null) return "there's nothing to pick up around here";
+		double navLimit = Math.max(8, CobbieConfig.getNavigationRange());
+		return this.blockPosition().distSqr(nearest.blockPosition()) > navLimit * navLimit
+				? "that's further than i'll walk for it" : null;
+	}
+
+	/** Is there anything he is allowed to fight? The hunting rule's own sentence when it is the reason. */
+	private String attackCannotStart(String target) {
+		if (!CobbieConfig.isCombatAllowed()) return "fighting is switched off";
+		if (chooseAttackTarget(target) != null) return null;
+		String animal = refusedAnimalNear(target);
+		return animal == null ? "nothing I am allowed to fight is nearby" : animal;
+	}
+
+	/**
+	 * Can he use that? The item is resolved without equipping it — the start path moves it into his hand,
+	 * which is a change, and a question must not make one — and the hazard guard is asked here because
+	 * it is the one refusal that is known before he walks anywhere.
+	 */
+	private String useCannotStart(ActionIntent intent, BlockPos pos) {
+		if (!(level() instanceof ServerLevel serverLevel)) return null;
+		boolean atBlock = intent.x() != 0 || intent.y() != 0 || intent.z() != 0;
+		if (atBlock && !level().isLoaded(pos)) return "i can't see that part of the world yet";
+		String target = intent.target() == null ? "" : intent.target().trim();
+		ItemStack held;
+		if (target.isEmpty()) {
+			held = this.getMainHandItem();
+		} else if (matchesItem(target, this.getMainHandItem())) {
+			held = this.getMainHandItem();
+		} else {
+			var resolved = resolveDescribed(target);
+			if (!resolved.ok()) return resolved.refusal();
+			int slot = slotOf(resolved.chosen());
+			held = slot < 0 ? ItemStack.EMPTY : inventory.getItem(slot);
+			if (slot < 0 && !candidateOf(this.getMainHandItem()).equals(resolved.chosen())) {
+				return "i lost track of my " + target;
+			}
+		}
+		if (held.isEmpty() && !atBlock && (intent.data() == null || intent.data().isBlank())) {
+			return target.isEmpty() ? "i'm not holding anything to use" : "i have no " + target + " to use";
+		}
+		if (held.is(Items.FISHING_ROD)) return NO_FISHING;
+		com.rishi.cobbie.safety.Hazards.Act hazard = com.rishi.cobbie.safety.Hazards.actOf(held,
+				atBlock ? serverLevel.getBlockState(pos) : null);
+		if (hazard != null) {
+			String refusal = com.rishi.cobbie.safety.Hazards.refusalFor(this, hazard,
+					atBlock ? pos : this.blockPosition());
+			if (refusal != null) {
+				Metrics.hazard(hazard.name(), refusal);
+				return refusal;
+			}
+		}
+		if (atBlock && this.blockPosition().distSqr(pos) > reachSquared() && standingSpotNear(pos) == null) {
+			return "there's nowhere for me to stand by that";
+		}
+		return null;
+	}
+
+	/** Can the errand even be planned — does he know what the words mean and where to look? */
+	private String fetchCannotStart(ActionIntent intent, ServerLevel serverLevel) {
+		String words = intent.target() == null ? "" : intent.target().trim();
+		if (words.isEmpty()) return "tell me what to bring you";
+		Fetch probe = new Fetch(words, quantity(intent.data(), FETCH_MAX, 1));
+		probe.deadline = this.tickCount + FETCH_DEADLINE_TICKS;
+		com.rishi.cobbie.action.ItemWords.Result inBag =
+				com.rishi.cobbie.action.ItemWords.resolve(words, carriedByItem().keySet());
+		if (inBag.ok() && countItem(inBag.id()) >= probe.wanted) return null;
+		return planFetchLook(probe, serverLevel);
+	}
+
+	/** Is the thing he was told to hand over actually in his bag? */
+	private String giveCannotStart(String target) {
+		String wanted = target == null ? "" : target.trim();
+		for (int i = 0; i < inventory.getContainerSize(); i++) {
+			ItemStack stack = inventory.getItem(i);
+			if (!stack.isEmpty() && matchesItem(wanted, stack)) return null;
+		}
+		return wanted.isEmpty() ? "i have nothing to give you" : "i have no " + wanted + " to give you";
+	}
+
+	/** Is the thing he was told to put on resolvable at all — an id, or the owner's description of it? */
+	private String equipCannotStart(String target) {
+		String wanted = target == null ? "" : target.trim();
+		var resolved = resolveDescribed(wanted);
+		if (resolved.ok()) return null;
+		return wanted.isEmpty() ? "i have nothing to put on" : resolved.refusal();
+	}
+
+	/** Is there anything to drop, by that name? */
+	private String dropCannotStart(String target) {
+		String wanted = target == null ? "" : target.trim();
+		for (int i = 0; i < inventory.getContainerSize(); i++) {
+			ItemStack stack = inventory.getItem(i);
+			if (!stack.isEmpty() && matchesItem(wanted, stack)) return null;
+		}
+		return wanted.isEmpty() ? "i'm not carrying anything" : "i have no " + wanted + " to drop";
+	}
+
+	// ==================================================================
+	// The station verbs — what each one must be able to see before it starts
+	// ==================================================================
+
+	/**
+	 * The thirteen verbs that work at a station, on a pair of animals, or on a boat, asked the one
+	 * question 0.104.0 left for this slice: <b>is the thing this verb needs actually there?</b>
+	 *
+	 * <p>Each method below is the station half of the same refusal {@link #begin(ActionIntent)} gives on
+	 * its first tick, and it asks it of <b>the finder the run itself uses</b> — {@link #findAnvil()},
+	 * {@link #findStation(Block)}, {@link #nearestCraft(String)} — so the gate and the work cannot
+	 * disagree about which station counts. The family keeps four notions of "near", each the running
+	 * verb's own: a station at {@code FURNACE_SEARCH} (12 blocks, ±6 vertically), a vehicle at 10, an
+	 * animal or a villager at {@code BREED_RADIUS} (8), and a crop at {@code FARM_RADIUS} (4). A gate
+	 * that picked one number for all of them would refuse work its verb would have done, which is the
+	 * worse failure this gate exists to avoid. Brewing was the one verb with two reaches — the square
+	 * the owner named, then a 12-block search — and both now go through one finder.
+	 *
+	 * <p><b>What is deliberately not asked here</b> is the contents of his own bag: no lapis for the
+	 * table, no wheat for the cows, no pattern for the loom, no book that fits the sword. Those are the
+	 * run's own answer on its first tick, and they are a different question from a station that is
+	 * missing, out of reach, or not fit to use. The two exceptions are {@code repair} and {@code dye},
+	 * which have no station at all: the pair of damaged things and the dye are exactly what they must be
+	 * able to see, and they live in his bag.
+	 *
+	 * <p><b>A damaged station is not a missing one.</b> Each verb's state question is answered by the
+	 * game: an anvil is any {@code AnvilBlock}, so a chipped or damaged anvil is still an anvil and the
+	 * gate lets it through; a crop is ripe when {@code CropBlock.isMaxAge} says so; an animal pair is
+	 * grown when {@code isBaby} says no; a stand, table, loom, grindstone, boat or minecart has no
+	 * damage state at all. A breeding cooldown is deliberately left to the run: in this version
+	 * {@code canFallInLove} still answers true after a birth, and a gate that guessed "cooldown" would
+	 * be inventing a diagnosis the game does not give.
+	 */
+	private String repairCannotStart(ActionIntent intent) {
+		String wanted = intent.target() == null || intent.target().isBlank() ? null : resolveItemId(intent.target());
+		return repairPair(wanted) == null ? repairRefusal(wanted) : null;
+	}
+
+	private String dyeCannotStart(ActionIntent intent) {
+		return dyeWork(intent).refusal();
+	}
+
+	private String enchantCannotStart() {
+		return findEnchantingTable() == null
+				? "I need an enchanting table and there is none near me" : null;
+	}
+
+	private String anvilCannotStart() {
+		return findAnvil() == null ? "I need an anvil and there is none near me" : null;
+	}
+
+	private String grindCannotStart() {
+		return findGrindstone() == null ? "I need a grindstone and there is none near me" : null;
+	}
+
+	private String smithCannotStart() {
+		if (!(level() instanceof ServerLevel serverLevel)) return null;
+		return Smithing.tableNear(serverLevel, this.blockPosition(), FURNACE_SEARCH) == null
+				? "I need a smithing table and there is none near me" : null;
+	}
+
+	private String weaveCannotStart() {
+		return findStation(Blocks.LOOM) == null ? "I need a loom and there is none near me" : null;
+	}
+
+	private String mapCannotStart() {
+		return findStation(Blocks.CARTOGRAPHY_TABLE) == null
+				? "I need a cartography table and there is none near me" : null;
+	}
+
+	private String brewCannotStart(ActionIntent intent) {
+		return brewingStandFor(intent) == null
+				? "I need a brewing stand and there is none near me" : null;
+	}
+
+	private String farmCannotStart(ActionIntent intent) {
+		return farmScan(intent).refusal();
+	}
+
+	/**
+	 * Are there two grown animals of this kind close enough? The question is age, not willingness:
+	 * food, a cooldown or a cow that has just calved are the run's own answer, not the pair's absence.
+	 */
+	private String breedCannotStart(ActionIntent intent) {
+		String wanted = intent.target() == null || intent.target().isBlank() ? null : intent.target()
+				.trim().toLowerCase(Locale.ROOT).replace(' ', '_');
+		Identifier typeId = entityId(wanted == null ? "" : wanted);
+		String kind = typeId == null ? null : typeId.getPath();
+		int seen = 0;
+		int grown = 0;
+		for (net.minecraft.world.entity.animal.Animal animal : level().getEntitiesOfClass(
+				net.minecraft.world.entity.animal.Animal.class, this.getBoundingBox().inflate(BREED_RADIUS))) {
+			if (typeId != null && !BuiltInRegistries.ENTITY_TYPE.getKey(animal.getType()).equals(typeId)) continue;
+			seen++;
+			if (!animal.isBaby() && animal.canFallInLove()) grown++;
+		}
+		if (seen == 0) return "I cannot see any " + (kind == null ? "animals" : kind) + " to breed";
+		if (grown >= 2) return null;
+		return "I need two grown " + (kind == null ? "animals" : kind)
+				+ " close together and I can see " + seen;
+	}
+
+	private String tradeCannotStart() {
+		return merchantNearby() == null ? "there is no villager near me to trade with" : null;
+	}
+
+	private String boardCannotStart(ActionIntent intent) {
+		if (this.isPassenger()) return null;
+		return nearestCraft(intent.target()) == null
+				? "there is no boat or minecart near me to get into" : null;
+	}
+
+	/** A block id as the owner says it, falling back to their own word for it. */
+	private static String plainWords(String id, String said) {
+		String plain = Narrator.shortTarget(id);
+		if (plain != null) return plain;
+		return said == null || said.isBlank() ? id : said;
 	}
 
 	/**
@@ -1407,6 +1830,8 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		shieldTick();
 		updateNameplate();
 		followOwnerTick();
+		threatWatchTick();
+		sampleDistance();
 		swimTick();
 		climbTick();
 
@@ -1430,7 +1855,14 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 			if (settledPlan != null && !settledPlan.abortReason().isBlank()) {
 				sayToOwner(settledPlan.abortReason());
 			}
-			com.rishi.cobbie.brain.CobbieBrain.reportPlanSettled(this, settledPlan);
+			// A plan ended by the separation return has already been explained in that episode's own
+			// words; the narrator's generic closing line for it would be a second account, and for a
+			// cancellation a false one ("stopped, like you asked").
+			boolean endingAlreadySaid = settledPlan != null && settledPlan.id() == endingToldByMe;
+			if (endingAlreadySaid) endingToldByMe = -1;
+			if (!endingAlreadySaid) {
+				com.rishi.cobbie.brain.CobbieBrain.reportPlanSettled(this, settledPlan);
+			}
 		}
 
 		// The marker is about work in flight. Once nothing is running and nothing is waiting behind it,
@@ -1460,9 +1892,53 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	 * ticks. A memory he is about to act on is checked at that moment; this is the other end of the same
 	 * rule, so {@code /cobbie memory} stops listing a chest that was emptied an hour ago.
 	 */
+	/**
+	 * How far he is from the owner, once a second, for the session record.
+	 *
+	 * <p>Read here rather than inside the follow loop because the follow loop can return for a dozen
+	 * reasons and half of them are the ones worth counting. A negative distance is "not in this
+	 * dimension", which is a different fact from zero and is recorded as one.
+	 */
+	private void sampleDistance() {
+		if (this.tickCount % Metrics.SAMPLE_TICKS != 0) return;
+		var near = owner();
+		Metrics.distance(this.tickCount,
+				near == null ? -1 : Math.sqrt(this.distanceToSqr(near)));
+	}
+
 	private void memorySweepTick() {
 		if (this.tickCount % com.rishi.cobbie.memory.WorldMemory.SWEEP_TICKS != 0) return;
 		com.rishi.cobbie.memory.WorldMemory.sweep(this);
+	}
+
+	/**
+	 * Say, once, that something is coming for the owner and they have not seen it.
+	 *
+	 * <p><b>This is the one thing he may say without a plan</b>, and the exception is worth stating: a
+	 * warning that waits for the assessor, a model round trip and a plan would arrive after the bite. The
+	 * words are the whole behaviour and they are one sentence long, so they are said here. What he may
+	 * <em>do</em> about it is still an opportunity like everything else — the threat that is coming for
+	 * the owner is already offered as a {@code protect}, through the same assessor and the same model.
+	 *
+	 * <p>Two readings decide it, both the game's: the hostile's own AI has chosen the owner as its target,
+	 * and the owner's eyes are not on it — {@code hasLineOfSight} <em>and</em> the owner's own look
+	 * vector, because either one alone calls a zombie behind them "seen".
+	 */
+	private void threatWatchTick() {
+		if (this.tickCount % WARN_INTERVAL_TICKS != 0) return;
+		// Off is off. Assistive and creative both warn: a warning is a fact about the world, not work.
+		if (!CobbieConfig.isAutonomous()) return;
+		ServerPlayer owner = owner();
+		if (owner == null) return;
+		LivingEntity threat = closingOnOwner(ThreatWatch.REACH);
+		if (threat == null) return;
+		Vec3 look = owner.getViewVector(1.0F);
+		Vec3 toward = threat.getEyePosition().subtract(owner.getEyePosition());
+		String line = threatWatch.lineFor(threat.getUUID(), threat.getName().getString(),
+				look.x, look.y, look.z, toward.x, toward.y, toward.z, owner.hasLineOfSight(threat));
+		if (line == null) return;
+		if (!sayToOwner(line)) return;
+		Cobbie.LOGGER.info("[presence] warned the owner: {} ({})", line, describe(threat.blockPosition()));
 	}
 
 	/**
@@ -1483,6 +1959,9 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		if (!CobbieConfig.isInitiativeAllowed()) return;
 		if (!CobbieConfig.isCreative()) return;
 		if (isBusy() || active != null || pendingOutcome != null) return;
+		// While a return is owed he does not take on new work of his own: the return is what he does
+		// when idle, and a fresh opportunity chosen mid-walk is exactly what would keep him out there.
+		if (separationReturn.open()) return;
 		if (this.tickCount - lastOwnerContactTick < INITIATIVE_QUIET_TICKS) return;
 		// The fingerprint scans the neighbourhood for hostiles and the bag for what he carries, so it is
 		// read twice a second rather than every tick. Half a second of latency on "a change arrived" is
@@ -1553,6 +2032,7 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 				case ActionVocabulary.DROP -> "dropping";
 				case ActionVocabulary.EQUIP -> "gearing up";
 				case ActionVocabulary.GIVE -> "handing over";
+				case ActionVocabulary.FETCH -> "fetching";
 				case ActionVocabulary.EXPLORE -> "exploring";
 				case ActionVocabulary.DRIVE -> "driving";
 				case ActionVocabulary.STOP_VEHICLE -> "braking";
@@ -1756,44 +2236,96 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	/** The one and only following mechanism. */
 	private void followOwnerTick() {
 		if (!following || ownerUuid == null) return;
+		ServerPlayer owner = owner();
+		// `getPlayerByUUID` can answer with a player who is in another dimension, and distance to them
+		// is then meaningless — that is the portal case, not a reason to stand still.
+		if (owner == null || owner.level() != this.level()) {
+			// A task keeps his feet across a dimension change, exactly as it did before the separation
+			// rule existed; the portal walk is what following does with feet that are free.
+			if (navigatingForAction || miningLease != null) return;
+			followThroughPortal();
+			return;
+		}
+
+		double distSq = this.distanceToSqr(owner);
+		double distance = Math.sqrt(distSq);
+		int limit = CobbieConfig.getSeparationLimitBlocks();
+
+		// The separation limit as a behaviour, and it runs before anything else can own his feet: what
+		// outranks coming back is the one list in urgentBusiness(), a plan the owner gave is finished
+		// first, and an opportunity he chose is dropped where it stands. See SeparationReturn.
+		SeparationReturn.Step separation = separationReturn.onTick(distance, limit,
+				level().isLoaded(owner.blockPosition()),
+				distance > limit ? urgentBusiness() : null,
+				separationWork(), this.tickCount);
+		if (separation == SeparationReturn.Step.SUSPENDED
+				|| separation == SeparationReturn.Step.HOLDING
+				|| separation == SeparationReturn.Step.BLIND) {
+			// A retreat, a hazard or a fight owns his feet; or the owner's own plan is still running; or
+			// there is no loaded owner chunk to walk into. In all three the return is not owed this tick.
+			return;
+		}
+		if (separation == SeparationReturn.Step.SPEAK) sayToOwner(SeparationReturn.DRIFT_LINE);
+		if (separationReturn.open() && separationWork() == SeparationReturn.Work.OWN_CHOICE) {
+			abandonOwnPlan("i drifted too far, so i stopped what i was doing");
+		}
+		boolean returning = separationReturn.open();
+
 		// The retreat drives his feet itself; two loops aiming at the owner is two repath budgets for one walk.
 		if (isRetreating()) return;
 		// While a task is walking him somewhere, following must not repath him back mid-job. Any
 		// other kind of plan (talking, waving, a queued single step) must not freeze his feet.
 		if (navigatingForAction || miningLease != null) return;
-		ServerPlayer owner = owner();
-		// `getPlayerByUUID` can answer with a player who is in another dimension, and distance to them
-		// is then meaningless — that is the portal case, not a reason to stand still.
-		if (owner == null || owner.level() != this.level()) {
-			followThroughPortal();
-			return;
-		}
 
-		// Out of sight is a state with an end, not a tick that returns early: one line the first time, a deadline,
-		// then he stops trying instead of asking the pathfinder for a chunk that is not there. See FollowSight.
-		switch (followSight.onTick(level().isLoaded(owner.blockPosition()), this.tickCount)) {
-			case SPEAK -> {
-				sayToOwner(FollowSight.UNSEEN_LINE);
-				return;
-			}
-			case WAITING, GAVE_UP -> {
-				return;
-			}
-			case VISIBLE -> { }
-		}
-
+		// Out of reach is a state with an end, not a tick that returns early: one line the first time, a
+		// deadline, then quiet retries instead of hammering the pathfinder at nothing. Two reasons, one
+		// shape — his owner's chunk is not loaded (nothing to path into), or the pathfinder keeps refusing
+		// (no way exists from here). See FollowSight.
 		double follow = Math.max(1.0, CobbieConfig.getFollowDistance());
-		double distSq = this.distanceToSqr(owner);
 		if (distSq <= follow * follow) {
-			// Standing next to you he stops walking — but never while a task is using his feet.
+			// Standing next to you he stops walking — but never while a task is using his feet. Being in
+			// reach also ends any episode: there is nothing left to reach for.
+			followMisses = 0;
+			followSight.onTick(FollowSight.Sight.VISIBLE, this.tickCount);
 			if (!isBusy() && this.tickCount % 20 == 0) getNavigation().stop();
 			recallSamplePos = null;
 			return;
 		}
 
-		if (recallIsWarranted(owner, distSq)) return;
+		FollowSight.Sight sight = !level().isLoaded(owner.blockPosition())
+				? FollowSight.Sight.UNLOADED
+				: followMisses >= FOLLOW_REFUSALS_BEFORE_BLIND
+						? FollowSight.Sight.UNREACHABLE
+						: FollowSight.Sight.VISIBLE;
+		FollowSight.Step sightStep = followSight.onTick(sight, this.tickCount);
+		if (sight == FollowSight.Sight.UNLOADED) {
+			// Nothing to ask for: a path into a chunk that is not there is a path that cannot come. The
+			// episode speaks once and then waits for the chunk. A return that is already owed has
+			// already said why he is out there, so it keeps the words to itself.
+			if (sightStep == FollowSight.Step.SPEAK && !returning) sayToOwner(FollowSight.UNSEEN_LINE);
+			return;
+		}
+		if (!returning) {
+			if (sightStep == FollowSight.Step.SPEAK) {
+				// He can reach the world's answer and it is "no": say it once, then keep trying inside the
+				// deadline and only sparsely after it.
+				sayToOwner(FollowSight.UNSEEN_LINE);
+				return;
+			}
+			if (sightStep == FollowSight.Step.GAVE_UP
+					&& this.tickCount - followRepathTick < FOLLOW_GAVE_UP_RETRY) {
+				// Past the deadline: quiet, and one attempt every three seconds so an owner who walks back
+				// into reach is followed without having to tell him anything.
+				return;
+			}
+			if (this.tickCount - followRepathTick < FOLLOW_REPATH_INTERVAL) return;
+		} else if (!separationReturn.dueAttempt(this.tickCount)) {
+			// The return has its own quiet shape: one fresh aim every three seconds, the number the
+			// gave-up retry above already uses, so a way that does not exist is not hammered.
+			return;
+		}
 
-		if (this.tickCount - followRepathTick < FOLLOW_REPATH_INTERVAL) return;
+		if (recallIsWarranted(owner, distSq)) return;
 		followRepathTick = this.tickCount;
 
 		// You are above him: the pathfinder cannot plan up a ladder, so aim at the ladder itself and let
@@ -1804,18 +2336,26 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 			if (climb == null) climb = climbableToward(owner.blockPosition());
 			if (climb != null) {
 				followMisses = getNavigation().moveTo(climb.getX() + 0.5, climb.getY(), climb.getZ() + 0.5, 1.0)
-						? 0 : 1;
+						? 0 : Math.min(4, followMisses + 1);
 				return;
 			}
 		}
 		if (distSq <= FOLLOW_DIRECT_RANGE * FOLLOW_DIRECT_RANGE) {
-			followMisses = getNavigation().moveTo(owner.getX(), owner.getY(), owner.getZ(), 0.9) ? 0 : 1;
+			// One refusal in a row counts, four in a row is a way that does not exist — that is what the
+			// sight state reads, so this counter has to be a run and not a flag.
+			followMisses = getNavigation().moveTo(owner.getX(), owner.getY(), owner.getZ(), 0.9)
+					? 0 : Math.min(4, followMisses + 1);
 			return;
 		}
 		// Too far for one plan: walk to the next point along the line instead, and re-aim as it
 		// moves. Re-path failure at this distance is normal and not a reason to give up.
 		BlockPos step = stepToward(owner, followStepLength());
-		if (step == null) return;
+		if (step == null) {
+			// No waypoint either: the ground along the line is not loaded, so no path is even asked for.
+			// Counted, because "I never asked" is the same silence as "I asked and the answer was no".
+			followMisses = Math.min(4, followMisses + 1);
+			return;
+		}
 		if (getNavigation().moveTo(step.getX(), step.getY(), step.getZ(), 1.0)) {
 			followMisses = 0;
 		} else {
@@ -1835,6 +2375,76 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	/** The out-of-sight state, so a caller that has to report it can. */
 	public FollowSight.Step followSight() {
 		return followSight.last();
+	}
+
+	/** The separation return's state this tick, so a caller that has to report it can. */
+	public SeparationReturn.Step separationStep() {
+		return separationReturn.last();
+	}
+
+	/**
+	 * The one stated list of things that outrank coming back.
+	 *
+	 * <p>It is the 0.82.0 instinct order, in the order those instincts own his feet: <b>a retreat</b>
+	 * (it drives the navigation itself), <b>fire or another hazard on his body</b> (the escape is a
+	 * teleport, and a body that is burning has a nearer problem than distance), and <b>a fight</b> (his
+	 * own target, or a hostile that has chosen him or his owner — the same threat rule combat uses).
+	 * Nothing else is urgent. In particular "I am busy" is not: that is {@link #separationWork()} and it
+	 * produces at most a wait, never a reason to stay away.
+	 *
+	 * @return the reason in a word, or null when nothing urgent is running
+	 */
+	private String urgentBusiness() {
+		if (isRetreating()) return "a retreat";
+		if (this.isOnFire() || hazardOnBody() != null) return "fire";
+		if (this.getTarget() != null || engagingThreat() != null) return "a threat";
+		return null;
+	}
+
+	/**
+	 * What has his feet, from the return's point of view: an owner's plan first, an opportunity he chose
+	 * second, an action he was handed third.
+	 *
+	 * <p>The flag alone is not enough: an urgent owner order parks his own plan, so while that order runs
+	 * {@code initiativePlan} is still true about a plan that is not the one in flight. The id decides
+	 * which plan that is, exactly as the recorder's settlement does.
+	 */
+	private SeparationReturn.Work separationWork() {
+		TaskPlan running = tasks.plan();
+		if (running != null && !running.isFinished()) {
+			return initiativePlan && running.id() == initiativePlanId
+					? SeparationReturn.Work.OWN_CHOICE
+					: SeparationReturn.Work.OWNER_ORDER;
+		}
+		if (active != null || miningLease != null || pendingOutcome != null) {
+			return SeparationReturn.Work.OWNER_ORDER;
+		}
+		return SeparationReturn.Work.NONE;
+	}
+
+	/**
+	 * Drop the project he chose himself, and nothing else: an owner instruction waiting behind it still
+	 * runs, and the recorder counts the ending as his own plan cancelled rather than as an owner
+	 * interruption — nobody asked him to stop, the limit did.
+	 *
+	 * <p>The words belong to the separation episode ("i drifted too far, coming back"), which is said on
+	 * its own path; the narrator's generic ending for the plan is suppressed, because the generic ending
+	 * for a cancellation claims the owner asked for it.
+	 *
+	 * @return whether a project of his was actually dropped
+	 */
+	private boolean abandonOwnPlan(String reason) {
+		TaskPlan running = tasks.plan();
+		if (!initiativePlan || running == null || running.id() != initiativePlanId) return false;
+		long abandoned = initiativePlanId;
+		if (!tasks.abandon(reason)) return false;
+		autonomyMetrics.settled(abandoned, running.status(), System.currentTimeMillis());
+		initiativePlan = false;
+		initiativePlanId = 0L;
+		endingToldByMe = running.id();
+		Cobbie.LOGGER.info("Cobbie dropped his own project \"{}\" to come back to his owner",
+				running.request());
+		return true;
 	}
 
 	/**
@@ -1993,6 +2603,18 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		List<ActionIntent> steps = new ArrayList<>();
 		steps.add(exploreWalk(target));
 		if (centre.distSqr(target) > 16 && level().isLoaded(centre)) steps.add(exploreWalk(centre));
+
+		// When a project he chose is what asked for the wander, the walk is that project continued:
+		// appended to the same plan instead of started as a second one. The mark the separation return
+		// reads ("this is his own choice, it yields") therefore still applies to the far walk — the only
+		// candidate that legally takes him out past the limit — and the wander is not counted as an
+		// owner's order. An owner who typed "explore" gets the old shape: an order, which is finished.
+		TaskPlan running = tasks.plan();
+		if (running != null && !running.isFinished() && initiativePlan && running.id() == initiativePlanId) {
+			if (tasks.append("looking around a bit", steps) != null) return;
+			interruptedPlan = "looking around a bit";
+			return;
+		}
 		offerPlan("looking around a bit", steps);
 	}
 
@@ -2263,6 +2885,7 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 			case ActionVocabulary.CRAFT -> startCraft(intent);
 			case ActionVocabulary.SMELT -> startSmelt(intent);
 			case ActionVocabulary.TAKE -> startTake(intent);
+			case ActionVocabulary.FETCH -> startFetch(intent);
 			case ActionVocabulary.PUT -> startPut(intent);
 			case ActionVocabulary.USE -> startUse(intent);
 			case ActionVocabulary.REPAIR -> repairFromBag(intent);
@@ -2312,6 +2935,7 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		huntedName = null;
 		active = null;
 		brew = null;
+		fetch = null;
 		activeTarget = null;
 		workTarget = null;
 		navigatingForAction = false;
@@ -2418,6 +3042,7 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		if (ActionVocabulary.ATTACK.equals(verb)) return attackTick();
 		if (ActionVocabulary.CRAFT.equals(verb) || ActionVocabulary.SMELT.equals(verb)) return workTick();
 		if (ActionVocabulary.BREW.equals(verb)) return brewTick();
+		if (ActionVocabulary.FETCH.equals(verb)) return fetchTick();
 
 		// Loud, for the same reason performNow's default is: something is in flight and nobody wrote down what
 		// finishing it looks like. Answering "done" here is the tail of the same lie as answering "arrived" —
@@ -2454,6 +3079,9 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 				clearActive();
 				yield outcome;
 			}
+			// An errand is several walks and one transfer, so arriving is never the end of it: it tells
+			// the errand what this leg was for, and the tick loop decides what happens now.
+			case ActionVocabulary.FETCH -> fetchArrived();
 			case ActionVocabulary.PUT -> {
 				ActionOutcome outcome = putInto(work, active);
 				clearActive();
@@ -2693,6 +3321,7 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	@Override
 	public void onStepStarted(TaskStep step) {
 		if (step == null) return;
+		Metrics.answered(this.tickCount, "started " + step.intent().action());
 		narrator.offer(Narrator.stepStart(step.intent()));
 	}
 
@@ -3296,7 +3925,7 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 			ItemStack stack = inventory.getItem(i);
 			if (stack.isEmpty()) continue;
 			if (matchesItem(wanted, stack)) {
-				gift = stack.copyWithCount(1);
+				gift = stack.copy();
 			}
 		}
 		if (gift.isEmpty()) {
@@ -3304,26 +3933,16 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		}
 
 		String id = itemId(gift);
-		// Named before the hand-over: add() empties the stack it is given, and a count taken afterwards
-		// asks about minecraft:air and reads zero every time — which failed a give that had worked.
-		net.minecraft.world.item.Item given = gift.getItem();
-		int yoursBefore = carrying(owner, given);
-		if (!consumeItem(id, 1)) return ActionOutcome.fail("give", "I could not let go of the " + id);
-		if (!owner.getInventory().add(gift)) {
-			addItem(gift);
-			return ActionOutcome.fail("give", "your bag is full, so I kept the " + id);
-		}
-		// The hand-over is read off your bag, not off add()'s answer: until 0.80.0 "the inventory took it"
-		// was the whole proof, and a gift that merged into nothing would still have been reported given.
-		int yoursNow = carrying(owner, given);
-		if (yoursNow != yoursBefore + 1) {
-			// Not a failure of the hand-over so much as a count he cannot reconcile — and a gift he cannot
-			// confirm is not a gift he reports as given.
-			return ActionOutcome.fail("give", "your bag should hold " + (yoursBefore + 1) + " " + id
-					+ " now and it says " + yoursNow);
-		}
-		return ActionOutcome.ok("give", "gave you 1 " + id,
-				ActionEvidence.world("your bag went from " + yoursBefore + " to " + yoursNow + " " + id));
+		// One item unless the intent says how many; a hand-over of sixteen reads the owner's bag once,
+		// where sixteen single hand-overs would read it sixteen times and say the same thing sixteen
+		// times. The transfer and its proof are shared with `fetch`.
+		int count = quantity(intent.data(), 64, 1);
+		Handed handed = moveToOwner(gift, count);
+		if (!handed.ok()) return ActionOutcome.fail("give", handed.refusal());
+		if (handed.delivered() <= 0) return ActionOutcome.fail("give", "your bag is full, so I kept the " + id);
+		return ActionOutcome.ok("give", "gave you " + handed.delivered() + " " + id,
+				ActionEvidence.world("your bag went from " + handed.yoursBefore() + " to "
+						+ handed.yoursNow() + " " + id));
 	}
 
 	/**
@@ -3379,16 +3998,9 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 
 	/** What a furnace turns this item into, or null when it does not cook it. */
 	private String smeltResultFor(ServerLevel level, String inputId) {
-		if (!(level.recipeAccess() instanceof net.minecraft.world.item.crafting.RecipeManager manager)) return null;
-		var type = net.minecraft.world.item.crafting.RecipeType.SMELTING;
 		List<String> candidates = inputId != null ? List.of(inputId) : new ArrayList<>(carriedByItem().keySet());
 		for (String candidate : candidates) {
-			ItemStack sample = sampleOf(candidate);
-			if (sample.isEmpty()) continue;
-			var input = new net.minecraft.world.item.crafting.SingleRecipeInput(sample);
-			var found = manager.getRecipeFor(type, input, level);
-			if (found.isEmpty()) continue;
-			ItemStack made = found.get().value().assemble(input);
+			ItemStack made = com.rishi.cobbie.station.Cooking.resultOf(level, sampleOf(candidate));
 			if (!made.isEmpty()) return itemId(made);
 		}
 		return null;
@@ -3539,7 +4151,12 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		}
 
 		ItemStack fuel = furnace.getItem(Containers.FURNACE_FUEL);
-		if (fuel.isEmpty()) {
+		// A coal leaves the fuel slot the moment the furnace lights: the slot being empty is not the fire
+		// being out. Before 0.91 this read "no coal in the slot" as "no fire", so a furnace fed one coal
+		// for one piece of meat went dark in his accounting the instant it lit, and the cook was abandoned
+		// over a fire that was burning the whole time. The furnace's own lit state answers instead.
+		boolean burning = !fuel.isEmpty() || Containers.isLit((ServerLevel) level(), job.station);
+		if (!burning) {
 			ItemStack fromBag = takeFuelFromBag();
 			if (fromBag.isEmpty()) return abortWork("craft", "I have no fuel for the furnace");
 			if (Containers.insert(furnace, fromBag) <= 0) {
@@ -3892,6 +4509,567 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 						+ Containers.nameOf(serverLevel, pos) + " at " + describe(pos)));
 	}
 
+	// ---- fetching: what he remembers, then what he can see ----
+
+	/** How far he looks for a container he can see, in blocks. The hazard radius, for the same reason. */
+	private static final int FETCH_LOOK_RADIUS = 16;
+	/** How many containers one errand will open before it gives up looking. */
+	private static final int FETCH_MAX_LOOKS = 3;
+	/** How long one errand may take, walking included. Two minutes. */
+	private static final int FETCH_DEADLINE_TICKS = 2400;
+	/** How many times he will re-aim at an owner who walked off while he was fetching. */
+	private static final int FETCH_MAX_RETURNS = 6;
+	/** The most he will fetch in one go: four stacks, and more than a bag's worth of one thing. */
+	private static final int FETCH_MAX = 256;
+	/** How far he will walk to a container he remembers: far enough for home, not an expedition. */
+	private static final int FETCH_WALK_LIMIT = 64;
+	/** How many candidates a "which one did you mean" may name. */
+	private static final int FETCH_MAX_OPTIONS = 4;
+
+	/**
+	 * One errand: the thing the owner asked for, and the places it could come from.
+	 *
+	 * <p>The item is not always known when the errand starts, and that is deliberate. "Bring me 16 iron"
+	 * has six honest readings until something in the world says which — so the words travel with the
+	 * errand and the first container he opens is what turns them into an item. A registry-wide guess
+	 * happens only when there is no container to look in at all, and an ambiguous guess is a question,
+	 * never a pick.
+	 */
+	private static final class Fetch {
+		final String words;
+		final int wanted;
+		String item;
+		final java.util.ArrayDeque<BlockPos> look = new java.util.ArrayDeque<>();
+		java.util.List<String> possible = java.util.List.of();
+		/** The container this leg is walking to; null on the way back to the owner. */
+		BlockPos legTo;
+		/** A container he has arrived at and not yet emptied into his bag. */
+		BlockPos at;
+		boolean returning;
+		boolean atOwner;
+		boolean firstPlaceRemembered;
+		int checked;
+		int taken;
+		int returns;
+		int deadline;
+		String chestName = "";
+		String shortOf = "";
+
+		Fetch(String words, int wanted) {
+			this.words = words;
+			this.wanted = wanted;
+		}
+	}
+
+	/**
+	 * "Bring me 16 iron": work out where it is, go there, take it, walk back, and put it in your hands.
+	 *
+	 * <p>One verb rather than a plan of walk-take-walk-give, because the claim the owner is owed is a
+	 * count: a four-step plan can lose its middle and still report a delivery, and the only honest
+	 * ending is "16 went into your bag" or "that chest had 5, here they are". Every stage is work he
+	 * already has — the same navigation, the same verified {@code take}, the same hand-over the
+	 * {@code give} verb uses — and each one is read back before the next starts.
+	 */
+	private ActionOutcome startFetch(ActionIntent intent) {
+		if (!(level() instanceof ServerLevel serverLevel)) return ActionOutcome.fail("fetch", "no server world");
+		String words = intent.target() == null ? "" : intent.target().trim();
+		if (words.isEmpty()) return ActionOutcome.fail("fetch", "tell me what to bring you");
+		int wanted = quantity(intent.data(), FETCH_MAX, 1);
+
+		Fetch fetch = new Fetch(words, wanted);
+		fetch.deadline = this.tickCount + FETCH_DEADLINE_TICKS;
+
+		// His bag settles the errand on its own only when it holds the whole ask. Otherwise the errand
+		// is to go and look, and his bag is one more place the thing could come from.
+		com.rishi.cobbie.action.ItemWords.Result inBag =
+				com.rishi.cobbie.action.ItemWords.resolve(words, carriedByItem().keySet());
+		if (inBag.ok() && countItem(inBag.id()) >= wanted) {
+			fetch.item = inBag.id();
+			fetch.returning = true;
+			return holdFetch(intent, fetch);
+		}
+
+		String why = planFetchLook(fetch, serverLevel);
+		if (why != null) return ActionOutcome.fail("fetch", why);
+		return holdFetch(intent, fetch);
+	}
+
+	/** Take the errand onto the tick loop: the step stays in flight until the count is settled. */
+	private ActionOutcome holdFetch(ActionIntent intent, Fetch fetch) {
+		this.fetch = fetch;
+		this.active = intent;
+		activeDeadlineTick = this.tickCount + STEP_DEADLINE_TICKS;
+		return null;
+	}
+
+	/**
+	 * What the words mean and where to look: what he remembers, then what he can see.
+	 *
+	 * <p>The names the words are matched against are the game's — his bag's item ids and the ids a
+	 * remembered container's fact names — so "iron" is unambiguous exactly when the only iron thing he
+	 * knows about is the ingot in a box. A word that matches several names at once is left unresolved
+	 * rather than guessed: the first container he opens will say which one it was, and if none does he
+	 * asks. Nothing here reads a container; that happens when he is standing at it.
+	 *
+	 * @return the sentence to say when the errand cannot even be planned, else null
+	 */
+	private String planFetchLook(Fetch fetch, ServerLevel level) {
+		UUID ownerId = getOwner();
+		BlockPos feet = blockPosition();
+		String dimension = level.dimension().identifier().toString();
+
+		java.util.Map<BlockPos, String> remembered = new java.util.LinkedHashMap<>();
+		if (ownerId != null) {
+			try {
+				for (com.rishi.cobbie.memory.OperationalMemory.Entry entry
+						: com.rishi.cobbie.memory.OperationalMemory.entries(ownerId)) {
+					if (entry.kind() != com.rishi.cobbie.memory.OperationalMemory.Kind.CONTAINER) continue;
+					if (!entry.at() || !dimension.equals(entry.dimension())) continue;
+					remembered.put(new BlockPos(entry.x(), entry.y(), entry.z()), entry.fact());
+				}
+			} catch (Throwable unreadable) {
+				// A note book that will not open is not a reason to refuse the errand: the containers he
+				// can see are still his to look in.
+			}
+		}
+
+		java.util.List<String> registryIds = new java.util.ArrayList<>();
+		BuiltInRegistries.ITEM.keySet().forEach(id -> registryIds.add(id.toString()));
+
+		java.util.Set<String> known = new java.util.LinkedHashSet<>(carriedByItem().keySet());
+		for (String fact : remembered.values()) known.addAll(
+				com.rishi.cobbie.action.ItemWords.idsNamedIn(fact, registryIds));
+		com.rishi.cobbie.action.ItemWords.Result match =
+				com.rishi.cobbie.action.ItemWords.resolve(fetch.words, known);
+		if (match.ok()) {
+			fetch.item = match.id();
+		} else {
+			fetch.possible = match.candidates();
+		}
+
+		// Remembered boxes that name the thing first; then the others he remembers, because a fact only
+		// names three kinds; then the containers in front of him. Nearest first inside each group.
+		java.util.List<BlockPos> naming = new java.util.ArrayList<>();
+		java.util.List<BlockPos> otherRemembered = new java.util.ArrayList<>();
+		for (java.util.Map.Entry<BlockPos, String> entry : remembered.entrySet()) {
+			boolean namesIt = fetch.item != null && !com.rishi.cobbie.action.ItemWords
+					.idsNamedIn(entry.getValue(), java.util.List.of(fetch.item)).isEmpty();
+			(namesIt ? naming : otherRemembered).add(entry.getKey());
+		}
+		java.util.Comparator<BlockPos> byDistance = java.util.Comparator.comparingDouble(feet::distSqr);
+		naming.sort(byDistance);
+		otherRemembered.sort(byDistance);
+		java.util.List<BlockPos> places = new java.util.ArrayList<>(naming);
+		places.addAll(otherRemembered);
+		java.util.List<BlockPos> visible = visibleContainers(level, feet);
+		for (BlockPos near : visible) {
+			if (!places.contains(near)) places.add(near);
+		}
+		for (BlockPos place : places) {
+			if (fetch.look.size() >= FETCH_MAX_LOOKS) break;
+			if (feet.distSqr(place) > (double) FETCH_WALK_LIMIT * FETCH_WALK_LIMIT) continue;
+			if (fetch.look.isEmpty()) fetch.firstPlaceRemembered = remembered.containsKey(place);
+			fetch.look.addLast(place);
+		}
+
+		// Nothing to look in: the registry is the only thing left to ask, and its answer is a name, not
+		// a way to get the thing — which the ending says.
+		if (fetch.item == null && fetch.look.isEmpty()) {
+			com.rishi.cobbie.action.ItemWords.Result anywhere =
+					com.rishi.cobbie.action.ItemWords.resolve(fetch.words, registryIds);
+			if (anywhere.ok()) {
+				fetch.item = anywhere.id();
+			} else if (anywhere.ambiguous()) {
+				return fetchQuestion(fetch.words, anywhere.candidates());
+			} else {
+				return "there is nothing I know of called " + fetch.words;
+			}
+		}
+
+		if (fetch.item != null && (countItem(fetch.item) >= fetch.wanted
+				|| (countItem(fetch.item) > 0 && fetch.look.isEmpty()))) {
+			fetch.returning = true;
+		}
+		return null;
+	}
+
+	/** The containers in front of him, decided by the game's own block entities, nearest first. */
+	private java.util.List<BlockPos> visibleContainers(ServerLevel level, BlockPos feet) {
+		java.util.List<BlockPos> found = new java.util.ArrayList<>();
+		for (BlockPos pos : BlockPos.betweenClosed(
+				feet.offset(-FETCH_LOOK_RADIUS, -4, -FETCH_LOOK_RADIUS),
+				feet.offset(FETCH_LOOK_RADIUS, 4, FETCH_LOOK_RADIUS))) {
+			if (!level.isLoaded(pos)) continue;
+			if (!(level.getBlockEntity(pos) instanceof Container)) continue;
+			found.add(pos.immutable());
+		}
+		found.sort(java.util.Comparator
+				.comparingDouble((BlockPos p) -> feet.distSqr(p))
+				.thenComparingInt(BlockPos::getY));
+		return found;
+	}
+
+	/**
+	 * Whether an errand for this item could start right now: he carries some, or a container he remembers
+	 * names it and is close enough to walk to.
+	 *
+	 * <p>Asked by the assessor before it offers to fetch, so an offer is never made about a thing he has
+	 * no lead on. It is deliberately the stricter half of the fetch's own search: a box he can merely
+	 * <i>see</i> is worth opening when the owner asked, and is not a reason to volunteer.
+	 */
+	public boolean fetchCouldStart(String itemId) {
+		try {
+			if (itemId == null || itemId.isBlank()) return false;
+			if (countItem(itemId) > 0) return true;
+			if (!(level() instanceof ServerLevel serverLevel)) return false;
+			UUID ownerId = getOwner();
+			if (ownerId == null) return false;
+			String dimension = serverLevel.dimension().identifier().toString();
+			BlockPos feet = blockPosition();
+			for (com.rishi.cobbie.memory.OperationalMemory.Entry entry
+					: com.rishi.cobbie.memory.OperationalMemory.entries(ownerId)) {
+				if (entry.kind() != com.rishi.cobbie.memory.OperationalMemory.Kind.CONTAINER) continue;
+				if (!entry.at() || !dimension.equals(entry.dimension())) continue;
+				BlockPos pos = new BlockPos(entry.x(), entry.y(), entry.z());
+				if (feet.distSqr(pos) > (double) FETCH_WALK_LIMIT * FETCH_WALK_LIMIT) continue;
+				if (!com.rishi.cobbie.action.ItemWords.idsNamedIn(entry.fact(), List.of(itemId)).isEmpty()) {
+					return true;
+				}
+			}
+			return false;
+		} catch (Throwable unreadable) {
+			return false;
+		}
+	}
+
+	/** "more than one thing is called iron — did you mean iron ingot, raw iron?" */
+	private static String fetchQuestion(String words, java.util.List<String> candidates) {
+		java.util.List<String> shown = new java.util.ArrayList<>();
+		for (String id : candidates) {
+			if (shown.size() >= FETCH_MAX_OPTIONS) break;
+			shown.add(com.rishi.cobbie.action.ItemWords.path(id).replace('_', ' '));
+		}
+		return "more than one thing I know of is called " + words + " — did you mean "
+				+ String.join(", ", shown) + "?";
+	}
+
+	/** Reached where he was walking: a container to open, or the owner to give to. */
+	private ActionOutcome fetchArrived() {
+		Fetch job = this.fetch;
+		if (job == null) return ActionOutcome.fail("fetch", "i lost track of what you asked for");
+		if (job.legTo != null) {
+			job.at = job.legTo;
+			job.legTo = null;
+		} else {
+			job.atOwner = true;
+		}
+		return null;
+	}
+
+	/** One tick of the errand, whenever he is not walking somewhere for it. */
+	private ActionOutcome fetchTick() {
+		Fetch job = this.fetch;
+		if (job == null) {
+			interrupt();
+			return ActionOutcome.fail("fetch", "i lost track of what you asked for");
+		}
+		if (this.tickCount > job.deadline) {
+			return endFetch(ActionOutcome.fail("fetch", holdingLine(job, "it was taking too long")));
+		}
+		if (job.atOwner) {
+			job.atOwner = false;
+			return endFetch(handOverFetch(job));
+		}
+		if (job.returning) return endFetch(startReturnLeg(job));
+		if (job.at != null) {
+			BlockPos place = job.at;
+			job.at = null;
+			return endFetch(emptyIntoBag(job, place));
+		}
+		BlockPos next = job.look.pollFirst();
+		if (next != null) return startLookLeg(job, next);
+		return endFetch(finishFetch(job));
+	}
+
+	/**
+	 * The errand is over: forget it and let go of the step.
+	 *
+	 * <p>Every ending goes through here because the alternative is the failure that made a companion
+	 * unusable once already — an in-flight verb left on the body, so every later instruction answers
+	 * "still busy with fetch" and only a reload cures it. A null outcome means the errand is still
+	 * running and nothing is let go.
+	 */
+	private ActionOutcome endFetch(ActionOutcome outcome) {
+		if (outcome == null) return null;
+		this.fetch = null;
+		clearActive();
+		return outcome;
+	}
+
+	/** Walk to a container, or open it now when it is already in reach. */
+	private ActionOutcome startLookLeg(Fetch job, BlockPos container) {
+		if (!(level() instanceof ServerLevel serverLevel)) return ActionOutcome.fail("fetch", "no server world");
+		if (!serverLevel.isLoaded(container)) return null;
+		if (Containers.resolve(serverLevel, container, owner(), CobbieConfig.isEnderChestAllowed()) == null) {
+			return null;
+		}
+		if (this.blockPosition().distSqr(container) <= reachSquared()) {
+			job.at = container;
+			return null;
+		}
+		BlockPos stand = standingSpotNear(container);
+		if (stand == null) return null;
+		job.legTo = container;
+		beginWalking(active, stand, stand);
+		return null;
+	}
+
+	/**
+	 * Open the container he is standing at, and move what he came for into his bag.
+	 *
+	 * <p>This is the moment a remembered fact meets the world. What the words mean is decided from the
+	 * slots in front of him when it is still undecided, the take is the same verified transfer the
+	 * {@code take} verb uses (its whole proof is that his bag grew by exactly what left), and a box that
+	 * has nothing is walked away from rather than reported as a failure of the errand.
+	 */
+	private ActionOutcome emptyIntoBag(Fetch job, BlockPos place) {
+		if (!CobbieConfig.isContainersAllowed()) {
+			return ActionOutcome.fail("fetch", "I am not allowed to open containers — /cobbie permit containers on");
+		}
+		if (!(level() instanceof ServerLevel serverLevel)) return ActionOutcome.fail("fetch", "no server world");
+		Container container = Containers.resolve(serverLevel, place, owner(), CobbieConfig.isEnderChestAllowed());
+		if (container == null) return nextOrFinish(job);
+		job.checked++;
+		job.chestName = Containers.nameOf(serverLevel, place);
+
+		if (job.item == null) {
+			java.util.Set<String> seen = new java.util.LinkedHashSet<>(carriedByItem().keySet());
+			for (int i = 0; i < container.getContainerSize(); i++) {
+				ItemStack stack = container.getItem(i);
+				if (!stack.isEmpty()) seen.add(itemId(stack));
+			}
+			com.rishi.cobbie.action.ItemWords.Result match =
+					com.rishi.cobbie.action.ItemWords.resolve(job.words, seen);
+			if (match.ambiguous()) {
+				return ActionOutcome.fail("fetch", fetchQuestion(job.words, match.candidates()));
+			}
+			if (!match.ok()) return nextOrFinish(job);
+			job.item = match.id();
+		}
+
+		int need = job.wanted - countItem(job.item);
+		int moved = 0;
+		while (need > 0) {
+			int before = countItem(job.item);
+			ActionOutcome outcome = takeFrom(place, new ActionIntent(ActionVocabulary.TAKE, job.item,
+					place.getX(), place.getY(), place.getZ(), String.valueOf(Math.min(need, 64))));
+			if (!outcome.success()) break;
+			int got = countItem(job.item) - before;
+			if (got <= 0) break;
+			moved += got;
+			need -= got;
+		}
+		job.taken += moved;
+		if (need > 0 && Containers.count(container, job.item) > 0) job.shortOf = "my bag filled up";
+		return nextOrFinish(job);
+	}
+
+	/** Enough in the bag, another place to look, or the end of the errand. */
+	private ActionOutcome nextOrFinish(Fetch job) {
+		if (job.item != null && countItem(job.item) >= job.wanted) return beginReturn(job);
+		if (!job.look.isEmpty()) return null;
+		if (job.item != null && countItem(job.item) > 0) return beginReturn(job);
+		return finishFetch(job);
+	}
+
+	private ActionOutcome beginReturn(Fetch job) {
+		job.returning = true;
+		return startReturnLeg(job);
+	}
+
+	/** Walk back to wherever the owner is now, re-aiming a bounded number of times. */
+	private ActionOutcome startReturnLeg(Fetch job) {
+		ServerPlayer owner = owner();
+		if (owner == null) {
+			return ActionOutcome.fail("fetch", holdingLine(job, "I cannot see you right now"));
+		}
+		double reach = Math.max(2.0, CobbieConfig.getInteractionReach());
+		if (this.distanceToSqr(owner) <= reach * reach) return handOverFetch(job);
+		if (job.returns >= FETCH_MAX_RETURNS) {
+			return ActionOutcome.fail("fetch", holdingLine(job, "I could not get back to you"));
+		}
+		job.returns++;
+		BlockPos to = owner.blockPosition();
+		if (!BodySpace.fits(this::solidAt, to.getX(), to.getY(), to.getZ())) {
+			BlockPos stand = standingSpotNear(to);
+			if (stand == null) {
+				return ActionOutcome.fail("fetch", holdingLine(job, "there is nowhere for me to stand by you"));
+			}
+			to = stand;
+		}
+		job.legTo = null;
+		job.atOwner = false;
+		beginWalking(active, to, to);
+		return null;
+	}
+
+	/** Hand over what he has, and say the count — including when it is short of the ask. */
+	private ActionOutcome handOverFetch(Fetch job) {
+		if (job.item == null) return ActionOutcome.fail("fetch", "i never worked out what you meant");
+		int carried = countItem(job.item);
+		if (carried <= 0) return ActionOutcome.fail("fetch", nothingLine(job));
+		ItemStack sample = sampleOf(job.item);
+		if (sample.isEmpty()) return ActionOutcome.fail("fetch", "there is no item called " + job.item);
+		String name = spokenName(sample);
+		int n = Math.min(job.wanted, carried);
+		Handed handed = moveToOwner(sample, n);
+		if (!handed.ok() || handed.delivered() <= 0) {
+			return ActionOutcome.fail("fetch", handed.refusal() == null
+					? "your bag would not take any " + name : handed.refusal());
+		}
+		int delivered = handed.delivered();
+		String summary;
+		if (delivered >= job.wanted) {
+			summary = "brought you " + delivered + " " + name;
+		} else if (job.shortOf.isBlank()) {
+			summary = "only " + delivered + " of the " + job.wanted + " " + name + " I found — here they are";
+		} else {
+			summary = job.shortOf + " at " + delivered + " of the " + job.wanted + " " + name
+					+ " — here they are";
+		}
+		return ActionOutcome.ok("fetch", summary, ActionEvidence.world(
+				"your bag went from " + handed.yoursBefore() + " to " + handed.yoursNow() + " " + name
+						+ ", mine went from " + handed.mineBefore() + " to " + handed.mineNow()
+						+ (job.taken > 0
+							? ", and the " + job.chestName + " I took them from is " + job.taken + " lighter"
+							: "")));
+	}
+
+	/** Nothing came of it: say which of the honest reasons it was. */
+	private ActionOutcome finishFetch(Fetch job) {
+		if (job.item == null) {
+			if (!job.possible.isEmpty()) return ActionOutcome.fail("fetch", fetchQuestion(job.words, job.possible));
+			return ActionOutcome.fail("fetch", job.checked > 0
+					? "I looked in the " + job.chestName + " and there is nothing like " + job.words + " in it"
+					: "there is nothing I know of called " + job.words);
+		}
+		return ActionOutcome.fail("fetch", nothingLine(job));
+	}
+
+	/** The line for a box that does not have it, in the words the owner needs: memory, or just seen. */
+	private String nothingLine(Fetch job) {
+		String name = spokenName(sampleOf(job.item));
+		if (job.checked > 0 && !job.chestName.isBlank()) {
+			return (job.firstPlaceRemembered ? "the " + job.chestName + " I remembered" : "the " + job.chestName)
+					+ " has no " + name + " in it any more";
+		}
+		return "I have no " + name + " and I do not know where any is";
+	}
+
+	/** An errand that ends with goods still in his bag says so rather than opening his hand. */
+	private String holdingLine(Fetch job, String why) {
+		int carried = job.item == null ? 0 : countItem(job.item);
+		if (carried <= 0) return why + " and I have nothing to give you";
+		return why + ", so I am holding the " + carried + " " + spokenName(sampleOf(job.item));
+	}
+
+	/** The game's own name for an item, as a person says it. */
+	private static String spokenName(ItemStack stack) {
+		if (stack == null || stack.isEmpty()) return "thing";
+		return stack.getHoverName().getString().toLowerCase(java.util.Locale.ROOT);
+	}
+
+	/** The two sides of a hand-over, read back afterwards: what left his bag and what the owner gained. */
+	private record Handed(int delivered, int yoursBefore, int yoursNow, int mineBefore, int mineNow,
+			String refusal) {
+		boolean ok() {
+			return refusal == null;
+		}
+	}
+
+	/**
+	 * Move items from his bag into the owner's inventory and read both sides.
+	 *
+	 * <p>The proof is the owner's own count, not {@code add()}'s answer: until 0.80.0 a gift that merged
+	 * into nothing was still reported given. What does not fit goes back in his bag — a gift that vanishes
+	 * is worse than a gift refused.
+	 */
+	private Handed moveToOwner(ItemStack sample, int count) {
+		ServerPlayer owner = owner();
+		if (owner == null) return new Handed(0, 0, 0, 0, 0, "I cannot see you right now");
+		if (sample == null || sample.isEmpty()) return new Handed(0, 0, 0, 0, 0, "I have nothing to give you");
+		String id = itemId(sample);
+		int mineBefore = countItem(id);
+		if (mineBefore <= 0) return new Handed(0, 0, 0, 0, 0, "I have no " + id);
+		int n = Math.min(Math.max(1, count), mineBefore);
+		int yoursBefore = carrying(owner, sample.getItem());
+		if (!consumeItem(id, n)) {
+			return new Handed(0, yoursBefore, yoursBefore, mineBefore, mineBefore, "I could not let go of the " + id);
+		}
+		ItemStack gift = sample.copyWithCount(n);
+		owner.getInventory().add(gift);
+		int refused = gift.getCount();
+		if (refused > 0) {
+			if (!addItem(gift)) {
+				net.minecraft.world.entity.item.ItemEntity pile = new net.minecraft.world.entity.item.ItemEntity(
+						level(), getX(), getY() + 0.4, getZ(), gift);
+				pile.setDefaultPickUpDelay();
+				if (!level().addFreshEntity(pile)) {
+					addItem(gift);
+					Cobbie.LOGGER.warn("Cobbie could not hand back {} {} and the world would not take it",
+							refused, id);
+				}
+			}
+			return new Handed(0, yoursBefore, carrying(owner, sample.getItem()), mineBefore, countItem(id),
+					"your bag is full, so I kept the " + id);
+		}
+		int yoursNow = carrying(owner, sample.getItem());
+		int mineNow = countItem(id);
+		if (yoursNow != yoursBefore + n) {
+			return new Handed(0, yoursBefore, yoursNow, mineBefore, mineNow,
+					"your bag should hold " + (yoursBefore + n) + " " + id + " now and it says " + yoursNow);
+		}
+		return new Handed(n, yoursBefore, yoursNow, mineBefore, mineNow, null);
+	}
+
+	/** A number written into "data", clamped; the fallback when there is no number in it. */
+	private static int quantity(String data, int max, int fallback) {
+		if (data == null || data.isBlank()) return fallback;
+		String digits = data.replaceAll("[^0-9]", "");
+		if (digits.isEmpty()) return fallback;
+		try {
+			return Math.max(1, Math.min(max, Integer.parseInt(digits)));
+		} catch (NumberFormatException e) {
+			return fallback;
+		}
+	}
+
+	/**
+	 * The two bag slots mending would join, or null when there is no such pair — the same scan the run
+	 * uses, so the start gate cannot promise a mend the executor would refuse.
+	 */
+	private int[] repairPair(String wanted) {
+		for (int i = 0; i < inventory.getContainerSize(); i++) {
+			ItemStack a = inventory.getItem(i);
+			if (!isRepairable(a) || (wanted != null && !wanted.equals(itemId(a)))) continue;
+			for (int j = i + 1; j < inventory.getContainerSize(); j++) {
+				ItemStack b = inventory.getItem(j);
+				if (!isRepairable(b) || !ItemStack.isSameItemSameComponents(a.copyWithCount(1), b.copyWithCount(1))) {
+					continue;
+				}
+				return new int[]{i, j};
+			}
+		}
+		return null;
+	}
+
+	/** Why there is nothing to mend, in the owner's words: the pair is missing, not the recipe. */
+	private static String repairRefusal(String wanted) {
+		return wanted == null
+				? "I need two of the same damaged thing to mend one"
+				: "I need two damaged " + wanted + " to mend one";
+	}
+
 	/**
 	 * Mend two damaged things of the same kind into one, the way a player does it on a grid.
 	 *
@@ -3908,26 +5086,10 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		if (!(level() instanceof ServerLevel serverLevel)) return ActionOutcome.fail("repair", "no server world");
 		String wanted = intent.target() == null || intent.target().isBlank() ? null : resolveItemId(intent.target());
 
-		int first = -1;
-		int second = -1;
-		for (int i = 0; i < inventory.getContainerSize() && second < 0; i++) {
-			ItemStack a = inventory.getItem(i);
-			if (!isRepairable(a) || (wanted != null && !wanted.equals(itemId(a)))) continue;
-			for (int j = i + 1; j < inventory.getContainerSize(); j++) {
-				ItemStack b = inventory.getItem(j);
-				if (!isRepairable(b) || !ItemStack.isSameItemSameComponents(a.copyWithCount(1), b.copyWithCount(1))) {
-					continue;
-				}
-				first = i;
-				second = j;
-				break;
-			}
-		}
-		if (second < 0) {
-			return ActionOutcome.fail("repair", wanted == null
-					? "I need two of the same damaged thing to mend one"
-					: "I need two damaged " + wanted + " to mend one");
-		}
+		int[] pair = repairPair(wanted);
+		if (pair == null) return ActionOutcome.fail("repair", repairRefusal(wanted));
+		int first = pair[0];
+		int second = pair[1];
 
 		ItemStack a = inventory.getItem(first);
 		ItemStack b = inventory.getItem(second);
@@ -3947,21 +5109,16 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 						+ mended + " " + kept.describe()));
 	}
 
-	/**
-	 * Dye something he is carrying. The colour names the dye, and {@code data} is what to dye — the game's
-	 * own {@code DyeRecipe} decides whether that pair is legal and what colours come out.
-	 */
-	private ActionOutcome dyeFromBag(ActionIntent intent) {
-		if (!CobbieConfig.isCraftingAllowed()) {
-			return ActionOutcome.fail("dye", "making things is switched off — /cobbie permit crafting on");
-		}
-		if (!(level() instanceof ServerLevel serverLevel)) return ActionOutcome.fail("dye", "no server world");
+	/** The dye and the thing it would colour, or the first reason one of them is missing. */
+	private record DyeWork(int dyeSlot, int targetSlot, String dyeId, String refusal) {}
+
+	/** One scan for both the run and the start gate: is there a dye, and something for it to colour? */
+	private DyeWork dyeWork(ActionIntent intent) {
 		String colour = intent.target() == null ? "" : intent.target().trim().toLowerCase(Locale.ROOT)
 				.replace(' ', '_');
-		if (colour.isEmpty()) return ActionOutcome.fail("dye", "tell me what colour");
+		if (colour.isEmpty()) return new DyeWork(-1, -1, null, "tell me what colour");
 		String dyeId = resolveItemId(colour.endsWith("_dye") ? colour : colour + "_dye");
-		if (dyeId == null) return ActionOutcome.fail("dye", "there is no " + colour + " dye");
-
+		if (dyeId == null) return new DyeWork(-1, -1, null, "there is no " + colour + " dye");
 		String whatId = intent.data() == null || intent.data().isBlank() ? null : resolveItemId(intent.data());
 		int dyeSlot = -1;
 		int targetSlot = -1;
@@ -3974,10 +5131,28 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 				targetSlot = i;
 			}
 		}
-		if (dyeSlot < 0) return ActionOutcome.fail("dye", "I have no " + colour + " dye");
+		if (dyeSlot < 0) return new DyeWork(-1, -1, dyeId, "I have no " + colour + " dye");
 		if (targetSlot < 0) {
-			return ActionOutcome.fail("dye", whatId == null ? "I have nothing to dye" : "I have no " + whatId);
+			return new DyeWork(-1, -1, dyeId,
+					whatId == null ? "I have nothing to dye" : "I have no " + whatId);
 		}
+		return new DyeWork(dyeSlot, targetSlot, dyeId, null);
+	}
+
+	/**
+	 * Dye something he is carrying. The colour names the dye, and {@code data} is what to dye — the game's
+	 * own {@code DyeRecipe} decides whether that pair is legal and what colours come out.
+	 */
+	private ActionOutcome dyeFromBag(ActionIntent intent) {
+		if (!CobbieConfig.isCraftingAllowed()) {
+			return ActionOutcome.fail("dye", "making things is switched off — /cobbie permit crafting on");
+		}
+		if (!(level() instanceof ServerLevel serverLevel)) return ActionOutcome.fail("dye", "no server world");
+		DyeWork work = dyeWork(intent);
+		if (work.refusal() != null) return ActionOutcome.fail("dye", work.refusal());
+		String dyeId = work.dyeId();
+		int dyeSlot = work.dyeSlot();
+		int targetSlot = work.targetSlot();
 		ItemStack dye = inventory.getItem(dyeSlot);
 		ItemStack target = inventory.getItem(targetSlot);
 		ItemStack result = assembleGrid(serverLevel, List.of(dye.copyWithCount(1), target.copyWithCount(1)));
@@ -4374,13 +5549,9 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		}
 		if (!(level() instanceof ServerLevel serverLevel)) return ActionOutcome.fail("brew", "no server world");
 
-		BlockPos where = new BlockPos(intent.x(), intent.y(), intent.z());
-		net.minecraft.world.level.block.entity.BrewingStandBlockEntity stand = Brewing.at(serverLevel, where);
-		if (stand == null) {
-			where = findBrewingStand();
-			stand = Brewing.at(serverLevel, where);
-		}
+		net.minecraft.world.level.block.entity.BrewingStandBlockEntity stand = brewingStandFor(intent);
 		if (stand == null) return ActionOutcome.fail("brew", "I need a brewing stand and there is none near me");
+		BlockPos where = stand.getBlockPos();
 
 		String asked = intent.target() == null || intent.target().isBlank() ? null : intent.target().trim();
 		int reagentSlot = -1;
@@ -4565,6 +5736,18 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		return endBrew(ActionOutcome.ok("brew", "brewed " + taken + " " + (potion == null ? "potions" : potion),
 				ActionEvidence.world(taken + " " + (potion == null ? "potion(s)" : potion + "(s)")
 						+ " came off the stand and are " + brewedWhere.describe())));
+	}
+
+	/**
+	 * The stand a brew would use: the square he named when a stand actually stands there, otherwise the
+	 * nearest one within {@code FURNACE_SEARCH}. One finder for the run and for the start gate — brewing
+	 * was the only verb in the family with two reaches, and this is the one place they became one.
+	 */
+	private net.minecraft.world.level.block.entity.BrewingStandBlockEntity brewingStandFor(ActionIntent intent) {
+		if (!(level() instanceof ServerLevel serverLevel)) return null;
+		net.minecraft.world.level.block.entity.BrewingStandBlockEntity named =
+				Brewing.at(serverLevel, new BlockPos(intent.x(), intent.y(), intent.z()));
+		return named != null ? named : Brewing.at(serverLevel, findBrewingStand());
 	}
 
 	private BlockPos findBrewingStand() {
@@ -4896,13 +6079,7 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		if (!CobbieConfig.permits("trade")) {
 			return ActionOutcome.fail("trade", "I am not allowed to use villagers — /cobbie permit containers on");
 		}
-		net.minecraft.world.item.trading.Merchant merchant = null;
-		for (net.minecraft.world.entity.Entity e : level().getEntitiesOfClass(
-				net.minecraft.world.entity.Entity.class, this.getBoundingBox().inflate(BREED_RADIUS),
-				e -> e instanceof net.minecraft.world.item.trading.Merchant)) {
-			merchant = (net.minecraft.world.item.trading.Merchant) e;
-			break;
-		}
+		net.minecraft.world.item.trading.Merchant merchant = merchantNearby();
 		if (merchant == null) return ActionOutcome.fail("trade", "there is no villager near me to trade with");
 
 		String wanted = intent.target() == null || intent.target().isBlank() ? null : resolveItemId(intent.target());
@@ -4971,6 +6148,16 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 				+ " for " + describeCost(chosen.getCostA(), chosen.getCostB()),
 				ActionEvidence.world("i paid the villager and there are now " + bought + " "
 						+ (resultName == null ? "of them" : resultName) + " " + boughtWhere.describe()));
+	}
+
+	/** The closest merchant there is, or null — the same query the run uses, asked before a plan. */
+	private net.minecraft.world.item.trading.Merchant merchantNearby() {
+		for (net.minecraft.world.entity.Entity e : level().getEntitiesOfClass(
+				net.minecraft.world.entity.Entity.class, this.getBoundingBox().inflate(BREED_RADIUS),
+				e -> e instanceof net.minecraft.world.item.trading.Merchant)) {
+			return (net.minecraft.world.item.trading.Merchant) e;
+		}
+		return null;
 	}
 
 	/** "1 emerald" or "1 emerald and 2 wheat", for a price that has to be named. */
@@ -5120,6 +6307,35 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		return ItemStack.EMPTY;
 	}
 
+	/** The field he can see: the ripe crops, and the sentence when there are none he can work. */
+	private record FarmScan(List<BlockPos> ripe, String refusal) {}
+
+	/**
+	 * One walk of the field for both the run and the start gate. Ripeness is the crop's own answer
+	 * ({@code CropBlock.isMaxAge}), so a field that is present but young is "nothing ripe yet", never
+	 * "no crops" — the same distinction a chipped anvil gets from a missing one.
+	 */
+	private FarmScan farmScan(ActionIntent intent) {
+		String wanted = intent.target() == null || intent.target().isBlank() ? null : intent.target()
+				.trim().toLowerCase(Locale.ROOT).replace(' ', '_');
+		BlockPos base = this.blockPosition();
+		List<BlockPos> ripe = new ArrayList<>();
+		int growing = 0;
+		for (BlockPos probe : BlockPos.betweenClosed(base.offset(-FARM_RADIUS, -2, -FARM_RADIUS),
+				base.offset(FARM_RADIUS, 2, FARM_RADIUS))) {
+			BlockState state = level().getBlockState(probe);
+			if (!(state.getBlock() instanceof net.minecraft.world.level.block.CropBlock crop)) continue;
+			String cropId = blockPath(crop);
+			if (wanted != null && !wanted.contains(cropId.replace("crop", "")) && !cropId.contains(wanted)) continue;
+			if (crop.isMaxAge(state)) ripe.add(probe.immutable());
+			else growing++;
+		}
+		if (!ripe.isEmpty()) return new FarmScan(ripe, null);
+		return new FarmScan(List.of(), growing == 0
+				? "there are no crops near me to harvest"
+				: "nothing is ripe yet — " + growing + " crop(s) are still growing");
+	}
+
 	/**
 	 * Harvest every ripe crop near him and replant it, which is what a person wants when they say
 	 * "do the farm".
@@ -5142,26 +6358,9 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		}
 		if (!(level() instanceof ServerLevel serverLevel)) return ActionOutcome.fail("farm", "no server world");
 
-		String wanted = intent.target() == null || intent.target().isBlank() ? null : intent.target()
-				.trim().toLowerCase(Locale.ROOT).replace(' ', '_');
-
-		BlockPos base = this.blockPosition();
-		List<BlockPos> ripe = new ArrayList<>();
-		List<BlockPos> growing = new ArrayList<>();
-		for (BlockPos probe : BlockPos.betweenClosed(base.offset(-FARM_RADIUS, -2, -FARM_RADIUS),
-				base.offset(FARM_RADIUS, 2, FARM_RADIUS))) {
-			BlockState state = level().getBlockState(probe);
-			if (!(state.getBlock() instanceof net.minecraft.world.level.block.CropBlock crop)) continue;
-			String cropId = blockPath(crop);
-			if (wanted != null && !wanted.contains(cropId.replace("crop", "")) && !cropId.contains(wanted)) continue;
-			if (crop.isMaxAge(state)) ripe.add(probe.immutable());
-			else growing.add(probe.immutable());
-		}
-		if (ripe.isEmpty()) {
-			return ActionOutcome.fail("farm", growing.isEmpty()
-					? "there are no crops near me to harvest"
-					: "nothing is ripe yet — " + growing.size() + " crop(s) are still growing");
-		}
+		FarmScan scan = farmScan(intent);
+		if (scan.refusal() != null) return ActionOutcome.fail("farm", scan.refusal());
+		List<BlockPos> ripe = scan.ripe();
 
 		int harvested = 0;
 		int replanted = 0;
@@ -5339,6 +6538,7 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		if (hazard != null) {
 			String refusal = com.rishi.cobbie.safety.Hazards.refusalFor(this, hazard,
 					atBlock ? pos : this.blockPosition());
+			Metrics.hazard(hazard.name(), refusal);
 			if (refusal != null) return ActionOutcome.fail("use", refusal);
 		}
 		if (atBlock && this.blockPosition().distSqr(pos) > reachSquared()) {
@@ -5918,8 +7118,17 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		}
 		consumeItem(itemId, 1);
 		int held = countItem(itemId);
+		// A torch's whole point is the light it makes, so the light it makes is part of the evidence
+		// rather than a fact the caller has to go and find: the placed state's own emission, read back
+		// after the click, against the dimension's own spawning ceiling.
+		String light = "";
+		if (now.is(Blocks.TORCH)) {
+			light = ", and its own light is " + now.getLightEmission()
+					+ " against a spawn ceiling of block light "
+					+ serverLevel.dimensionType().monsterSpawnBlockLightLimit();
+		}
 		return ActionOutcome.ok("place", "placed " + stateText(now) + " at " + describe(pos),
-				ActionEvidence.world("the world reads " + stateText(now) + " at " + describe(pos)
+				ActionEvidence.world("the world reads " + stateText(now) + " at " + describe(pos) + light
 						+ ", and my bag holds " + held + " of " + itemId + " now"));
 	}
 
@@ -6117,9 +7326,23 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	LivingEntity findThreatToDefendAgainst() {
 		if (!CobbieConfig.isCombatAllowed()) return null;
 		List<LivingEntity> around = level().getEntitiesOfClass(LivingEntity.class,
-				new AABB(this.blockPosition()).inflate(16.0),
+				new AABB(this.blockPosition()).inflate(threatRange()),
 				e -> e.isAlive() && isThreat(e) && threatTier(e) <= 1 && this.hasLineOfSight(e));
 		return realThreat(around);
+	}
+
+	/**
+	 * How far away a threat is worth acting on.
+	 *
+	 * <p>This is the attack verb's own scan ({@code max(8, navigation_range)}) and not a number of its
+	 * own, because the promise and the first step have to agree: the assessor offers a {@code protect}
+	 * only after this read returns something, the defensive goal takes its target from the same read, and
+	 * the attack verb then looks for its target over this radius. They used to differ — the offer scanned
+	 * sixteen blocks and the verb twenty-four — so the owner could be hit by something seventeen blocks
+	 * away that both the shortlist and the defence goal called "not here".
+	 */
+	public static int threatRange() {
+		return Math.max(8, CobbieConfig.getNavigationRange());
 	}
 
 	/**
@@ -6156,6 +7379,127 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	 */
 	public boolean mayHunt() {
 		return CobbieConfig.isCombatAllowed() && hunger.foodLevel() <= Hunger.EAT_AT && !hunger.carriesFood();
+	}
+
+	/**
+	 * A furnace job as the policy sees it: what he would cook, what it becomes, and where it happens.
+	 *
+	 * @param input     registry id of the raw food in his bag
+	 * @param result    registry id of what the furnace makes of it, straight from the game's recipe
+	 * @param furnace   the square he would cook at — an existing furnace, or the spot he would build one
+	 * @param ticks     the game's own cooking time for this item
+	 * @param building  true when that square is empty and the furnace has to be made and placed first
+	 * @param stone     how many blocks of the furnace's own recipe he would spend, 0 when he already
+	 *                  carries a furnace; read off the recipe, not counted by hand
+	 * @param stoneName the name of that block, for the line a person reads
+	 * @param fuelName  the name of the fuel he would burn
+	 */
+	public record Kitchen(String input, String result, BlockPos furnace, int ticks, boolean building,
+			int stone, String stoneName, String fuelName) {}
+
+	/**
+	 * Whether cooking is what he should be doing about being hungry: the same gate as hunting, from the
+	 * other side of the same problem.
+	 *
+	 * <p>Hunting answers "hungry and carrying nothing to eat"; this answers "hungry and the only thing he
+	 * carries is food the furnace would make better". They cannot both be true — raw food is still food —
+	 * so a hungry companion is offered exactly one of the two routes to a meal.
+	 */
+	public boolean mayCook() {
+		return CobbieConfig.isContainersAllowed() && hunger.foodLevel() <= Hunger.EAT_AT
+				&& hunger.carriesOnlyRawFood();
+	}
+
+	/**
+	 * Whether there is a meal within his reach right now that is better than the raw thing he is holding.
+	 *
+	 * <p>Asked by the eating policy, not by the shortlist: the difference between eating the raw beef and
+	 * cooking it is decided in {@link Hunger}'s pick, so the two have to agree about whether cooking is
+	 * possible. It says nothing about how hungry he is — a companion with raw beef and a furnace prefers
+	 * the steak whenever he eats, not only when the bar is low.
+	 */
+	public boolean canCookNow() {
+		return CobbieConfig.isContainersAllowed() && kitchen() != null;
+	}
+
+	/** The furnace job he could start right now, or null when there is nothing to cook or nowhere to cook it. */
+	public Kitchen kitchen() {
+		if (!(level() instanceof ServerLevel serverLevel)) return null;
+		if (!hunger.carriesOnlyRawFood()) return null;
+
+		String fuelName = furnaceFuelFromBag();
+		if (fuelName == null) return null; // a fire with nothing to burn is not a plan
+
+		String input = rawFoodInBag(serverLevel);
+		if (input == null) return null;
+		ItemStack sample = sampleOf(input);
+		com.rishi.cobbie.station.Cooking.Smelt smelt =
+				com.rishi.cobbie.station.Cooking.smeltOf(serverLevel, sample);
+		if (!smelt.found()) return null;
+
+		BlockPos furnace = findFurnace();
+		if (furnace != null) {
+			return new Kitchen(input, itemId(smelt.result()), furnace, smelt.ticks(), false, 0, "", fuelName);
+		}
+		if (!CobbieConfig.isCraftingAllowed() || !CobbieConfig.permits(ActionVocabulary.PLACE)) return null;
+
+		int carried = countItem(FURNACE_ITEM);
+		BlockPos site = furnaceSiteNear();
+		if (site == null) return null;
+		int stone = 0;
+		String stoneName = "";
+		if (carried < 1) {
+			// The materials are the furnace's own recipe, asked of the planner that would run it, so the
+			// count and the block named in the line a person reads are the recipe's rather than typed here.
+			CraftChain.Plan plan = CraftChain.plan(FURNACE_ITEM, 1,
+					recipeBook(serverLevel, new LinkedHashMap<>()), carriedByItem(), CRAFT_CHAIN_DEPTH);
+			if (!plan.possible() || plan.steps().isEmpty()) return null;
+			CraftChain.Step step = plan.steps().get(0);
+			stone = step.consumes().size();
+			stoneName = sampleOf(step.consumes().get(0)).getHoverName().getString();
+		}
+		return new Kitchen(input, itemId(smelt.result()), site, smelt.ticks(), true, stone, stoneName, fuelName);
+	}
+
+	/** The registry id of the first raw food in his bag, or null. */
+	private String rawFoodInBag(ServerLevel serverLevel) {
+		for (String id : carriedByItem().keySet()) {
+			ItemStack sample = sampleOf(id);
+			if (com.rishi.cobbie.station.Cooking.isRawFood(serverLevel, sample)) return id;
+		}
+		return null;
+	}
+
+	/** The name of the first thing in his bag a furnace would burn, or null — the game's own fuel component. */
+	private String furnaceFuelFromBag() {
+		for (int i = 0; i < inventory.getContainerSize(); i++) {
+			ItemStack stack = inventory.getItem(i);
+			if (stack.isEmpty() || !com.rishi.cobbie.station.Containers.isFuel(stack)) continue;
+			return stack.copyWithCount(1).getHoverName().getString();
+		}
+		return null;
+	}
+
+	/**
+	 * A square where a furnace could stand, inside the radius the hazard guard already protects.
+	 *
+	 * <p>He builds a furnace at home, not out in the world: the rule is the guard's own {@link
+	 * com.rishi.cobbie.safety.Hazards#RADIUS} from the owner, their respawn point or a place they named.
+	 * The square itself has to pass the same placement check the place step will run, and there has to be
+	 * somewhere to stand to place it — otherwise the plan would be a promise made before its own check.
+	 */
+	public BlockPos furnaceSiteNear() {
+		if (!(level() instanceof ServerLevel serverLevel)) return null;
+		List<com.rishi.cobbie.safety.Hazards.Protected> anchors = com.rishi.cobbie.safety.Hazards.anchors(this);
+		if (anchors.isEmpty()) return null;
+		BlockPos feet = this.blockPosition();
+		for (BlockPos site : BlockPos.betweenClosed(feet.offset(-3, -1, -3), feet.offset(3, 1, 3))) {
+			if (!com.rishi.cobbie.safety.Hazards.within(anchors, site, com.rishi.cobbie.safety.Hazards.RADIUS)) continue;
+			if (placementRefusal(FURNACE_ITEM, site) != null) continue;
+			if (this.blockPosition().distSqr(site) > reachSquared() && standingSpotNear(site) == null) continue;
+			return site.immutable();
+		}
+		return null;
 	}
 
 	/** A farm animal is "kept" when somebody's fence, gate or wall stands within the hunting radius of it. */
@@ -6878,6 +8222,27 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	}
 
 	/**
+	 * The nearest hostile whose own AI has chosen the owner — the game's answer to "something is coming
+	 * for them", not a distance of his own invention. Used by the warning and by nothing that fights:
+	 * what he does about it is still an opportunity the model chooses.
+	 */
+	public LivingEntity closingOnOwner(double radius) {
+		ServerPlayer owner = owner();
+		if (owner == null || !(level() instanceof ServerLevel)) return null;
+		LivingEntity best = null;
+		double bestDistance = Double.MAX_VALUE;
+		for (LivingEntity e : level().getEntitiesOfClass(LivingEntity.class,
+				new AABB(owner.blockPosition()).inflate(radius),
+				e -> e.isAlive() && e instanceof Enemy && e instanceof Mob mob && mob.getTarget() == owner)) {
+			double distance = e.distanceToSqr(owner);
+			if (distance >= bestDistance) continue;
+			bestDistance = distance;
+			best = e;
+		}
+		return best;
+	}
+
+	/**
 	 * An animal he may take for food, in sight, or null.
 	 *
 	 * <p>The hunting rule's own question, asked of the world: it answers only while {@link #mayHunt()} is
@@ -6947,6 +8312,78 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 			}
 		}
 		return ripe;
+	}
+
+	/** Whether the cooldown and the per-night cap allow another unprompted torch. */
+	public boolean mayLightNow() {
+		if (!(level() instanceof ServerLevel serverLevel)) return false;
+		return nightLight.mayPlace(this.tickCount, NightLight.nightOf(serverLevel));
+	}
+
+	/** A torch is counted when he sets out to place one, so a refused one cannot be retried all night. */
+	public void noteLightChosen() {
+		if (level() instanceof ServerLevel serverLevel) {
+			nightLight.placed(this.tickCount, NightLight.nightOf(serverLevel));
+		}
+	}
+
+	/** A dark square by the owner, the game's reading of it, and the light a torch would bring. */
+	public record DarkSpot(BlockPos at, SpawnLight.Reading now, int torchLight) {}
+
+	/**
+	 * A free, supported square near the owner that the game would spawn a hostile on, and where a torch
+	 * from his own bag would put the block light above the dimension's own spawning ceiling — or null.
+	 *
+	 * <p>Every clause is a game answer or an already-shipped rule: {@link SpawnLight} for the darkness,
+	 * {@link com.rishi.cobbie.safety.Hazards#RADIUS} for the ground the owner cares about, {@link #canPlace}
+	 * for the placement verb's own gate, {@link #canReachPlacement} for the walk to it, and
+	 * {@link #mayLightNow()} for the cooldown and the cap. The only choice made here is "nearest to the
+	 * owner", and it is not a judgement about worth: if there is going to be one torch, that is where it
+	 * is most useful.
+	 */
+	public DarkSpot darkSpotByOwner(int radius) {
+		if (!(level() instanceof ServerLevel serverLevel)) return null;
+		ServerPlayer owner = owner();
+		if (owner == null) return null;
+		if (!mayLightNow()) return null;
+		int torchLight = Blocks.TORCH.defaultBlockState().getLightEmission();
+		List<com.rishi.cobbie.safety.Hazards.Protected> anchors = com.rishi.cobbie.safety.Hazards.anchors(this);
+		BlockPos centre = owner.blockPosition();
+		DarkSpot best = null;
+		double bestDistance = Double.MAX_VALUE;
+		for (BlockPos pos : BlockPos.betweenClosed(centre.offset(-radius, -2, -radius),
+				centre.offset(radius, 2, radius))) {
+			BlockPos at = pos.immutable();
+			if (!serverLevel.isLoaded(at)) continue;
+			// Inside the radius the fire and tidying guards already keep around the owner's things.
+			if (!com.rishi.cobbie.safety.Hazards.within(anchors, at, com.rishi.cobbie.safety.Hazards.RADIUS)) continue;
+			SpawnLight.Reading now = SpawnLight.read(serverLevel, at);
+			if (!now.canSpawn()) continue;                      // already too light to spawn on: nothing to fix
+			if (torchLight <= now.blockLightLimit()) continue;  // a torch here would not stop a spawn
+			// The torch's own answer to "could I stand here": a floor torch needs something to stand on,
+			// and asking the block is the only way to be sure the click will not simply be refused.
+			if (!Blocks.TORCH.defaultBlockState().canSurvive(serverLevel, at)) continue;
+			if (!canPlace("minecraft:torch", at)) continue;      // the same gate the place verb will apply
+			if (!canReachPlacement(at)) continue;                // and the walk to it, asked before it is queued
+			double distance = centre.distSqr(at);
+			if (distance >= bestDistance) continue;
+			bestDistance = distance;
+			best = new DarkSpot(at, now, torchLight);
+		}
+		return best;
+	}
+
+	/**
+	 * The walk half of the place verb, asked before a placement is offered: close enough to click from
+	 * here, or a standing spot he can reach inside his navigation range.
+	 */
+	public boolean canReachPlacement(BlockPos pos) {
+		if (pos == null) return false;
+		if (this.blockPosition().distSqr(pos) <= reachSquared()) return true;
+		BlockPos stand = standingSpotNear(pos);
+		if (stand == null) return false;
+		double navLimit = Math.max(8, CobbieConfig.getNavigationRange());
+		return this.blockPosition().distSqr(stand) <= navLimit * navLimit;
 	}
 
 	/**

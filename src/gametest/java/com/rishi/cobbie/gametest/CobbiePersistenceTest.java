@@ -132,7 +132,7 @@ public final class CobbiePersistenceTest implements FabricClientGameTest {
             // save-timing race in the fixture, not a defect in him. Eight legs of eight blocks is a walk
             // no save can outlast, where three legs stopped being enough once the suite grew.
             interruptedSave = null;
-            for (int attempt = 1; attempt <= 2 && interruptedSave == null; attempt++) {
+            for (int attempt = 1; attempt <= 3 && interruptedSave == null; attempt++) {
                 // Short legs rather than one long one: each has to be reachable in a normal world or the
                 // plan dies before the write; together they take far longer than a save.
                 String refused = server.computeOnServer(s -> {
@@ -167,17 +167,21 @@ public final class CobbiePersistenceTest implements FabricClientGameTest {
                             + " to interrupt");
                 }
                 interruptedSave = reopened.getWorldSave();
-                boolean survivedTheSave = server.computeOnServer(s -> CobbieTestSupport.cobbie(s).orElseThrow()
-                        .isBusy());
-                if (!survivedTheSave) {
-                    // It finished in the pause after the save request; that save cannot be used.
+                boolean carriedTheMarker = server.computeOnServer(s -> {
+                    CobbieEntity walking = CobbieTestSupport.cobbie(s).orElseThrow();
+                    return WALK_REQUEST.equals(walking.interruptedPlanRequest()) && walking.isBusy();
+                });
+                if (!carriedTheMarker) {
+                    // Busyness alone proves nothing: the walk can end in the pause after the save request,
+                    // the idle tick can clear the marker before the write, and unrelated work can then make
+                    // him busy again. A save that carried nothing cannot test the wake line.
                     interruptedSave = null;
                     CobbieTestSupport.elapsed(server, 40);
                 }
             }
             if (interruptedSave == null) {
-                throw new AssertionError("Two attempts and the project always finished inside the save window,"
-                        + " so a save with work in flight could not be produced");
+                throw new AssertionError("Three attempts and no save came back carrying the project in"
+                        + " flight, so the wake line could not be put to the test");
             }
         }
 

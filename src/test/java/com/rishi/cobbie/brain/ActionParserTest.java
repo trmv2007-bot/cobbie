@@ -57,6 +57,49 @@ class ActionParserTest {
 	}
 
 	@Test
+	void theShapesAllZeroPlaceholderIsNotAPlace() {
+		// 0.103.0's live sessions: after the TNT refusal the reply was "putting a torch down for you" with
+		// light at 0,0,0 — the reply shape's placeholder copied whole. It started a plan that died on its
+		// first tick with "nowhere to stand to build at 0 0 0", and the failure asked the model for another.
+		ActionPlan plan = ActionParser.parse("{\"answer\":\"putting a torch down for you\",\"doing\":true,"
+				+ "\"actions\":[{\"action\":\"light\",\"target\":\"torch\",\"x\":0,\"y\":0,\"z\":0}]}");
+
+		assertFalse(plan.hasWorldAction(), "a place of 0,0,0 must never reach the world");
+		assertTrue(plan.askedWhere(), "the owner is the one who can say where, so the plan must ask");
+		assertTrue(plan.problems().stream().anyMatch(p -> p.contains("placeholder")),
+				"the problem must name the placeholder rather than call it a wrong target: " + plan.problems());
+	}
+
+	@Test
+	void aRealPositionMayHoldZeros() {
+		// 0,64,0 is a legal place. Only all three at once, copied from the shape, is no position at all.
+		ActionPlan plan = ActionParser.parse("{\"answer\":\"ok\",\"actions\":[{\"action\":\"mine\","
+				+ "\"target\":\"\",\"x\":0,\"y\":64,\"z\":0}]}");
+
+		assertTrue(plan.hasWorldAction());
+		assertFalse(plan.askedWhere());
+		assertEquals(64, plan.actions().get(0).y());
+	}
+
+	@Test
+	void aPlaceTheOwnerNeverGaveIsNotGuessedForAVerbsOwnOrigin() {
+		// Every position verb that reaches the world carries a place or does not run; the ones whose zero
+		// has a documented meaning are not position verbs at all and keep working.
+		for (String verb : List.of("walk-to", "mine", "place", "light", "take", "put", "smelt", "write")) {
+			String target = verb.equals("place") || verb.equals("smelt") || verb.equals("take")
+					|| verb.equals("put") || verb.equals("write") ? "\"target\":\"stone\"," : "\"target\":\"\",";
+			ActionPlan plan = ActionParser.parse("{\"answer\":\"ok\",\"actions\":[{\"action\":\"" + verb
+					+ "\"," + target + "\"x\":0,\"y\":0,\"z\":0}]}");
+			assertFalse(plan.hasWorldAction(), verb + " ran at 0,0,0: " + plan.problems());
+			assertTrue(plan.askedWhere(), verb + " did not ask where");
+		}
+		ActionPlan useInTheAir = ActionParser.parse("{\"answer\":\"ok\",\"actions\":[{\"action\":\"use\","
+				+ "\"target\":\"bone_meal\",\"x\":0,\"y\":0,\"z\":0}]}");
+		assertTrue(useInTheAir.hasWorldAction(), "use at 0,0,0 means 'in the air' and is documented");
+		assertFalse(useInTheAir.askedWhere());
+	}
+
+	@Test
 	void missingCoordinatesAreRejectedNotDefaulted() {
 		// 0.4.0 turned a coordinate-less "mine" into mining 0,0,0 — bedrock at world origin.
 		ActionPlan plan = ActionParser.parse("{\"answer\":\"hm\",\"actions\":[{\"action\":\"mine\"}]}");

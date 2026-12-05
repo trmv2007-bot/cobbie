@@ -3,7 +3,6 @@ package com.rishi.cobbie.gametest;
 import com.rishi.cobbie.action.ActionIntent;
 import com.rishi.cobbie.action.ActionVocabulary;
 import com.rishi.cobbie.entity.CobbieEntity;
-import com.rishi.cobbie.task.TaskPlan;
 import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext;
@@ -34,7 +33,8 @@ public final class CobbieAlreadyDoneTest implements FabricClientGameTest {
 
     @Override
     public void runTest(ClientGameTestContext context) {
-        try (TestSingleplayerContext world = CobbieTestSupport.createFlatWorld(context,
+        try (CobbieTestSupport.Switches switchesBefore = CobbieTestSupport.Switches.now();
+                TestSingleplayerContext world = CobbieTestSupport.createFlatWorld(context,
                 Difficulty.PEACEFUL, WorldCreationUiState.SelectedGameMode.CREATIVE)) {
             CobbieTestSupport.awaitWorld(context);
             TestServerContext server = world.getServer();
@@ -70,35 +70,29 @@ public final class CobbieAlreadyDoneTest implements FabricClientGameTest {
                         + " was reported as already satisfied; the honest answer is that it cannot be stood in");
             }
 
+            // 0.104.0 moved this ending one step earlier: a destination no body can occupy is refused
+            // before a plan exists, so the owner hears one sentence instead of a job that failed. What this
+            // case is about — the predicate must never call it "already done" — is unchanged and asserted
+            // above; what it adds is that the refusal is the world's own reason, not a completion claim.
             long before = server.computeOnServer(s -> CobbieTestSupport.cobbie(s).orElseThrow().latestPlanId());
             String refusal = server.computeOnServer(s -> CobbieTestSupport.cobbie(s).orElseThrow()
                     .offerPlan("walk into that stone", List.of(new ActionIntent(ActionVocabulary.WALK_TO, "",
                             wall.getX(), wall.getY(), wall.getZ(), ""))));
-            if (refusal != null) {
-                throw new AssertionError("The walk was refused outright instead of being attempted: " + refusal);
+            if (refusal == null) {
+                throw new AssertionError("A walk into solid stone was accepted as a plan; the honest ending is"
+                        + " a refusal that names the destination, and no plan at all");
             }
-            try {
-                server.waitFor(s -> CobbieTestSupport.cobbie(s).map(c -> c.lastPlan() != null
-                        && c.lastPlan().id() > before && c.lastPlan().isFinished()).orElse(false), 400);
-            } catch (Throwable t) {
-                throw new AssertionError("The walk never settled; the last plan is "
-                        + server.computeOnServer(s -> CobbieTestSupport.cobbie(s)
-                        .map(c -> c.lastPlan() == null ? "none" : c.planRecord(c.lastPlan().id()))
-                        .orElse("no companion")), t);
+            if (!refusal.contains("cannot stand there")) {
+                throw new AssertionError("The walk was refused for some other reason than the destination: "
+                        + refusal);
             }
-            TaskPlan walked = server.computeOnServer(s -> CobbieTestSupport.cobbie(s).orElseThrow().lastPlan());
-            if (walked == null || walked.id() <= before) {
-                throw new AssertionError("The walk produced no plan, so nothing was tested");
+            int plans = server.computeOnServer(s -> CobbieTestSupport.cobbie(s).orElseThrow().plansSince(before));
+            if (plans != 0) {
+                throw new AssertionError("The walk into solid stone was refused and still " + plans
+                        + " plan(s) appeared: " + refusal);
             }
-            if (walked.status() == TaskPlan.Status.COMPLETED) {
-                throw new AssertionError("A walk into solid stone completed: " + walked.report());
-            }
-            if (!walked.report().contains("cannot stand there")) {
-                throw new AssertionError("The walk failed for some other reason than the destination: "
-                        + walked.report());
-            }
-            System.out.println("[already-done] walk into solid stone: " + walked.status() + " — \""
-                    + walked.report() + "\"");
+            System.out.println("[already-done] walk into solid stone: refused before a plan — \""
+                    + refusal + "\"");
 
             // --- 2. A verb with no satisfaction predicate is never reported satisfied. ---
             // Judged on the predicate directly, without a plan, so the rule holds even for kinds no current verb

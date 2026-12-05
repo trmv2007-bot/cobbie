@@ -60,6 +60,34 @@ class ImperativesTest {
 	}
 
 	@Test
+	void bringingSomethingIsOneCommandWithACount() {
+		Imperatives.Hit iron = Imperatives.match("bring me 16 iron");
+		assertNotNull(iron);
+		assertEquals("fetch", iron.verb());
+		assertEquals("iron", iron.target());
+		assertEquals("16", iron.data());
+
+		Imperatives.Hit ingots = Imperatives.match("cobbie fetch 5 iron ingots");
+		assertNotNull(ingots);
+		assertEquals("fetch", ingots.verb());
+		assertEquals("iron_ingot", ingots.target());
+		assertEquals("5", ingots.data());
+
+		Imperatives.Hit one = Imperatives.match("get me a bucket");
+		assertNotNull(one);
+		assertEquals("fetch", one.verb());
+		assertEquals("bucket", one.target());
+		assertEquals("1", one.data());
+	}
+
+	@Test
+	void askingToBeLetOutIsNotAFetch() {
+		assertNull(Imperatives.match("get me out of here"));
+		assertNull(Imperatives.match("bring it"));
+		assertNull(Imperatives.match("bring me something"));
+	}
+
+	@Test
 	void normalConversationIsNotHijacked() {
 		assertNull(Imperatives.match("how are you doing today, friend"));
 		assertNull(Imperatives.match("that was a really fun adventure we had together yesterday"));

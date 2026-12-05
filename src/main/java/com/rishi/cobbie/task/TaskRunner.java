@@ -4,6 +4,7 @@ import com.rishi.cobbie.action.ActionEvidence;
 import com.rishi.cobbie.action.ActionIntent;
 import com.rishi.cobbie.action.ActionOutcome;
 import com.rishi.cobbie.action.ActionVocabulary;
+import com.rishi.cobbie.metrics.Metrics;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -67,6 +68,26 @@ public final class TaskRunner {
 		 * there is no honest substitute and the plan should stop and say what changed.
 		 */
 		default ActionIntent replan(ActionIntent broken, StepCheck why) {
+			return null;
+		}
+
+		/**
+		 * Why the first piece of real work in a plan cannot start, in the owner's words, or null when it
+		 * can.
+		 *
+		 * <p>Asked once, before the plan exists. A step that cannot start is not a job that failed — it is
+		 * a job nobody could have begun, and 0.103.0's sessions were full of them: after the TNT guard
+		 * refused, the chat pipeline turned the model's reply into a plan at a place with no room to stand,
+		 * which existed for one tick, failed, reported, and asked the model again for a follow-up that
+		 * failed too. The owner read a promise, a failure and a reason nobody could act on. A refusal here
+		 * is one sentence, no plan id, and no report to answer.
+		 *
+		 * <p>Only the first step that asks anything of the world is checked, and the check stops there: a
+		 * later step may depend on an earlier one having done its work ("put a torch on the wall I am about
+		 * to build"), and a gate that refuses that is worse than a plan that fails at step two with a
+		 * report. A default of null keeps every executor that cannot answer the question exactly as it was.
+		 */
+		default String cannotStart(ActionIntent intent) {
 			return null;
 		}
 	}
@@ -148,6 +169,8 @@ public final class TaskRunner {
 	private TaskPlan suspended;
 	private String pendingReport;
 	private boolean reported;
+	/** Whether the plan that just ended has already been written to the recorder. */
+	private boolean endRecorded;
 
 	public TaskRunner(Executor executor, int maxSteps, int maxRetriesPerStep, long durationMillis) {
 		this.executor = executor;
@@ -195,7 +218,17 @@ public final class TaskRunner {
 			accepted.add(intent);
 		}
 		if (accepted.isEmpty()) {
-			return "no valid steps (" + String.join("; ", rejected) + ")";
+			String why = "no valid steps (" + String.join("; ", rejected) + ")";
+			Metrics.planRefused(request, why);
+			return why;
+		}
+
+		// The first real step decides whether this plan may exist at all. Not created, not counted,
+		// not reported: a plan that was never possible is a refusal, and the caller has the sentence.
+		String cannotStart = firstStepRefusal(accepted);
+		if (cannotStart != null) {
+			Metrics.planRefused(request, cannotStart);
+			return cannotStart;
 		}
 
 		TaskPlan candidate = new TaskPlan(summarise(request), accepted, maxRetriesPerStep, durationMillis);
@@ -238,8 +271,26 @@ public final class TaskRunner {
 			accepted.add(intent);
 		}
 		if (accepted.isEmpty()) return "nothing I can add to what I am doing";
+		String cannotStart = firstStepRefusal(accepted);
+		if (cannotStart != null) return cannotStart;   // an addition is not a plan: the caller says why
 		int added = plan.addPending(accepted);
 		plan.note("added " + added + " step(s) from \"" + request + "\"");
+		return null;
+	}
+
+	/**
+	 * The first step that asks something of the world, and what the executor says about it.
+	 *
+	 * <p>Talk costs nothing and cannot fail, so a leading {@code answer} or {@code chat} is skipped and
+	 * the first step that needs the world is the one judged — which is the step that decides whether the
+	 * instruction can begin. The scan stops at the first such step, for the reason in
+	 * {@link Executor#cannotStart}.
+	 */
+	private String firstStepRefusal(List<ActionIntent> intents) {
+		for (ActionIntent intent : intents) {
+			if (intent == null || !ActionVocabulary.provesWorld(intent.action())) continue;
+			return executor.cannotStart(intent);
+		}
 		return null;
 	}
 
@@ -260,6 +311,8 @@ public final class TaskRunner {
 		this.plan = next;
 		this.pendingReport = null;
 		this.reported = false;
+		this.endRecorded = false;
+		Metrics.planStarted(next.id(), next.request(), next.steps().size());
 		skipWhatTheWorldAlreadyDid(next);
 	}
 
@@ -566,6 +619,12 @@ public final class TaskRunner {
 	private void queueReport() {
 		if (plan != null) {
 			this.pendingReport = plan.report();
+			// The one place every terminal path passes through, so a reader of the session gets one line
+			// per plan with the ending the runner itself chose rather than a count of intents.
+			if (!endRecorded && plan.isFinished()) {
+				endRecorded = true;
+				Metrics.planEnded(plan.id(), plan.request(), plan.status().name(), plan.report());
+			}
 		}
 	}
 
@@ -597,7 +656,31 @@ public final class TaskRunner {
 		return plan;
 	}
 
-	/** Cancel active and waiting work. A finished plan can still have a parked job behind it. */
+	/**
+	 * Drop the plan in flight and nothing else: the waiting queue and the parked job are left as they
+	 * are, and only the active plan ends. This is the ending for work he chose himself and no longer
+	 * wants — the separation return uses it — as opposed to {@link #cancel}, which is "stop", typed by
+	 * an owner, and clears everything behind it.
+	 *
+	 * @return false when there was nothing running to drop
+	 */
+	public boolean abandon(String reason) {
+		if (plan == null || plan.isFinished()) return false;
+		TaskStep running = plan.running();
+		if (running != null) {
+			running.markFailed("abandoned");
+			executor.interrupt();
+		}
+		for (TaskStep s : plan.steps()) {
+			if (s.isPending()) s.markSkipped();
+		}
+		plan.setStatus(TaskPlan.Status.CANCELLED);
+		plan.note(reason == null || reason.isBlank() ? "abandoned" : reason);
+		queueReport();
+		return true;
+	}
+
+	/** Cancel the active plan. Returns false when there was nothing to cancel. */
 	public boolean cancel(String reason) {
 		boolean hadWork = (plan != null && !plan.isFinished())
 				|| !queued.isEmpty() || !urgent.isEmpty() || suspended != null;

@@ -7,6 +7,7 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.Container;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.block.AbstractFurnaceBlock;
 import net.minecraft.world.level.block.ChestBlock;
 import net.minecraft.world.level.block.entity.AbstractFurnaceBlockEntity;
 import net.minecraft.world.level.block.entity.BarrelBlockEntity;
@@ -208,5 +209,18 @@ public final class Containers {
 	/** Fuel for a furnace, judged by the component the game itself reads. */
 	public static boolean isFuel(ItemStack stack) {
 		return stack != null && !stack.isEmpty() && stack.has(DataComponents.COOKING_FUEL);
+	}
+
+	/**
+	 * Whether the furnace at this square is burning, straight off the blockstate the block entity sets.
+	 *
+	 * <p>This is the question the fuel slot cannot answer: the game consumes the coal into burn time the
+	 * moment the furnace lights, so an empty fuel slot beside a lit furnace is a furnace with a fire in it
+	 * and no coal waiting — not a cold one.
+	 */
+	public static boolean isLit(ServerLevel level, BlockPos pos) {
+		if (level == null || pos == null) return false;
+		BlockState state = level.getBlockState(pos);
+		return state.getBlock() instanceof AbstractFurnaceBlock && state.getValue(AbstractFurnaceBlock.LIT);
 	}
 }

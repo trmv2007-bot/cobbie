@@ -71,11 +71,12 @@ public final class CobbieBreedTest implements FabricClientGameTest {
                 for (int i = 1; i < cows.size(); i++) cows.get(i).discard();
                 return null;
             });
+            // The pair is the verb's station since 0.105.0: one grown cow is a pair that is not there,
+            // so the sentence comes before the plan instead of one tick after it.
             String one = breed(server, "cow");
-            if (one != null) throw new AssertionError("breed refused outright: " + one);
-            CobbieTestSupport.awaitPlanSettled(server, 600);
-            if (!reportSays(server, "need two")) {
-                throw new AssertionError("Breeding with one cow did not say so: " + lastReport(server));
+            if (one == null) throw new AssertionError("Breeding with one cow was born as a plan");
+            if (!one.toLowerCase(java.util.Locale.ROOT).contains("need two")) {
+                throw new AssertionError("Breeding with one cow did not say so: " + one);
             }
 
             // 3. Two adults and wheat: a calf, and the wheat is spent.

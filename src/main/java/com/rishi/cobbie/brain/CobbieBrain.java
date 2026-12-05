@@ -317,13 +317,14 @@ public final class CobbieBrain {
 			// enforced here instead: one repair call, and only on the failing path.
 			// -Dcobbie.repair=off turns it off, so the before and after can be measured under the
 			// same build flags instead of comparing today's run with yesterday's.
-			// The declaration is the trigger now; the phrase list only covers a reply that did not
-			// declare. The second model's objection to this feature was that a regex can turn a missing
-			// action into an unintended one — so the promise is something the model states about its own
-			// reply, and the regex is a fallback for older replies rather than the mechanism.
-			Boolean declared = plan.declaredAction();
-			boolean promised = declared != null ? declared : promisesAnAction(plan.answer());
-			if (REPAIR_ENABLED && !plan.hasWorldAction() && promised) {
+			// The declaration can add a promise the phrase list would miss; it cannot remove one. A
+			// reply that says "On it." while declaring doing=false is still a promise to the player,
+			// and 0.100.0's full suite caught exactly that shape on the zoom ask: a sentence spoken,
+			// no action, no repair. The second model's objection to a regex was that it can turn a
+			// missing action into an unintended one — so the repair is still one call, and only when
+			// the reply both has no action and claims one.
+			boolean promised = promisedAnAction(plan);
+			if (REPAIR_ENABLED && !plan.hasWorldAction() && promised && !plan.askedWhere()) {
 				repair(sender, body, speakerId, name, text, plan, system, turns, user, server);
 				return;
 			}
@@ -369,6 +370,20 @@ public final class CobbieBrain {
 	}
 
 	/**
+	 * Whether a reply claims an action, judged from the plan rather than the sentence alone.
+	 *
+	 * <p>The model may declare whether it is doing something; that declaration can add a promise the
+	 * phrase list would miss ("consider it done"), but it can never remove one. The player reads the
+	 * sentence, not the flag, so a reply that says "On it." and declares {@code doing=false} is still a
+	 * promise — this is exactly the 0.100.0 full-suite failure: "cobbie zoom my map out with paper"
+	 * answered "On it." with no action and no repair, and the narration gate caught it.
+	 */
+	public static boolean promisedAnAction(ActionParser.ActionPlan plan) {
+		return plan != null
+				&& (Boolean.TRUE.equals(plan.declaredAction()) || promisesAnAction(plan.answer()));
+	}
+
+	/**
 	 * Ask once for the actions behind the sentence he already sent.
 	 *
 	 * <p>The second reply is parsed the same way as the first. If it carries actions, that plan is
@@ -402,11 +417,13 @@ public final class CobbieBrain {
 							deliver(sender, body, speakerId, name, said,
 									new ActionParser.ActionPlan(original.answer(), repaired.actions(), List.of()));
 						} else {
-							// He said he was doing something and no step came of it, twice. Delivering the claim
-							// unchanged is the silence this project exists to avoid, so he says what happened.
-							deliver(sender, body, speakerId, name, said, original);
-							sender.sendSystemMessage(cobbieSays(body,
-									"I could not turn that into a step — ask me again and I will try."));
+							// He said he was doing something and no step came of it, twice. The promise itself
+							// is the failure this repair exists to catch, so it is replaced rather than spoken:
+							// the player reads what happened, and the sentence carries no claim about an action
+							// (no "i will", no "-ing") for the narration gate to count as a broken promise.
+							deliver(sender, body, speakerId, name, said, new ActionParser.ActionPlan(
+									"i couldn't turn that into a step — tell me again in different words",
+									List.of(), List.of()));
 						}
 					});
 				}).exceptionally(ex -> {
@@ -443,7 +460,16 @@ public final class CobbieBrain {
 		return null;
 	}
 
-/** Runs on the server thread: speak, offer the plan, store the turn. */
+/**
+	 * The one line he says when a reply named work and no place to do it.
+	 *
+	 * <p>Not a question the model is asked again: the model already failed to turn the owner's "here"
+	 * into a position, and asking it a second time is how 0.103.0 spent a round trip to invent the
+	 * same origin. The owner is the only one who can say where, so the owner is asked, once.
+	 */
+	static final String ASK_WHERE = "where exactly? tell me a spot and i'll do it there — i won't guess one";
+
+	/** Runs on the server thread: offer the work, speak one line that matches what happened, store the turn. */
 	private static void deliver(ServerPlayer player, CobbieEntity body, UUID speakerId, String speakerName,
 			String said, ActionParser.ActionPlan plan) {
 		if (player.isRemoved()) return;
@@ -454,28 +480,63 @@ public final class CobbieBrain {
 		// thing he is doing and starts it; the step-by-step narration and the closing line come from
 		// the body as the work actually happens. Announcing the whole plan first is what left the
 		// player staring at a wall of text and then several seconds of silence.
+		//
+		// The line is chosen after the work is offered, not before: a plan that cannot start is not
+		// "on it", and speaking the promise over the refusal is the two-message shape 0.103.0's live
+		// sessions were full of — "putting a torch down for you", then "partly done", then a reason.
 		boolean acting = plan.hasWorldAction();
 		String spoken = acting ? Narrator.firstSentence(plan.answer()) : plan.answer();
 		if (spoken == null || spoken.isBlank()) spoken = plan.answer();
-		player.sendSystemMessage(cobbieSays(said_by, spoken));
+		if (!acting && plan.askedWhere()) spoken = ASK_WHERE;
 		UUID ownerId = said_by.getOwner();
-		if (ownerId != null && !ownerId.equals(speakerId)) {
-			ServerPlayer owner = said_by.owner();
-			if (owner != null) {
-				owner.sendSystemMessage(cobbieSays(said_by, "(to " + speakerName + ") " + spoken));
-			}
-		}
-		if (acting) {
-			said_by.noteSpokenNow();
-		} else {
-			ActionTiming.resultSpoken(System.currentTimeMillis());
-		}
+
 		if (!plan.problems().isEmpty()) {
 			Cobbie.LOGGER.warn("Cobbie dropped actions from a reply: {}", plan.problems());
 		}
-
 		if (CobbieConfig.isMemoryEnabled()) {
 			CobbieMemory.addTurn(speakerId, said, plan.answer());
+		}
+
+		List<ActionIntent> allowed = new ArrayList<>();
+		List<String> blocked = new ArrayList<>();
+		for (ActionIntent intent : plan.actions()) {
+			if (!ActionVocabulary.isAllowed(intent.action())) {
+				blocked.add(intent.action());
+			} else if (!CobbieConfig.permits(intent.action())) {
+				blocked.add(intent.action() + " (not permitted)");
+			} else {
+				allowed.add(intent);
+			}
+		}
+
+		// Busy? Then this is an addition to the job in hand, not a second queue entry: he keeps
+		// working and folds the new request in, nearest target first.
+		String refusal = null;
+		if (acting && !allowed.isEmpty()) {
+			refusal = body.isBusy() ? body.offerAddition(said, allowed) : body.offerPlan(said, allowed);
+		}
+
+		String first = refusal == null ? spoken : Narrator.spokenRefusal(refusal);
+		player.sendSystemMessage(cobbieSays(said_by, first));
+		if (ownerId != null && !ownerId.equals(speakerId)) {
+			ServerPlayer owner = said_by.owner();
+			if (owner != null) {
+				owner.sendSystemMessage(cobbieSays(said_by, "(to " + speakerName + ") " + first));
+			}
+		}
+		if (acting && refusal == null) {
+			said_by.noteSpokenNow();
+		} else {
+			// Nothing will run for this instruction, so its time ends here rather than at a report
+			// that will never come — and the session's answer count must not read a refusal as silence.
+			ActionTiming.resultSpoken(System.currentTimeMillis());
+			if (refusal != null) {
+				com.rishi.cobbie.metrics.Metrics.answered(said_by.tickCount, "refused: " + refusal);
+				Cobbie.LOGGER.info("Cobbie refused before a plan existed: {} -> {}", said, refusal);
+			}
+		}
+		if (!blocked.isEmpty()) {
+			player.sendSystemMessage(cobbieSays(said_by, "I cannot do: " + String.join(", ", blocked)));
 		}
 
 		// A lookup is not a world action: run it here, off-thread, and answer when the wiki does.
@@ -497,33 +558,8 @@ public final class CobbieBrain {
 			}
 		}
 
-		if (!plan.hasWorldAction()) return;
-
-		List<ActionIntent> allowed = new ArrayList<>();
-		List<String> blocked = new ArrayList<>();
-		for (ActionIntent intent : plan.actions()) {
-			if (!ActionVocabulary.isAllowed(intent.action())) {
-				blocked.add(intent.action());
-			} else if (!CobbieConfig.permits(intent.action())) {
-				blocked.add(intent.action() + " (not permitted)");
-			} else {
-				allowed.add(intent);
-			}
-		}
-		if (!blocked.isEmpty()) {
-			player.sendSystemMessage(cobbieSays(said_by, "I cannot do: " + String.join(", ", blocked)));
-		}
-		if (allowed.isEmpty()) return;
-
-		// Busy? Then this is an addition to the job in hand, not a second queue entry: he keeps
-		// working and folds the new request in, nearest target first.
-		String refusal = body.isBusy()
-				? body.offerAddition(said, allowed)
-				: body.offerPlan(said, allowed);
-		if (refusal != null) {
-			player.sendSystemMessage(cobbieSays(said_by, refusal));
-		} else if (CobbieConfig.isMemoryEnabled() && ownerId != null) {
-			CobbieMemory.setCurrentObjective(ownerId, refusal == null ? said : "");
+		if (refusal == null && acting && CobbieConfig.isMemoryEnabled() && ownerId != null) {
+			CobbieMemory.setCurrentObjective(ownerId, said);
 		}
 	}
 
@@ -603,6 +639,18 @@ public final class CobbieBrain {
 			UUID ownerId = body.getOwner();
 			WorldMemory.learnFromOwner(body, ownerId, statement.subject(), statement.fact(),
 					statement.at(), statement.x(), statement.y(), statement.z());
+			com.rishi.cobbie.metrics.Metrics.preference(statement.subject()
+					+ (statement.fact().isBlank() ? "" : " " + statement.fact()));
+			// A sentence in the small vocabulary of prohibitions is said back as one, because "noted"
+			// over a rule he will actually follow is the only place the owner learns which it was.
+			com.rishi.cobbie.opportunity.OwnerVeto.Veto veto =
+					com.rishi.cobbie.opportunity.OwnerVeto.parse(statement.subject() + " "
+							+ statement.fact());
+			if (veto != null) {
+				sender.sendSystemMessage(cobbieSays(body, "noted — I will not " + veto.family()
+						+ (veto.target().isEmpty() ? "" : " " + veto.target()) + " unless you tell me to"));
+				return;
+			}
 			sender.sendSystemMessage(cobbieSays(body, statement.at()
 					? "noted where " + statement.subject() + " is"
 					: "noted: " + statement.subject()
@@ -672,6 +720,13 @@ public final class CobbieBrain {
 				body.say("staying here");
 			}
 			case "collect" -> body.enqueue(new ActionIntent(ActionVocabulary.COLLECT, "", 0, 0, 0, ""));
+			case "fetch" -> {
+				// Urgent: "bring me 16 iron" is for now, not a job queued behind a project. One step,
+				// and the count is checked against the owner's own bag before it is claimed.
+				String refusal = body.offerUrgentPlan("bring " + hit.target(),
+						List.of(new ActionIntent(ActionVocabulary.FETCH, hit.target(), 0, 0, 0, hit.data())));
+				if (refusal != null) sender.sendSystemMessage(cobbieSays(body, refusal));
+			}
 			case "bag" -> sender.sendSystemMessage(cobbieSays(body, "I am carrying: " + body.describeInventory()));
 			case "drop" -> {
 				// Urgent: whatever he was doing is parked and resumes afterwards, not thrown away.
@@ -843,7 +898,11 @@ public final class CobbieBrain {
 			final ActionParser.ActionPlan plan = ActionParser.parse(result.content());
 			server.execute(() -> {
 				if (cobbie.isRemoved()) return;
-				listener.sendSystemMessage(cobbieSays(cobbie, shorten(plan.answer(), 300)));
+				// A follow-up is his own reaction to a result, and 0.103.0 turned those reactions into
+				// plans that were already doomed — the refusal was over, and a new plan began failing on
+				// its first tick, which reported back and asked again. The work is offered first: when
+				// the world says it cannot start, the sentence the owner hears is the reason, not the
+				// promise, and no plan id is minted for work that never began.
 				if (plan.hasWorldAction() && !cobbie.isBusy()) {
 					List<ActionIntent> allowed = new ArrayList<>();
 					for (ActionIntent intent : plan.actions()) {
@@ -851,8 +910,16 @@ public final class CobbieBrain {
 							allowed.add(intent);
 						}
 					}
-					if (!allowed.isEmpty()) cobbie.offerPlan("follow-up after results", allowed);
+					String refusal = allowed.isEmpty() ? null
+							: cobbie.offerPlan("follow-up after results", allowed);
+					listener.sendSystemMessage(cobbieSays(cobbie, shorten(refusal == null
+							? plan.answer() : Narrator.spokenRefusal(refusal), 300)));
+					return;
 				}
+				// A reply with nowhere to work: the owner asked nothing, so there is no place for them
+				// to answer — say what he will not guess and leave it there.
+				listener.sendSystemMessage(cobbieSays(cobbie,
+						shorten(plan.askedWhere() ? ASK_WHERE : plan.answer(), 300)));
 			});
 		}).exceptionally(ex -> {
 			inFlight.decrementAndGet();

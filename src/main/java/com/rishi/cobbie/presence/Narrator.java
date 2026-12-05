@@ -30,6 +30,10 @@ public final class Narrator {
 	/** How much of a failure reason is worth repeating. */
 	private static final int MAX_REASON = 60;
 
+	/** A registry id in a sentence: the namespace is noise to the owner, the name is not. */
+	private static final java.util.regex.Pattern NAMESPACE =
+			java.util.regex.Pattern.compile("\\b([a-z0-9_.-]+):([a-z0-9_./-]+)");
+
 	/** A position, in the several shapes the game and the planner print one in. */
 	private static final java.util.regex.Pattern COORDS =
 			java.util.regex.Pattern.compile("-?\\d+\\s+-?\\d+(\\s+-?\\d+)?|\\bat\\s+-?\\d|\\[\\s*-?\\d+.*?]");
@@ -103,6 +107,7 @@ public final class Narrator {
 			case ActionVocabulary.CRAFT -> what == null ? "making something" : "making " + article(what) + what;
 			case ActionVocabulary.SMELT -> what == null ? "getting the furnace going" : "cooking that " + what;
 			case ActionVocabulary.TAKE -> what == null ? "having a look in there" : "getting the " + what;
+			case ActionVocabulary.FETCH -> what == null ? "getting you that" : "going for the " + what;
 			case ActionVocabulary.PUT -> what == null ? "putting this away" : "putting the " + what + " away";
 			default -> null;
 		};
@@ -125,6 +130,9 @@ public final class Narrator {
 				case ActionVocabulary.CRAFT -> "made it";
 				case ActionVocabulary.SMELT -> "that's cooked";
 				case ActionVocabulary.TAKE -> "got it";
+				// The count is the only thing worth saying, and it is said in the job's closing line —
+				// two lines about one errand is the chattiness this class exists to stop.
+				case ActionVocabulary.FETCH -> null;
 				case ActionVocabulary.PUT -> "put away";
 				case ActionVocabulary.FOLLOW, ActionVocabulary.STAY, ActionVocabulary.WAVE,
 						ActionVocabulary.EXPLORE -> null;
@@ -144,6 +152,7 @@ public final class Narrator {
 			case ActionVocabulary.CRAFT -> "couldn't make that" + why;
 			case ActionVocabulary.SMELT -> "couldn't get that cooked" + why;
 			case ActionVocabulary.TAKE -> "couldn't take that" + why;
+			case ActionVocabulary.FETCH -> "couldn't bring you that" + why;
 			case ActionVocabulary.PUT -> "couldn't put that away" + why;
 			default -> "that didn't work" + why;
 		};
@@ -171,6 +180,7 @@ public final class Narrator {
 			case ActionVocabulary.CRAFT -> "making";
 			case ActionVocabulary.SMELT -> "cooking";
 			case ActionVocabulary.TAKE -> "taking";
+			case ActionVocabulary.FETCH -> "fetching";
 			case ActionVocabulary.PUT -> "storing";
 			case ActionVocabulary.CHAT -> "talking";
 			case ActionVocabulary.LOOKUP -> "looking something up";
@@ -184,6 +194,8 @@ public final class Narrator {
 	/** The one line that closes a job. */
 	public static String jobLine(TaskPlan plan) {
 		if (plan == null) return null;
+		String errand = singleFetchLine(plan);
+		if (errand != null) return errand;
 		int done = 0;
 		int failed = 0;
 		for (TaskStep step : plan.steps()) {
@@ -212,6 +224,21 @@ public final class Narrator {
 			}
 			default -> "done";
 		};
+	}
+
+	/**
+	 * A job that is one fetch says its own sentence: "brought you 16 iron ingot", or how short it was.
+	 *
+	 * <p>The generic endings count steps — "all done", "partly done — 1 I couldn't manage" — and the one
+	 * thing the owner is waiting to hear after "bring me 16" is the number. The step's own result is that
+	 * number, written when the transfer was read back off both bags.
+	 */
+	private static String singleFetchLine(TaskPlan plan) {
+		if (plan.steps().size() != 1) return null;
+		TaskStep only = plan.steps().get(0);
+		if (!ActionVocabulary.FETCH.equals(only.intent().action())) return null;
+		String line = only.result();
+		return line == null || line.isBlank() ? null : line;
 	}
 
 	/** Why the job failed, scrubbed and clamped like any other spoken reason, or null when none says. */
@@ -287,7 +314,21 @@ public final class Narrator {
 		return s.isBlank() ? null : s;
 	}
 
-	/** Strip positions and JSON debris, collapse whitespace, clamp the length. */
+	/**
+	 * A refusal as the owner should hear it: no position, no registry id, lower case, one line.
+	 *
+	 * <p>The executor's sentences are written for the report as well as for the chat, so they carry
+	 * coordinates and ids ("nothing to support a block at 3 -60 2", "I have no minecraft:torch with me").
+	 * A spoken line carries neither: the owner is looking at the place, and the game's id for a torch is
+	 * not the word they used. This is the same scrub every other spoken line gets, plus the lower case
+	 * his voice already uses.
+	 */
+	public static String spokenRefusal(String line) {
+		String s = scrub(line);
+		return s == null ? null : s.toLowerCase(Locale.ROOT);
+	}
+
+	/** Strip positions, registry ids and JSON debris, collapse whitespace, clamp the length. */
 	static String scrub(String line) {
 		if (line == null) return null;
 		String v = COORDS.matcher(line).replaceAll("");
@@ -296,6 +337,8 @@ public final class Narrator {
 		// Removing a position leaves its preposition behind: "heading over to" -> "heading over".
 		v = v.replaceAll("(?i)\\s+(to|at|in|on|near|by|from|around|towards?)$", "").trim();
 		if (v.isEmpty()) return null;
+		// "minecraft:torch" is the game's name for it, not his: no spoken line carries a namespace.
+		v = NAMESPACE.matcher(v).replaceAll("$2");
 		if (v.length() > MAX_LINE) {
 			int cut = v.lastIndexOf(' ', MAX_LINE);
 			v = v.substring(0, cut > 20 ? cut : MAX_LINE).trim();

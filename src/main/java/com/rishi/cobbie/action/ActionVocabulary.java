@@ -38,6 +38,12 @@ public final class ActionVocabulary {
 	public static final String CRAFT = "craft";
 	public static final String SMELT = "smelt";
 	public static final String TAKE = "take";
+	/**
+	 * Go to a container he remembers (or can see), take a thing out of it, and put it in the owner's hands.
+	 * One verb because it is one errand: a plan of walk-take-walk-give would let the middle of it fail and
+	 * still report a delivery, and the count he owes the owner is the whole claim.
+	 */
+	public static final String FETCH = "fetch";
 	public static final String PUT = "put";
 	public static final String USE = "use";
 	public static final String REPAIR = "repair";
@@ -62,7 +68,7 @@ public final class ActionVocabulary {
 	public static final String WAIT = "wait";
 
 	private static final Set<String> ALLOWED = new LinkedHashSet<>(List.of(
-			ANSWER, CHAT, FOLLOW, STAY, WAVE, WALK_TO, MINE, PLACE, WRITE, ATTACK, COLLECT, EXPLORE, LIGHT, GIVE, DROP, EQUIP, CRAFT, SMELT, TAKE, PUT, USE, REPAIR, DYE, ENCHANT, ANVIL, BOARD, DRIVE, STOP_VEHICLE, DISMOUNT, BREW, SMITH, GRIND, WEAVE, MAP, FARM, BREED, TRADE, REMEMBER, LOOKUP, WAIT));
+			ANSWER, CHAT, FOLLOW, STAY, WAVE, WALK_TO, MINE, PLACE, WRITE, ATTACK, COLLECT, EXPLORE, LIGHT, GIVE, DROP, EQUIP, CRAFT, SMELT, TAKE, FETCH, PUT, USE, REPAIR, DYE, ENCHANT, ANVIL, BOARD, DRIVE, STOP_VEHICLE, DISMOUNT, BREW, SMITH, GRIND, WEAVE, MAP, FARM, BREED, TRADE, REMEMBER, LOOKUP, WAIT));
 
 	/** Actions that are meaningless without an explicit target position. */
 	private static final Set<String> NEEDS_POSITION = Set.of(WALK_TO, MINE, PLACE, WRITE, LIGHT, TAKE, PUT, SMELT, DRIVE);
@@ -74,16 +80,20 @@ public final class ActionVocabulary {
 		return action != null && BRAIN_SIDE.contains(action.toLowerCase(Locale.ROOT));
 	}
 
-	/** Actions that change the world and therefore need verification afterwards. */
+	/**
+	 * Actions that change the world and therefore need verification afterwards. {@code board} is one of
+	 * them: being carried by a boat is a fact about his body in the world, and a chat reply whose only
+	 * action was boarding used to be read as talk and never reach the plan gate at all.
+	 */
 	private static final Set<String> WORLD_CHANGING =
-			Set.of(MINE, PLACE, WRITE, ATTACK, COLLECT, LIGHT, GIVE, DROP, EQUIP, CRAFT, SMELT, TAKE, PUT, USE,
-					REPAIR, DYE, ENCHANT, ANVIL, DRIVE, STOP_VEHICLE, DISMOUNT, BREW, SMITH, GRIND, WEAVE, MAP, FARM, BREED, TRADE);
+			Set.of(MINE, PLACE, WRITE, ATTACK, COLLECT, LIGHT, GIVE, DROP, EQUIP, CRAFT, SMELT, TAKE, FETCH, PUT, USE,
+					REPAIR, DYE, ENCHANT, ANVIL, DRIVE, STOP_VEHICLE, DISMOUNT, BREW, SMITH, GRIND, WEAVE, MAP, FARM, BREED, TRADE, BOARD);
 
 	/**
 	 * The verbs that claim nothing about the world: he spoke, waved, is following, is waiting, or the brain
 	 * answered. There is no fact for these to disagree with, so there is nothing to read back.
 	 *
-	 * <p>Everything else — the 31 that change or read the world, {@code walk-to} and {@code board} included,
+	 * <p>Everything else — the 32 that change or read the world, {@code walk-to} and {@code board} included,
 	 * because arriving somewhere and being carried are facts about his body in the world — has to be able to
 	 * say what it saw. The list is the exception, so a verb nobody classified falls on the strict side.
 	 */
@@ -139,7 +149,9 @@ public final class ActionVocabulary {
 			case "wear", "put-on", "wield", "hold", "equip-item", "armour", "armor" -> EQUIP;
 			case "make", "craft-item", "crafting", "make-item", "build-item" -> CRAFT;
 			case "smelt", "cook", "smelting", "fire" -> SMELT;
-			case "withdraw", "take-from", "fetch", "remove", "unload-from" -> TAKE;
+			case "withdraw", "take-from", "remove", "unload-from" -> TAKE;
+			// "fetch" was an alias of take; it is its own errand now — take and then bring it to you.
+			case "fetch", "fetch-me", "bring", "bring-me", "get-me", "get-for-me", "fetch-for-me" -> FETCH;
 			case "store", "deposit", "stow", "put-in", "put-away", "box" -> PUT;
 			case "right-click", "rightclick", "interact", "use-item", "plant", "sow", "bonemeal", "till",
 					"activate" -> USE;
@@ -181,6 +193,10 @@ public final class ActionVocabulary {
 			else if (CRAFT.equals(verb)) sb.append(" (needs target = the item to make, e.g. oak_planks)");
 			else if (SMELT.equals(verb)) sb.append(" (needs x,y,z of a furnace and target = the thing to cook)");
 			else if (TAKE.equals(verb)) sb.append(" (needs x,y,z of a container and target = what to take)");
+			else if (FETCH.equals(verb)) {
+				sb.append(" (target = what to bring, in the owner's words, e.g. iron_ingot; data = how many).");
+				sb.append(" I find it in a container I remember or can see, take it, and hand it to you.");
+			}
 			else if (PUT.equals(verb)) sb.append(" (needs x,y,z of a container and target = what to put in)");
 			else if (USE.equals(verb)) {
 				sb.append(" (x,y,z of the block to use, or 0,0,0 to use in the air,");
