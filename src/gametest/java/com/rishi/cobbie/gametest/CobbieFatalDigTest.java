@@ -149,12 +149,14 @@ public final class CobbieFatalDigTest implements FabricClientGameTest {
      */
     private static String dig(TestServerContext server, BlockPos floor) {
         long before = server.computeOnServer(s -> CobbieTestSupport.cobbie(s).orElseThrow().latestPlanId());
-        server.computeOnServer(s -> {
-            CobbieTestSupport.cobbie(s).orElseThrow().offerPlan("break the block under your feet", List.of(
-                    new ActionIntent(ActionVocabulary.MINE, "minecraft:stone", floor.getX(), floor.getY(),
+        String refusal = server.computeOnServer(s -> {
+            return CobbieTestSupport.cobbie(s).orElseThrow().offerPlan("break the block under your feet",
+                    List.of(new ActionIntent(ActionVocabulary.MINE, "minecraft:stone", floor.getX(), floor.getY(),
                             floor.getZ(), "")));
-            return null;
         });
+        // 0.104.0: the dig the guard refuses is refused before a plan exists, so the refusal is the answer
+        // and there is no report to read. A dig the guard allows still runs as a plan, and its report is.
+        if (refusal != null) return refusal;
         try {
             server.waitFor(s -> CobbieTestSupport.cobbie(s)
                     .map(c -> {

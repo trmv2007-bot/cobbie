@@ -98,7 +98,7 @@ public final class CobbieConfigUiTest implements FabricClientGameTest {
             });
             check(afterOllama.equals("http://127.0.0.1:11434"),
                     "the Ollama preset must write its own URL, got: '" + afterOllama + "'");
-            check(ollamaModel.equals("lfm2.5:8b"),
+            check(ollamaModel.equals("SparkLLM/Spark-X2.6-4B:q4_k_m"),
                     "the Ollama preset must write its own model, got: '" + ollamaModel + "'");
 
             Path after = context.takeScreenshot("cobbie_config_preset_applied");

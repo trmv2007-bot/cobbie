@@ -50,7 +50,7 @@ if missing:
 {
   "provider": "ollama",
   "base_url": "http://127.0.0.1:11434/",
-  "model": "lfm2.5:8b",
+  "model": "SparkLLM/Spark-X2.6-4B:q4_k_m",
   "api_key": "",
   "temperature": 0.6,
   "max_tokens": 320,
@@ -119,10 +119,10 @@ Verified on this PC right now (`/api/tags`):
 
 | Model tag | Size | Notes |
 |---|---|---|
-| `lfm2.5:8b` | 4.9 GB | **use this one.** Advertises `tools` + `thinking`, follows the JSON contract, ~2–4 s/reply with thinking switched off |
-| `SparkLLM/Spark-X2.6-4B:q4_k_m` | 3.5 GB | also installed; smaller and faster, a drop-in if the 8B is too slow on your machine |
+| `SparkLLM/Spark-X2.6-4B:q4_k_m` | 3.5 GB | **use this one.** 4.4B Q4_K_M; boots with Minecraft already running (measured: 1.8 GiB free with the model resident). ~1.1 s per decision on the shipped deck, and it picks the threat over the chore. |
+| `lfm2.5:8b` | 4.9 GB | the previous default. ~3× faster per decision (0.3 s) and leaves the system RAM alone, but it takes ~6 GiB of the card; a client can boot beside it only when the desktop is lean (measured: 1.4 GiB free, boots; 0.16.1: 529 MiB, dies on atlases). |
 
-Set it in `config\cobbie.json` → `"model": "lfm2.5:8b"`, then in game:
+Set it in `config\cobbie.json` → `"model": "SparkLLM/Spark-X2.6-4B:q4_k_m"`, then in game:
 ```
 /cobbie test        # probes the server and confirms the exact tag is installed
 /cobbie status

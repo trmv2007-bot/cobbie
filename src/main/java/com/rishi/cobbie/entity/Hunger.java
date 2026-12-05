@@ -26,7 +26,6 @@ import net.minecraft.world.level.storage.ValueOutput;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Collection;
-import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -65,15 +64,14 @@ final class Hunger {
 	 */
 	static final int EAT_AT = 14;
 
+	/** Food-source slot: the main hand, considered before the bag. */
+	private static final int HAND_SLOT = -1;
+
 	/** My policy: below this much health he drinks a healing potion if he is carrying one. */
 	static final float DRINK_AT_HEALTH = 8.0f;
 
 	/** One look at the hand and bag every second, which is the cadence a person eats at. */
 	private static final int POLICY_INTERVAL_TICKS = 20;
-
-	/** Food-source slots: the main hand is considered before the bag, and -2 means no food. */
-	private static final int HAND_SLOT = -1;
-	private static final int NO_FOOD_SLOT = -2;
 
 	/**
 	 * A move longer than this in one tick is a teleport, not walking: the game never moves a player two
@@ -187,20 +185,13 @@ final class Hunger {
 	// ------------------------------------------------------------------
 
 	/**
-	 * He eats prepared food first, choosing the worst by the game's terms: lowest nutrition first.
-	 * Raw food that can become food in a furnace is kept in reserve and is an emergency fallback only
-	 * when no prepared food is available.
+	 * He eats the worst food he carries, in the game's terms: lowest nutrition first.
 	 *
 	 * <p>There is no "is he full" test here on purpose. The game's {@code Consumable.canConsume} answers
 	 * that — ordinary food is refused at a full bar and a golden apple is not — and a second rule beside
 	 * it would be the kind of guess this codebase stopped making. The automatic policy below is what
 	 * keeps him from spending a golden apple at nineteen out of twenty.
 	 */
-	boolean tryEat() {
-		int slot = worstFoodSlot();
-		return slot != NO_FOOD_SLOT && consume(slot);
-	}
-
 	boolean tryEat(String registryId) {
 		if (registryId == null) return false;
 		for (int slot = HAND_SLOT; slot < body.bagSize(); slot++) {
@@ -215,6 +206,11 @@ final class Hunger {
 		return false;
 	}
 
+	boolean tryEat() {
+		int slot = worstFoodSlot();
+		return slot >= 0 && consume(slot);
+	}
+
 	/**
 	 * Whether anything in the bag is food the game would give nutrition for.
 	 *
@@ -224,7 +220,32 @@ final class Hunger {
 	 * added by a mod counts and a rock does not.
 	 */
 	boolean carriesFood() {
-		return worstFoodSlot() != NO_FOOD_SLOT;
+		for (int i = 0; i < body.bagSize(); i++) {
+			if (com.rishi.cobbie.station.Cooking.isFood(body.bagStack(i))) return true;
+		}
+		return false;
+	}
+
+	/**
+	 * Whether the only food he carries is raw food a furnace would make better.
+	 *
+	 * <p>The cooking policy's half of the hunger gate, the mirror of {@link #carriesFood} for hunting: raw
+	 * beef counts as food (so he stops hunting), but it is not the meal it could be. "Raw" is the game's
+	 * answer — the furnace has a recipe that turns it into different food — rather than a list of meats.
+	 *
+	 * @return true only when he carries at least one raw cookable food and nothing that is ready to eat
+	 */
+	boolean carriesOnlyRawFood() {
+		if (!(body.level() instanceof ServerLevel level)) return false;
+		boolean raw = false;
+		for (int i = 0; i < body.bagSize(); i++) {
+			ItemStack stack = body.bagStack(i);
+			FoodProperties food = stack.get(DataComponents.FOOD);
+			if (food == null || food.nutrition() <= 0) continue;
+			if (!com.rishi.cobbie.station.Cooking.isRawFood(level, stack)) return false;
+			raw = true;
+		}
+		return raw;
 	}
 
 	/**
@@ -247,31 +268,22 @@ final class Hunger {
 	private void autoConsume() {
 		if (body.isUsingItem()) return;
 		if (tryDrink()) return;
-		if (foodLevel() > EAT_AT) return;
-		// A viable raw cook chain suppresses only the raw fallback, never a prepared meal. Looking for
-		// prepared food first also avoids a furnace scan on the common path where something ready to eat exists.
-		int prepared = worstFoodSlot(false);
-		if (prepared != NO_FOOD_SLOT) {
-			consume(prepared);
-		} else if (!body.canPrepareRawFood()) {
-			tryEat();
-		}
+		if (foodLevel() <= EAT_AT) tryEat();
 	}
 
 	/**
-	 * Consume one item from the selected hand or bag slot the way a player does.
+	 * Consume one item from a bag slot the way a player does.
 	 *
 	 * <p>{@code ItemStack.use} is the start of the gesture and asks the game whether it is allowed
 	 * ({@code Consumable.canConsume}, which asks {@code Player.canEat} about the food bar, so a full bar
 	 * refuses bread and allows a golden apple). {@code finishUsingItem} is the end of it: nutrition,
 	 * effects, the shrink, and the item's own remainder — a bowl from stew, a bucket from milk — all come
-	 * out of the item's components. Whatever the game leaves in the actor's hand replaces the same real
-	 * hand or bag slot it came from, and anything the game created beside the stack is swept into his bag.
+	 * out of the item's components. Whatever the game leaves in the actor's hand replaces the slot, and
+	 * anything the game created beside the stack (a bowl next to a stack of stew) is swept into his bag.
 	 */
 	private boolean consume(int slot) {
 		if (!(body.level() instanceof ServerLevel level)) return false;
-		boolean fromHand = slot == HAND_SLOT;
-		ItemStack source = fromHand ? body.getMainHandItem() : body.bagStack(slot);
+		ItemStack source = slot == HAND_SLOT ? body.getMainHandItem() : body.bagStack(slot);
 		if (source.isEmpty()) return false;
 		Actor a = actor(level);
 		if (a == null) return false;
@@ -297,43 +309,50 @@ final class Hunger {
 		} finally {
 			a.setItemInHand(InteractionHand.MAIN_HAND, ItemStack.EMPTY);
 		}
-		ItemStack remaining = after == null ? ItemStack.EMPTY : after.copy();
-		if (fromHand) {
-			body.setItemInHand(InteractionHand.MAIN_HAND, remaining);
+		if (slot == HAND_SLOT) {
+			body.setItemInHand(InteractionHand.MAIN_HAND, after == null ? ItemStack.EMPTY : after.copy());
 		} else {
-			body.setBagStack(slot, remaining);
+			body.setBagStack(slot, after == null ? ItemStack.EMPTY : after.copy());
 		}
 		sweepActorBag(a);
 		return true;
 	}
 
 	private int worstFoodSlot() {
-		int prepared = worstFoodSlot(false);
-		return prepared != NO_FOOD_SLOT ? prepared : worstFoodSlot(true);
-	}
-
-	private int worstFoodSlot(boolean allowRaw) {
-		int best = NO_FOOD_SLOT;
-		int bestNutrition = Integer.MAX_VALUE;
-		float bestSaturation = Float.MAX_VALUE;
-		ServerLevel level = body.level() instanceof ServerLevel server ? server : null;
-		IdentityHashMap<ItemStack, Boolean> seen = new IdentityHashMap<>();
-		// Hand first makes an equal hand/bag tie consume the held stack. Identity de-duplication also
-		// protects callers that deliberately expose one ItemStack through both locations.
-		for (int i = HAND_SLOT; i < body.bagSize(); i++) {
-			ItemStack stack = i == HAND_SLOT ? body.getMainHandItem() : body.bagStack(i);
-			if (stack.isEmpty() || seen.put(stack, Boolean.TRUE) != null) continue;
+		ServerLevel level = body.level() instanceof ServerLevel found ? found : null;
+		int edible = -1;
+		int raw = -1;
+		int edibleNutrition = Integer.MAX_VALUE;
+		float edibleSaturation = Float.MAX_VALUE;
+		int rawNutrition = Integer.MAX_VALUE;
+		float rawSaturation = Float.MAX_VALUE;
+		for (int i = 0; i < body.bagSize(); i++) {
+			ItemStack stack = body.bagStack(i);
+			if (stack.isEmpty()) continue;
 			FoodProperties food = stack.get(DataComponents.FOOD);
 			if (food == null || food.nutrition() <= 0) continue;
-			if (!allowRaw && com.rishi.cobbie.survival.FoodPreparation.isRawFood(level, stack)) continue;
-			if (food.nutrition() < bestNutrition
-					|| (food.nutrition() == bestNutrition && food.saturation() < bestSaturation)) {
-				best = i;
-				bestNutrition = food.nutrition();
-				bestSaturation = food.saturation();
+			if (com.rishi.cobbie.station.Cooking.isRawFood(level, stack)) {
+				if (food.nutrition() < rawNutrition
+						|| (food.nutrition() == rawNutrition && food.saturation() < rawSaturation)) {
+					raw = i;
+					rawNutrition = food.nutrition();
+					rawSaturation = food.saturation();
+				}
+			} else if (food.nutrition() < edibleNutrition
+					|| (food.nutrition() == edibleNutrition && food.saturation() < edibleSaturation)) {
+				edible = i;
+				edibleNutrition = food.nutrition();
+				edibleSaturation = food.saturation();
 			}
 		}
-		return best;
+		// Anything already cooked is eaten before anything raw, worst first among the cooked. That is the
+		// preference the whole cooking slice exists for: a steak in the bag is the meal, and the raw beef
+		// beside it is the next one once the furnace has had it. Raw food is a meal only when it is the
+		// only food he has and there is no way to cook it — or when the bar is empty, where waiting for a
+		// furnace is no longer something he can afford.
+		if (edible >= 0) return edible;
+		if (raw >= 0 && foodLevel() > FoodConstants.STARVE_LEVEL && body.canCookNow()) return -1;
+		return raw;
 	}
 
 	private int firstSlotOf(net.minecraft.world.item.Item item) {

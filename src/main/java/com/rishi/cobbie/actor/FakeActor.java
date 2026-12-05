@@ -461,61 +461,6 @@ public final class FakeActor {
 		}
 	}
 
-	/** Repair one damaged stack with one vanilla-valid material at a real anvil. */
-	public static AnvilOutcome applyMaterialRepair(CobbieEntity body, ServerLevel level, BlockPos anvil,
-			ItemStack item, ItemStack material, int xpLevel, float progress) {
-		FakePlayer actor = place(body, level, ItemStack.EMPTY, null);
-		if (actor == null) {
-			return new AnvilOutcome(false, "no server world", item, xpLevel, progress, 0);
-		}
-		boolean oldInstabuild = actor.getAbilities().instabuild;
-		int oldLevel = actor.experienceLevel;
-		float oldProgress = actor.experienceProgress;
-		try {
-			actor.getAbilities().instabuild = false;
-			actor.experienceLevel = xpLevel;
-			actor.experienceProgress = progress;
-			var access = net.minecraft.world.inventory.ContainerLevelAccess.create(level, anvil);
-			var menu = new net.minecraft.world.inventory.AnvilMenu(0, actor.getInventory(), access);
-			try {
-				menu.getSlot(0).set(item.copyWithCount(1));
-				menu.getSlot(1).set(material.copyWithCount(1));
-				menu.createResult();
-				ItemStack offered = menu.getSlot(2).getItem().copy();
-				if (offered.isEmpty() || offered.getItem() != item.getItem()
-						|| offered.getDamageValue() >= item.getDamageValue()) {
-					return new AnvilOutcome(false, "the anvil will not repair that with this material",
-							item, xpLevel, progress, 0);
-				}
-				menu.clicked(2, 0, net.minecraft.world.inventory.ContainerInput.PICKUP, actor);
-				ItemStack taken = menu.getCarried().copy();
-				if (taken.isEmpty()) {
-					return new AnvilOutcome(false,
-							"I need more levels for that than I have (" + xpLevel + ")",
-							item, xpLevel, progress, 0);
-				}
-				int afterLevel = actor.experienceLevel;
-				float afterProgress = actor.experienceProgress;
-				return new AnvilOutcome(true, null, taken, afterLevel, afterProgress,
-						xpLevel - afterLevel);
-			} finally {
-				menu.setCarried(ItemStack.EMPTY);
-				menu.getSlot(0).set(ItemStack.EMPTY);
-				menu.getSlot(1).set(ItemStack.EMPTY);
-				menu.getSlot(2).set(ItemStack.EMPTY);
-			}
-		} catch (RuntimeException e) {
-			return new AnvilOutcome(false,
-					"the anvil went wrong (" + e.getClass().getSimpleName() + ")",
-					item, xpLevel, progress, 0);
-		} finally {
-			actor.experienceLevel = oldLevel;
-			actor.experienceProgress = oldProgress;
-			actor.getAbilities().instabuild = oldInstabuild;
-			clearHand(actor);
-		}
-	}
-
 	/**
 	 * Stand the actor where the body is and put the stack in his hand.
 	 *

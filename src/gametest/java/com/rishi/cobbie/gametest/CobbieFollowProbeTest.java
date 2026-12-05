@@ -52,7 +52,8 @@ public final class CobbieFollowProbeTest implements FabricClientGameTest {
 
     @Override
     public void runTest(ClientGameTestContext context) {
-        try (TestSingleplayerContext world = context.worldBuilder()
+        try (CobbieTestSupport.Switches switchesBefore = CobbieTestSupport.Switches.now();
+                TestSingleplayerContext world = context.worldBuilder()
                 .setUseConsistentSettings(true)
                 .adjustSettings(state -> {
                     state.getNormalPresetList().stream()

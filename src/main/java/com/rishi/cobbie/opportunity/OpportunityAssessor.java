@@ -5,6 +5,7 @@ import com.rishi.cobbie.action.ActionVocabulary;
 import com.rishi.cobbie.config.CobbieConfig;
 import com.rishi.cobbie.entity.CobbieEntity;
 import com.rishi.cobbie.memory.OperationalMemory;
+import com.rishi.cobbie.presence.ThreatWatch;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -45,17 +46,25 @@ import java.util.UUID;
  *   <tr><td>{@code return}</td><td>the owner is further than arm's reach, walked back in legal legs</td></tr>
  *   <tr><td>{@code mine}</td><td>three or more logs or stone he can actually break, or rubble to tidy</td></tr>
  *   <tr><td>{@code build}</td><td>a cairn from what he carries, on ground that is free</td></tr>
- *   <tr><td>{@code replenish}</td><td>something on the ground he can walk to and pick up, or an animal he may hunt while he is hungry and carrying nothing to eat</td></tr>
+ *   <tr><td>{@code replenish}</td><td>something on the ground he can walk to and pick up, an animal he may hunt while he is hungry and carrying nothing to eat, or the raw food he is carrying cooked in a furnace he can see or build</td></tr>
  *   <tr><td>{@code farm}</td><td>ripe crops around his feet</td></tr>
  *   <tr><td>{@code fight}</td><td>a hostile in sight that is not yet engaging</td></tr>
  *   <tr><td>{@code find}</td><td>ground he has not walked, when exploring is allowed</td></tr>
+ *   <tr><td>{@code help}</td><td>the ground by the owner is dark enough for the game to spawn a hostile
+ *       on, and he carries a torch that would put the light above the dimension's own spawning
+ *       ceiling; or the owner is building with a block they are nearly out of and he knows where more
+ *       of it is</td></tr>
  *   <tr><td>{@code interact}, {@code trade}</td><td><b>not offered</b> — no deterministic gate says a
  *       station or a villager's offer is both affordable and his to use unasked</td></tr>
- *   <tr><td>{@code help}</td><td><b>not offered</b> — the one kind of help the game lets him read is a
- *       fight, and that is {@code protect}</td></tr>
  *   <tr><td>{@code wait}</td><td><b>not a candidate</b> — rejecting the list already means WAIT; an
  *       idleness candidate would let the assessor offer doing nothing as if it were a choice</td></tr>
  * </table>
+ *
+ * <p>One behaviour in this slice is deliberately <b>not</b> a candidate: the warning line itself. When a
+ * hostile is coming for the owner and they have not seen it, he says one sentence without asking anyone —
+ * a warning that waits for a model round trip arrives after the bite, and the words are the whole
+ * behaviour. What he may <em>do</em> about the same threat is still the {@code protect} candidate below,
+ * so the two halves of presence go through the same gate as everything else the moment they cost a step.
  */
 public final class OpportunityAssessor {
 
@@ -68,8 +77,18 @@ public final class OpportunityAssessor {
 	private static final int FIGHT_RADIUS = 16;
 	private static final int FARM_RADIUS = 4;
 
+	/** How far round the owner a square is worth lighting, in blocks. Closer than the hazard radius. */
+	public static final int LIGHT_RADIUS = 6;
+
 	/** Closer than this the owner does not need collecting: he is already there. */
 	private static final int RETURN_NEAR = 8;
+
+	/** How few of the block they are building with counts as "nearly out". */
+	private static final int OWNER_LOW = 8;
+	/** What one offer puts back in their hands: the same sixteen blocks a person tops a stack up to. */
+	private static final int HELP_STOCK = 16;
+	/** How close the owner has to be for their held block to be what they are building with now. */
+	private static final int HELP_RADIUS = 24;
 
 	/** A return is walked in legs the verb will accept; more than four legs is out of a walk's range. */
 	private static final int MAX_RETURN_LEGS = 4;
@@ -92,29 +111,49 @@ public final class OpportunityAssessor {
 		building(found, cobbie, level, feet);
 		collecting(found, cobbie);
 		hunting(found, cobbie);
+		cooking(found, cobbie);
+		fetching(found, cobbie, level);
 		farming(found, cobbie, level, feet);
 		fighting(found, cobbie);
+		lighting(found, cobbie);
 		finding(found, cobbie);
 
-		return Shortlist.assemble(found);
+		// The owner's standing prohibitions come off last, and before the ids are handed out, so a list
+		// he was told never to offer is not a list with a gap in its numbering. Nothing here ranks: a
+		// removal is a fact about the owner's words, and the model still chooses among what is left.
+		return Shortlist.assemble(OwnerVeto.keep(cobbie, found));
 	}
 
 	// ------------------------------------------------------------------
 	// The candidates. Each one asks the gate its own first step will ask.
 	// ------------------------------------------------------------------
 
-	/** Something is already coming for him or for his owner. The one thing that cannot wait. */
+	/**
+	 * Something is already coming for him or for his owner, inside the attack verb's own reach.
+	 *
+	 * <p>The reason carries the three facts that make it urgent — what it is, how far it is from the body
+	 * it has chosen, and that body — because a card that only says "coming for you" cannot be told from a
+	 * card about a zombie that has not moved. The urgency states the same facts as a cost of waiting: the
+	 * game's own melee test ({@code Mob.isWithinMeleeAttackRange}) says whether the next blow can land
+	 * this second. No adjective is added and nothing here orders the list.
+	 */
 	private static void protect(List<Opportunity> out, CobbieEntity cobbie) {
 		if (!CobbieConfig.permits(ActionVocabulary.ATTACK) || cobbie.isRetreating()) return;
 		LivingEntity threat = cobbie.threatToDefendAgainst();
 		if (threat == null) return;
 		String what = threat.getName().getString();
+		boolean onOwner = ownsIt(cobbie, threat);
+		String whom = onOwner ? "you" : "me";
+		LivingEntity victim = threat instanceof net.minecraft.world.entity.Mob mob ? mob.getTarget() : null;
+		if (victim == null) return; // a threat with no target is not one anything is coming for
+		int gap = (int) Math.round(Math.sqrt(threat.distanceToSqr(victim)));
 		out.add(new Opportunity(null, Opportunity.Kind.PROTECT,
-				"a " + what + " is already coming for " + (ownsIt(cobbie, threat) ? "you" : "me"),
+				"a " + what + " " + gap + " blocks from " + whom + ", coming for " + whom,
 				"whoever it reaches first is hurt if nobody stops it",
 				List.of(),
 				140,
 				Opportunity.Risk.MEDIUM,
+				urgencyOf(threat, victim),
 				3,
 				List.of("it dies or runs", "you speak", "my health drops below a third"),
 				"fighting the " + what,
@@ -140,12 +179,23 @@ public final class OpportunityAssessor {
 		for (BlockPos leg : legs) {
 			steps.add(new ActionIntent(ActionVocabulary.WALK_TO, "", leg.getX(), leg.getY(), leg.getZ(), ""));
 		}
+		// The danger fact belongs on the candidate that can act on it first. When the threat already
+		// offered as a protect is the one on his owner, this walk keeps its ordinary reason; when nothing
+		// reachable is coming for them, the walk home is the only help there is and it says why.
+		LivingEntity reachable = cobbie.threatToDefendAgainst();
+		LivingEntity onOwner = reachable != null && ownsIt(cobbie, reachable)
+				? null : cobbie.closingOnOwner(ThreatWatch.REACH);
+		boolean danger = onOwner != null;
+		String reason = danger
+				? "a " + onOwner.getName().getString() + " is on you and I am " + (int) away + " blocks off"
+				: "you are " + (int) away + " blocks off and I am not with you";
 		out.add(new Opportunity(null, Opportunity.Kind.RETURN,
-				"you are " + (int) away + " blocks off and I am not with you",
+				reason,
 				"back at your side, where a companion is useful",
 				List.of(),
 				(int) Math.max(20, away * 4),
 				Opportunity.Risk.LOW,
+				danger ? urgencyOf(onOwner, owner) : Opportunity.Urgency.LATER,
 				3,
 				List.of("you come back to me", "you speak"),
 				"coming back to you",
@@ -296,15 +346,81 @@ public final class OpportunityAssessor {
 				List.of(),
 				120,
 				Opportunity.Risk.LOW,
+				Opportunity.Urgency.SOON,
 				1,
 				List.of("you speak", "I find something to eat", "it moves out of sight"),
 				request,
 				List.of(swingAt(prey))));
 	}
 
+	/**
+	 * Hungry with raw food in his bag: the last step of the hunting loop, offered so the loop closes.
+	 *
+	 * <p>0.89.0 gave him the kill and nothing to carry the meat further: he took a cow, held raw beef, and
+	 * still starved because his eating policy ate the raw meat while it was worth three and the furnace
+	 * would have made it worth eight. The candidate is the answer to that, and it is gated the way hunting
+	 * is — hungry, and nothing he carries is ready to eat — so at any moment he is offered one route to a
+	 * meal and not two.
+	 *
+	 * <p>Both shapes are here because they are the same job: cook it in the furnace he can see, or build
+	 * the furnace first out of the stone he has. {@link CobbieEntity#kitchen()} is what decides which, and
+	 * it returns null for "no furnace and no stone", so the assessor cannot offer a cook he cannot start.
+	 * The furnace site is inside the radius the hazard guard already protects: a furnace goes at home, not
+	 * wherever he happens to be standing.
+	 */
+	private static void cooking(List<Opportunity> out, CobbieEntity cobbie) {
+		if (!CobbieConfig.permits(ActionVocabulary.SMELT)) return;
+		CobbieEntity.Kitchen kitchen = cobbie.kitchen();
+		if (kitchen == null) return;
+
+		BlockPos stove = kitchen.furnace();
+		List<ActionIntent> steps = new ArrayList<>(3);
+		String what = displayName(kitchen.input());
+		if (kitchen.building()) {
+			steps.add(new ActionIntent(ActionVocabulary.CRAFT, "minecraft:furnace", 0, 0, 0, "1"));
+			steps.add(new ActionIntent(ActionVocabulary.PLACE, "minecraft:furnace",
+					stove.getX(), stove.getY(), stove.getZ(), ""));
+		}
+		steps.add(new ActionIntent(ActionVocabulary.SMELT, kitchen.input(),
+				stove.getX(), stove.getY(), stove.getZ(), ""));
+
+		List<String> spends = new ArrayList<>(2);
+		spends.add("1 " + kitchen.fuelName());
+		if (kitchen.building()) spends.add(kitchen.stone() + " " + kitchen.stoneName());
+
+		String request = "cooking the " + what;
+		int away = (int) Math.round(Math.sqrt(cobbie.blockPosition().distSqr(stove)));
+		out.add(new Opportunity(null, Opportunity.Kind.REPLENISH,
+				"nothing ready to eat, only " + what
+						+ (kitchen.building()
+								? ", and the stone to build a furnace here"
+								: ", and a furnace " + away + " blocks off")
+						+ lastTime(cobbie, request),
+				displayName(kitchen.result()) + " instead of raw " + what + ", before I am too weak to cook",
+				spends,
+				kitchen.ticks() + (kitchen.building() ? 260 : 80),
+				Opportunity.Risk.LOW,
+				Opportunity.Urgency.SOON,
+				1,
+				List.of("you speak", "the furnace is gone", "I find something to eat"),
+				request,
+				steps));
+	}
+
+	/** An item's own name, so the shortlist reads as a person would say it. */
+	private static String displayName(String registryId) {
+		try {
+			return net.minecraft.core.registries.BuiltInRegistries.ITEM
+					.getOptional(net.minecraft.resources.Identifier.parse(registryId))
+					.map(item -> new ItemStack(item).getHoverName().getString())
+					.orElse(registryId);
+		} catch (RuntimeException e) {
+			return registryId;
+		}
+	}
+
 	/** Ripe crops within arm's reach: food without leaving his owner. */
-	private static void farming(List<Opportunity> out, CobbieEntity cobbie, ServerLevel level, BlockPos feet) {
-		if (!CobbieConfig.permits(ActionVocabulary.FARM)) return;
+	private static void farming(List<Opportunity> out, CobbieEntity cobbie, ServerLevel level, BlockPos feet) {		if (!CobbieConfig.permits(ActionVocabulary.FARM)) return;
 		int ripe = cobbie.ripeCropsNear(FARM_RADIUS);
 		if (ripe <= 0) return;
 		out.add(new Opportunity(null, Opportunity.Kind.FARM,
@@ -347,6 +463,40 @@ public final class OpportunityAssessor {
 				List.of(swingAt(hostile))));
 	}
 
+	/**
+	 * The ground by the owner is dark enough for the game to spawn on, and he carries torches.
+	 *
+	 * <p>This is the other half of presence, and it is the kind of help only a companion standing in the
+	 * room can give: a player mining or building cannot stop to light the square behind them. The darkness
+	 * is not a guess — {@link CobbieEntity#darkSpotByOwner} reads the game's own spawning numbers for the
+	 * square ({@link com.rishi.cobbie.world.SpawnLight}: the dimension's block-light ceiling and the
+	 * brightness the game rolls against), so night and a cave are one answer, and a torch that would not
+	 * beat the ceiling is not offered at all.
+	 *
+	 * <p>It is a {@code help} because that is what it is: work that is not his, done for the person he is
+	 * beside. The cooldown and the per-night cap live in the same read, so the candidate simply stops
+	 * appearing once he has spent the night's torches — no plan is started to be refused later.
+	 */
+	private static void lighting(List<Opportunity> out, CobbieEntity cobbie) {
+		if (!CobbieConfig.permits(ActionVocabulary.LIGHT)) return;
+		CobbieEntity.DarkSpot dark = cobbie.darkSpotByOwner(LIGHT_RADIUS);
+		if (dark == null) return;
+		BlockPos at = dark.at();
+		String request = "lighting the dark by you";
+		out.add(new Opportunity(null, Opportunity.Kind.HELP,
+				"the ground beside you is dark enough to spawn things" + lastTime(cobbie, request),
+				"block light " + dark.torchLight() + " there, where the game spawns at "
+						+ dark.now().blockLightLimit() + " or less",
+				List.of("1 torch"),
+				60,
+				Opportunity.Risk.LOW,
+				Opportunity.Urgency.SOON,
+				3,
+				List.of("you speak", "the sun comes up", "it is lit already"),
+				request,
+				List.of(new ActionIntent(ActionVocabulary.LIGHT, "", at.getX(), at.getY(), at.getZ(), ""))));
+	}
+
 	/** Ground he has not walked. The only candidate that takes him away from his owner. */
 	private static void finding(List<Opportunity> out, CobbieEntity cobbie) {
 		if (!CobbieConfig.permits(ActionVocabulary.EXPLORE)) return;
@@ -360,6 +510,45 @@ public final class OpportunityAssessor {
 				List.of("you speak", "something worth doing turns up"),
 				"looking around a bit",
 				List.of(new ActionIntent(ActionVocabulary.EXPLORE, "", 0, 0, 0, ""))));
+	}
+
+	/**
+	 * The owner is building and nearly out of the block they are holding, and he knows where more of it
+	 * is: go and fetch it.
+	 *
+	 * <p>This is the one kind of help that is not a fight, and it is gated the way the others are: the
+	 * permission, then a source that already exists — the item in his bag, or a container he remembers
+	 * as holding it near enough to walk to ({@code CobbieEntity.fetchCouldStart}). The block is whatever
+	 * the game says the held stack is ({@link net.minecraft.world.item.BlockItem}), never a list of
+	 * building materials, and "nearly out" is their own inventory's count.
+	 *
+	 * <p>He is not deciding to help. He is saying what could be started, and the model still chooses —
+	 * one of these among the fights, the crops and the cooking, or waiting.
+	 */
+	private static void fetching(List<Opportunity> out, CobbieEntity cobbie, ServerLevel level) {
+		if (!CobbieConfig.permits(ActionVocabulary.FETCH) || !CobbieConfig.isContainersAllowed()) return;
+		ServerPlayer owner = cobbie.owner();
+		if (owner == null || owner.level() != level) return;
+		if (cobbie.distanceToSqr(owner) > (double) HELP_RADIUS * HELP_RADIUS) return;
+		// The game decides what a building block is: a held stack that can be placed as a block.
+		ItemStack held = owner.getMainHandItem();
+		if (held.isEmpty() || !(held.getItem() instanceof net.minecraft.world.item.BlockItem)) return;
+		int theyHave = owner.getInventory().countItem(held.getItem());
+		if (theyHave > OWNER_LOW) return;
+		String id = net.minecraft.core.registries.BuiltInRegistries.ITEM.getKey(held.getItem()).toString();
+		if (!cobbie.fetchCouldStart(id)) return;
+		String name = held.getHoverName().getString().toLowerCase(Locale.ROOT);
+		out.add(new Opportunity(null, Opportunity.Kind.HELP,
+				"you are down to " + theyHave + " " + name + " and I know where more are",
+				"your building does not have to stop for it",
+				List.of(),
+				200,
+				Opportunity.Risk.LOW,
+				3,
+				List.of("you put that block away", "you speak", "the " + name + " is gone when I get there"),
+				"fetching " + name,
+				List.of(new ActionIntent(ActionVocabulary.FETCH, id, 0, 0, 0,
+						String.valueOf(Math.max(1, HELP_STOCK - theyHave))))));
 	}
 
 	// ------------------------------------------------------------------
@@ -396,6 +585,16 @@ public final class OpportunityAssessor {
 		BlockPos at = target.blockPosition();
 		String id = net.minecraft.core.registries.BuiltInRegistries.ENTITY_TYPE.getKey(target.getType()).toString();
 		return new ActionIntent(ActionVocabulary.ATTACK, id, at.getX(), at.getY(), at.getZ(), "");
+	}
+
+	/**
+	 * What waiting costs, from the game's own melee test: if the thing it has chosen is already inside its
+	 * attack range, its next blow lands this second and waiting costs health; otherwise it has to walk.
+	 */
+	private static Opportunity.Urgency urgencyOf(LivingEntity threat, LivingEntity victim) {
+		if (threat == null || victim == null || !victim.isAlive()) return Opportunity.Urgency.LATER;
+		return threat instanceof net.minecraft.world.entity.Mob mob && mob.isWithinMeleeAttackRange(victim)
+				? Opportunity.Urgency.NOW : Opportunity.Urgency.SOON;
 	}
 
 	/** Whether the hostile's own target is his owner rather than him: it decides how the reason reads. */

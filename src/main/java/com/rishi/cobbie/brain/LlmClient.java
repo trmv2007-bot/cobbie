@@ -210,7 +210,13 @@ public final class LlmClient {
 		} catch (Exception e) {
 			return CompletableFuture.completedFuture(Result.failure("could not build request: " + e));
 		}
-		return attempt(payload, 0);
+		// Every caller of this method is holding CobbiePrompt's contract, which is one JSON object.
+		// Asking for it in words is not enough for lfm2.5:8b: measured on this machine, the same chat
+		// request with think:false and no shape constraint returned no text at all after 35.8 s (its
+		// reasoning fills the answer), and with the constraint below the same prompt produced a clean
+		// object in 0.5 s. A server that rejects the field loses the constraint, not the turn — the
+		// protocol correction in attempt() already handles that.
+		return attempt(withJsonOnly(payload), 0);
 	}
 
 	/** Convenience overload for single-turn calls (connection smoke tests). */
@@ -238,6 +244,47 @@ public final class LlmClient {
 		} catch (Exception e) {
 			return CompletableFuture.completedFuture(Result.failure("could not build request: " + e));
 		}
+		return attempt(withJsonOnly(payload), 0);
+	}
+
+	/**
+	 * Ask for JSON that also matches a schema, so the set of allowed answers is the server's constraint
+	 * rather than a sentence the model may ignore.
+	 *
+	 * <p>Measured on this machine with {@code lfm2.5:8b}: asked for {@code {"choice":"op-N"}} in words,
+	 * the model answered a different shape entirely on the second turn; with {@code format:"json"} it
+	 * answered the shape in 0.2s; with a schema whose {@code choice} enum was the candidate ids it could
+	 * not name anything off the list at all. That is the difference between asking a small model and
+	 * constraining it, and it is why the decision path can use the answer without a second guess.
+	 *
+	 * <p>Ollama takes a JSON Schema as {@code format}; the OpenAI-compatible shape takes it under
+	 * {@code response_format.json_schema}. The same protocol correction as the plain JSON mode applies: a
+	 * server that rejects the field loses the constraint, not the turn.
+	 */
+	public CompletableFuture<Result> completeJson(String system, String user, JsonObject schema) {
+		JsonObject payload;
+		try {
+			payload = buildPayload(system, List.of(), user);
+		} catch (Exception e) {
+			return CompletableFuture.completedFuture(Result.failure("could not build request: " + e));
+		}
+		if (provider.startsWith("openai")) {
+			JsonObject format = new JsonObject();
+			format.addProperty("type", "json_schema");
+			JsonObject named = new JsonObject();
+			named.addProperty("name", "cobbie_decision");
+			named.addProperty("strict", true);
+			named.add("schema", schema);
+			format.add("json_schema", named);
+			payload.add("response_format", format);
+		} else {
+			payload.add("format", schema);
+		}
+		return attempt(payload, 0);
+	}
+
+	/** The payload every JSON mode carries: no streaming, and a server-side shape constraint. */
+	private JsonObject withJsonOnly(JsonObject payload) {
 		if (provider.startsWith("openai")) {
 			JsonObject format = new JsonObject();
 			format.addProperty("type", "json_object");
@@ -245,7 +292,7 @@ public final class LlmClient {
 		} else {
 			payload.addProperty("format", "json");
 		}
-		return attempt(payload, 0);
+		return payload;
 	}
 
 	// ---- retry loop ----
