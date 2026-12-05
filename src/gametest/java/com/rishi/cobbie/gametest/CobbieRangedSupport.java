@@ -298,22 +298,26 @@ final class CobbieRangedSupport {
 			Entity found = s.overworld().getEntity(target);
 			if (!(found instanceof LivingEntity living)) throw new AssertionError("the oracle's target is gone");
 			Vec3 aimPoint = new Vec3(living.getX(), living.getY() + living.getBbHeight() * 0.55, living.getZ());
-			double speed = weapon.getItem() instanceof TridentItem ? 2.5 : 3.0;
+			double speed = weapon.getItem() instanceof TridentItem ? 2.5
+					: weapon.getItem() instanceof CrossbowItem ? 3.15 : 3.0;
 			RangedCombat.Aim aim = RangedCombat.aimAt(owner.getEyePosition(), aimPoint, speed, 0.05);
 			owner.setYRot(aim.yaw());
 			owner.setXRot(aim.pitch());
+			// A living body's view vector reads the head yaw; a crossbow shoots along it, a bow along
+			// the body's look angle, so the oracle has to set both or it shoots where it last looked.
+			owner.setYHeadRot(aim.yaw());
 			if (weapon.getItem() instanceof BowItem) {
 				owner.getInventory().add(new ItemStack(Items.ARROW, 3));
 				weapon.getItem().releaseUsing(weapon, s.overworld(), owner, 72000 - RangedCombat.fullDrawTicks(weapon));
 			} else if (weapon.getItem() instanceof CrossbowItem) {
 				owner.getInventory().add(new ItemStack(Items.ARROW, 3));
-				owner.startUsingItem(InteractionHand.MAIN_HAND);
+				// The game loads a crossbow in onUseTick at the end of its charge; releaseUsing is
+				// only the gate that asks whether the charge is complete.
 				CrossbowItem performer = (CrossbowItem) weapon.getItem();
-				performer.releaseUsing(weapon, s.overworld(), owner,
-						72000 - CrossbowItem.getChargeDuration(weapon, owner));
+				performer.onUseTick(s.overworld(), owner, weapon,
+						weapon.getUseDuration(owner) - CrossbowItem.getChargeDuration(weapon, owner));
 				if (!CrossbowItem.isCharged(weapon)) throw new AssertionError("the owner's crossbow did not load");
 				performer.performShooting(s.overworld(), owner, InteractionHand.MAIN_HAND, weapon, 3.15f, 1.0f, null);
-				owner.stopUsingItem();
 			} else if (weapon.getItem() instanceof TridentItem) {
 				weapon.getItem().releaseUsing(weapon, s.overworld(), owner,
 						72000 - TridentItem.THROW_THRESHOLD_TIME);
