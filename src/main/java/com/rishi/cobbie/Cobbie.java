@@ -69,9 +69,9 @@ public class Cobbie implements ModInitializer {
 					DamageVitals before = THORNS_BEFORE.remove(living);
 					if (before == null || living.getHealth() + living.getAbsorptionAmount() >= before.total()) return;
 					if (source.getEntity() instanceof CobbieEntity cobbie) {
-						cobbie.offerNarration(living == cobbie ? "thorns hurt me" : "my thorns hurt");
+						cobbie.narrate(living == cobbie ? "thorns hurt me" : "my thorns hurt");
 					} else if (living instanceof CobbieEntity cobbie) {
-						cobbie.offerNarration("thorns hurt me");
+						cobbie.narrate("thorns hurt me");
 					}
 				});
 		ServerLifecycleEvents.SERVER_STARTED.register(server -> {

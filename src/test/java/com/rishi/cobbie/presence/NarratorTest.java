@@ -87,6 +87,17 @@ class NarratorTest {
 	}
 
 	@Test
+	void aSpokenLineCarriesTheNameNotTheNamespace() {
+		// The game's id for a torch is "minecraft:torch"; the word the owner used is "torch". Keeping the
+		// namespace instead of the name gave "I have no minecraft with me", which names no thing at all —
+		// and the endings suite caught it, because the reason it looks for is the item.
+		assertEquals("I have no dirt with me", Narrator.scrub("I have no minecraft:dirt with me"));
+		assertEquals("i have no torch to put down", Narrator.spokenRefusal("I have no minecraft:torch to put down"));
+		assertEquals("i have no netherite_ingot to give you",
+				Narrator.spokenRefusal("I have no netherite_ingot to give you"));
+	}
+
+	@Test
 	void scrubbingRemovesEveryShapeOfPosition() {
 		assertEquals("heading over", Narrator.scrub("heading over to 10 64 -3"));
 		assertEquals("nothing there", Narrator.scrub("nothing there at -120 5 900"));

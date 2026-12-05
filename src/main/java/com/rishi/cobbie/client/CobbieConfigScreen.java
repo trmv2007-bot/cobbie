@@ -142,6 +142,7 @@ public class CobbieConfigScreen extends Screen {
         o.addProperty("navigation_range", 24);
         o.addProperty("interaction_reach", 4.0);
         o.addProperty("exploration_radius", 48);
+        o.addProperty("separation_limit_blocks", 24);
         o.addProperty("recall_distance", 0);
         o.addProperty("mining_allowed", false);
         o.addProperty("building_allowed", false);
@@ -191,6 +192,7 @@ public class CobbieConfigScreen extends Screen {
         intField("navigation_range", "Navigation Range", 4, 256, 8);
         numberField("interaction_reach", "Interaction Reach", 1.0, 16.0, 0.5);
         intField("exploration_radius", "Exploration Radius", 8, 256, 8);
+        intField("separation_limit_blocks", "Separation Limit (blocks)", 4, 256, 4);
         intField("recall_distance", "Recall When Stuck Beyond (0 = off)", 0, 4096, 16);
 
         header("Permissions");

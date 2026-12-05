@@ -49,6 +49,7 @@ public final class CobbieGameTests implements FabricClientGameTest {
             new CobbieMiningFidelityTest(),
             new CobbieDoorTest(),
             new CobbieContainerTest(),
+            new CobbieFetchTest(),
             new CobbieBagMigrationTest(),
             new CobbieExperienceTest(),
             new CobbieEnchantTest(),
@@ -66,6 +67,7 @@ public final class CobbieGameTests implements FabricClientGameTest {
             new CobbieCombatTest(),
             new CobbieCombatOracleTest(),
             new CobbieThreatTest(),
+            new CobbieDefenceTest(),
             new CobbieWeaponTest(),
             new CobbieCombatRetreatTest(),
             new CobbiePersistenceTest(),
@@ -73,6 +75,8 @@ public final class CobbieGameTests implements FabricClientGameTest {
             new CobbieChatTest(),
             new CobbieVerbChoiceTest(),
             new CobbieNarrationTest(),
+            new CobbieLiveDecisionTest(),
+            new CobbieDangerDecisionTest(),
             new CobbieFarmTest(),
             new CobbieFarmProbeTest(),
             new CobbieBreedTest(),
@@ -95,6 +99,9 @@ public final class CobbieGameTests implements FabricClientGameTest {
             new CobbieAdversityTest(),
             new CobbieLifecycleTest(),
             new CobbieFollowProbeTest(),
+            new CobbieUnseenTest(),
+            new CobbieSeparationTest(),
+            new CobbiePresenceTest(),
             new CobbieAlreadyDoneTest(),
             new CobbieUnsatTest(),
             new CobbieStalePlanTest(),
@@ -109,9 +116,12 @@ public final class CobbieGameTests implements FabricClientGameTest {
             new CobbieApproachTest(),
             new CobbieStationTest(),
             new CobbieHungerTest(),
+            new CobbieCookTest(),
             new CobbieMemoryRecallTest(),
             new CobbieMemoryWorldTest(),
-            new CobbiePermissionTest());
+            new CobbiePermissionTest(),
+            new CobbieBornFailingTest(),
+            new CobbieMetricsGateTest());
 
     @Override
     public void runTest(ClientGameTestContext context) {

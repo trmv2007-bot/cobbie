@@ -85,7 +85,10 @@ public final class CobbieContainerTest implements FabricClientGameTest {
                         + inventory(server), t);
             }
 
-            // 2. Iron: ore plus fuel in, ingot out — the reason a furnace matters.
+            // 2. Iron: ore plus fuel in, ingot out — the reason a furnace matters. The craft switch is
+            // named here rather than inherited from whatever the last run left in config/cobbie.json:
+            // this class never set it, so it passed or failed on the ambient flag.
+            CobbieTestSupport.permit(server, "crafting", true);
             server.computeOnServer(s -> {
                 CobbieEntity cobbie = CobbieTestSupport.cobbie(s).orElseThrow();
                 cobbie.addItem(new ItemStack(Items.RAW_IRON, 4));

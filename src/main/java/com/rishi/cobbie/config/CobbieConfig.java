@@ -80,6 +80,9 @@ public final class CobbieConfig {
 
 	private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
 
+	/** The separation limit when the config does not name one: the number 0.92.0 published. */
+	public static final int DEFAULT_SEPARATION_LIMIT = 24;
+
 	// ---- LLM ----
 	// A fresh install is keys-first: a hosted provider, an empty key, and nothing listening on
 	// localhost to probe. Ollama is still one of the presets, just not the assumption.
@@ -121,6 +124,13 @@ public final class CobbieConfig {
 	/** How far from his owner a wander may aim. Separate from navigation_range: that is how far he
 	 *  will walk for a request, this is how far he will go looking around. */
 	private static int explorationRadius = 48;
+	/**
+	 * How far from his owner the recorder calls it a separation, in blocks. This is the instrument's
+	 * threshold, not a movement rule: 24 is where the published gate drew it, and it is configurable
+	 * because a big build or a modpack may want the line somewhere else. Absent from an older config
+	 * file it stays 24, so an upgrade changes nothing until someone edits it.
+	 */
+	private static int separationLimitBlocks = DEFAULT_SEPARATION_LIMIT;
 	/** An explicit last resort, off by default: teleport to the owner when this far away and making
 	 *  no progress. 0 disables it. Never the normal way he travels. */
 	private static int recallDistance = 0;
@@ -247,6 +257,7 @@ public final class CobbieConfig {
 		navigationRange = integer(root, "navigation_range", navigationRange, 4, 256);
 		interactionReach = dbl(root, "interaction_reach", interactionReach, 1.0, 16.0);
 		explorationRadius = integer(root, "exploration_radius", explorationRadius, 8, 256);
+		separationLimitBlocks = separationLimitFrom(root);
 		recallDistance = integer(root, "recall_distance", recallDistance, 0, 4096);
 		retreatHealthFraction = dbl(root, "retreat_health_fraction", retreatHealthFraction, 0.0, 1.0);
 
@@ -284,6 +295,14 @@ public final class CobbieConfig {
 		inventorySize = integer(root, "inventory_size", inventorySize, 1, 54);
 		gatedToAllowlist = bool(root, "only_allowlisted_players", gatedToAllowlist);
 		maxCobbiesPerPlayer = integer(root, "max_cobbies_per_player", maxCobbiesPerPlayer, 1, 16);
+	}
+
+	/**
+	 * The separation limit this document states, or {@link #DEFAULT_SEPARATION_LIMIT} when it does not.
+	 * Pure and package-private so the default and an override are proved without a running game.
+	 */
+	static int separationLimitFrom(JsonObject root) {
+		return integer(root, "separation_limit_blocks", DEFAULT_SEPARATION_LIMIT, 4, 256);
 	}
 
 	// ---- tolerant readers, each one clamps and warns ----
@@ -380,7 +399,20 @@ public final class CobbieConfig {
 
 	private static void applyToBrain() {
 		CobbieBrain.configure(llmBaseUrl, llmModel, llmApiKey, llmProvider, temperature, maxTokens,
-				connectTimeoutSeconds, readTimeoutSeconds, maxRetries);
+				connectTimeoutSeconds, readTimeoutFor(llmProvider, readTimeoutSeconds), maxRetries);
+	}
+
+	/**
+	 * A local model's first request includes loading it onto the card. Measured on this machine:
+	 * {@code lfm2.5:8b} took 32.4 s to load beside a running client, and the 30 s default read timeout
+	 * turned that first chat into "the AI took too long to answer" while the model was ready a moment
+	 * later. A hosted endpoint pays no such load, so its configured timeout is left alone; a local one
+	 * gets a floor it can actually meet.
+	 */
+	static int readTimeoutFor(String provider, int configured) {
+		int seconds = Math.max(5, configured);
+		if (provider != null && provider.startsWith("openai")) return seconds;
+		return Math.max(120, seconds);
 	}
 
 	/** Never prints the key itself, only whether one is present. */
@@ -415,6 +447,8 @@ public final class CobbieConfig {
 	public static int getNavigationRange() { ensureLoaded(); return navigationRange; }
 	public static double getInteractionReach() { ensureLoaded(); return interactionReach; }
 	public static int getExplorationRadius() { ensureLoaded(); return explorationRadius; }
+	/** How far from his owner the recorder calls it a separation. */
+	public static int getSeparationLimitBlocks() { ensureLoaded(); return separationLimitBlocks; }
 	public static int getRecallDistance() { ensureLoaded(); return recallDistance; }
 
 	/** Below this fraction of his health, a hostile engaging him makes him fall back. 0 disables it. */
@@ -501,6 +535,10 @@ public final class CobbieConfig {
 			case "explore" -> explorationAllowed && autonomyMode != AutonomyMode.OFF;
 			case "collect" -> collectionAllowed;
 			case "craft", "smelt", "take", "put" -> craftingAllowed || containersAllowed;
+			// Fetching ends in handing something over, which is always his to do; the half that opens a
+			// container is refused by the take itself, where the reason the owner needs to hear is the
+			// permission they switched off, not a verb they never named.
+			case "fetch" -> true;
 			// Mending and dyeing are crafting: they are a grid of his own things, not a station.
 			case "repair", "dye", "enchant", "anvil", "smith", "grind", "weave", "map" -> craftingAllowed;
 			// Brewing is a station job like smelting: a stand in the world he puts things into.
@@ -550,6 +588,7 @@ public final class CobbieConfig {
 			root.addProperty("navigation_range", navigationRange);
 			root.addProperty("interaction_reach", interactionReach);
 			root.addProperty("exploration_radius", explorationRadius);
+			root.addProperty("separation_limit_blocks", separationLimitBlocks);
 			root.addProperty("recall_distance", recallDistance);
 			root.addProperty("retreat_health_fraction", retreatHealthFraction);
 

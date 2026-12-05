@@ -2,7 +2,7 @@ package com.rishi.cobbie.gametest;
 
 import com.rishi.cobbie.entity.CobbieEntity;
 import com.rishi.cobbie.opportunity.Opportunity;
-import com.rishi.cobbie.opportunity.AutonomyMetrics;
+import com.rishi.cobbie.metrics.Metrics;
 import com.rishi.cobbie.opportunity.OpportunityAssessor;
 import com.rishi.cobbie.opportunity.OpportunityCycle;
 import com.rishi.cobbie.opportunity.OpportunitySelector;
@@ -91,30 +91,30 @@ public final class CobbieInitiativeTest implements FabricClientGameTest {
                 throw new AssertionError("The project never reached a terminal state (" + status + "): "
                         + lastReport(server));
             }
-            AutonomyMetrics.Snapshot afterGather = server.computeOnServer(s ->
+            Metrics.Companion.Snapshot afterGather = server.computeOnServer(s ->
                     CobbieTestSupport.cobbie(s).orElseThrow().autonomyMetrics().snapshot(System.currentTimeMillis()));
             if (afterGather.offerCycles() != 1 || afterGather.choices() != 1 || afterGather.started() != 1
                     || afterGather.completed() != 1) {
                 throw new AssertionError("The completed gather was not measured exactly once: " + afterGather);
             }
-            AutonomyMetrics.ActivityCounts gatherCounts =
-                    afterGather.activities().get(AutonomyMetrics.Activity.GATHER);
+            Metrics.Companion.ActivityCounts gatherCounts =
+                    afterGather.activities().get(Metrics.Companion.Activity.GATHER);
             if (gatherCounts.offered() != 1 || gatherCounts.chosen() != 1 || gatherCounts.completed() != 1) {
                 throw new AssertionError("The gather activity breakdown is wrong: " + gatherCounts);
             }
-            String shownMetrics = CobbieTestSupport.captureCommand(server, "cobbie metrics");
+            String shownMetrics = CobbieTestSupport.captureCommand(server, "cobbie metrics autonomy");
             if (!shownMetrics.contains("Autonomy metrics") || !shownMetrics.contains("Offers: 1")
                     || !shownMetrics.contains("Choices: 1") || !shownMetrics.contains("Started: 1")
                     || !shownMetrics.contains("Completed: 1") || !shownMetrics.contains("gather")) {
-                throw new AssertionError("/cobbie metrics did not show the completed gather: " + shownMetrics);
+                throw new AssertionError("/cobbie metrics autonomy did not show the completed gather: " + shownMetrics);
             }
-            AutonomyMetrics.Snapshot afterRead = server.computeOnServer(s ->
+            Metrics.Companion.Snapshot afterRead = server.computeOnServer(s ->
                     CobbieTestSupport.cobbie(s).orElseThrow().autonomyMetrics().snapshot(System.currentTimeMillis()));
             if (afterRead.offerCycles() != afterGather.offerCycles()
                     || afterRead.choices() != afterGather.choices()
                     || afterRead.started() != afterGather.started()
                     || afterRead.completed() != afterGather.completed()) {
-                throw new AssertionError("Reading /cobbie metrics changed the counters: " + afterRead);
+                throw new AssertionError("Reading /cobbie metrics autonomy changed the counters: " + afterRead);
             }
             CobbieTestSupport.command(server, "cobbie autonomy assistive");
             int logsLeft = server.computeOnServer(s -> {
@@ -160,14 +160,14 @@ public final class CobbieInitiativeTest implements FabricClientGameTest {
                 throw new AssertionError("His own build never finished (" + buildStatus + "): "
                         + lastReport(server));
             }
-            AutonomyMetrics.Snapshot afterBuild = server.computeOnServer(s ->
+            Metrics.Companion.Snapshot afterBuild = server.computeOnServer(s ->
                     CobbieTestSupport.cobbie(s).orElseThrow().autonomyMetrics().snapshot(System.currentTimeMillis()));
             if (afterBuild.offerCycles() != 2 || afterBuild.choices() != 2 || afterBuild.started() != 2
                     || afterBuild.completed() != 2) {
                 throw new AssertionError("The completed build was not measured exactly once: " + afterBuild);
             }
-            AutonomyMetrics.ActivityCounts buildCounts =
-                    afterBuild.activities().get(AutonomyMetrics.Activity.BUILD);
+            Metrics.Companion.ActivityCounts buildCounts =
+                    afterBuild.activities().get(Metrics.Companion.Activity.BUILD);
             if (buildCounts.offered() != 1 || buildCounts.chosen() != 1 || buildCounts.completed() != 1) {
                 throw new AssertionError("The build activity breakdown is wrong: " + buildCounts);
             }

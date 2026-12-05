@@ -68,6 +68,9 @@ public final class CobbiePermissionTest implements FabricClientGameTest {
             CobbieTestSupport.permit(server, "combat", true);
             CobbieTestSupport.permit(server, "collection", true);
             CobbieTestSupport.permit(server, "building", true);
+            // The tidying case reads the mining switch, and this class is selected on its own often
+            // enough that it must set every switch it reads instead of inheriting one from an earlier class.
+            CobbieTestSupport.permit(server, "mining", true);
             // His own cycle stands down: every decision here is either injected or asked directly, and a
             // plan starting underneath an assertion is the flakiest thing in this suite.
             CobbieTestSupport.command(server, "cobbie autonomy assistive");
@@ -201,39 +204,56 @@ public final class CobbiePermissionTest implements FabricClientGameTest {
                     CobbieTestSupport.cobbie(s).orElseThrow().addItem(new ItemStack(Items.FLINT_AND_STEEL, 1));
                     return at;
                 });
+                // 0.104.0: the guard's refusal is the answer, before any plan exists — one sentence
+                // naming what it protected, and no plan id for work that never began.
                 String refused = use(server, "flint_and_steel", bomb);
-                if (refused != null) {
-                    throw new AssertionError("the plan was refused outright instead of the step saying why: "
-                            + refused);
+                if (refused == null) {
+                    throw new AssertionError("the guard let a flint and steel on TNT beside the owner through");
                 }
-                CobbieTestSupport.awaitPlanSettled(server, 400);
-                String report = lastReport(server);
-                if (!report.contains("I will not prime that TNT")) {
-                    throw new AssertionError("nothing refused the TNT beside the owner; the plan said: "
-                            + report);
+                if (!refused.contains("I will not prime that TNT")) {
+                    throw new AssertionError("the refusal does not name the act: " + refused);
                 }
-                if (!report.contains("from you")) {
-                    throw new AssertionError("the refusal did not name what it was protecting: " + report);
+                if (!refused.contains("from you")) {
+                    throw new AssertionError("the refusal did not name what it was protecting: " + refused);
                 }
                 int primed = server.computeOnServer(s -> s.overworld()
                         .getEntitiesOfClass(PrimedTnt.class, new AABB(bomb).inflate(8)).size());
                 if (primed > 0) {
                     throw new AssertionError("he primed it anyway: " + primed + " lit TNT beside the owner");
                 }
-                System.out.println("[gametest] permission: " + report.trim());
+                System.out.println("[gametest] permission: " + refused.trim());
             });
 
             // ---- 4. The same block, the same hand, out in the field: allowed. ----
             run(failures, "TNT in the middle of nowhere is allowed", server, () -> {
-                CobbieTestSupport.teleportOwner(server, 24, 0, 0);
                 BlockPos bomb = server.computeOnServer(s -> {
                     CobbieEntity cobbie = CobbieTestSupport.cobbie(s).orElseThrow();
                     BlockPos at = cobbie.blockPosition().offset(2, 0, 0);
                     CobbieTestSupport.command(s, "setblock " + at.getX() + " " + at.getY() + " " + at.getZ()
                             + " minecraft:tnt");
+                    // Exactly one, cleared first: case 3 used to leave one in his hand, and two identical
+                    // stacks make the resolver ask which one — a refusal about the bag, not the guard.
+                    var inv = cobbie.getInventoryContainer();
+                    for (int i = 0; i < inv.getContainerSize(); i++) {
+                        if (inv.getItem(i).is(Items.FLINT_AND_STEEL)) inv.setItem(i, ItemStack.EMPTY);
+                    }
                     cobbie.addItem(new ItemStack(Items.FLINT_AND_STEEL, 1));
                     return at;
                 });
+                // The owner is put a stated distance from the square rather than moved by a relative hop:
+                // the guard measures to the square, so the fixture has to be outside the radius by
+                // construction, and say so out loud when it is not.
+                double away = server.computeOnServer(s -> {
+                    var owner = CobbieTestSupport.owner(s);
+                    owner.teleportTo(s.overworld(), bomb.getX() + 30.5, bomb.getY(), bomb.getZ() + 0.5,
+                            java.util.Set.of(), 0f, 0f, true);
+                    return Math.sqrt(owner.distanceToSqr(bomb.getX() + 0.5, bomb.getY() + 0.5,
+                            bomb.getZ() + 0.5));
+                });
+                if (away <= 16) {
+                    throw new AssertionError("the fixture did not move the owner out of the guard's radius: "
+                            + Math.round(away) + " blocks from the square");
+                }
                 CobbieTestSupport.elapsed(server, 5);
                 String refused = use(server, "flint_and_steel", bomb);
                 if (refused != null) {
@@ -253,7 +273,7 @@ public final class CobbiePermissionTest implements FabricClientGameTest {
                     return null;
                 });
                 System.out.println("[gametest] permission: the same flint and steel primes TNT with the owner"
-                        + " out of range, so the rule is a radius and not a ban");
+                        + " " + Math.round(away) + " blocks out, so the rule is a radius and not a ban");
             });
 
             // ---- 5. Lava and a bare fire are the same rule, because they are the same list. ----
@@ -269,17 +289,17 @@ public final class CobbiePermissionTest implements FabricClientGameTest {
                     CobbieTestSupport.cobbie(s).orElseThrow().addItem(new ItemStack(Items.FIRE_CHARGE, 1));
                     return at;
                 });
-                String lavaPlan = use(server, "lava_bucket", stone);
-                if (lavaPlan != null) throw new AssertionError("lava plan refused outright: " + lavaPlan);
-                CobbieTestSupport.awaitPlanSettled(server, 400);
-                String lavaReport = lastReport(server);
-                if (!lavaReport.contains("I will not pour that lava")) {
-                    throw new AssertionError("lava beside the owner was not refused: " + lavaReport);
+                String lavaReport = use(server, "lava_bucket", stone);
+                if (lavaReport == null) {
+                    throw new AssertionError("lava beside the owner was accepted as a plan");
                 }
-                String firePlan = use(server, "fire_charge", stone);
-                if (firePlan != null) throw new AssertionError("fire plan refused outright: " + firePlan);
-                CobbieTestSupport.awaitPlanSettled(server, 400);
-                String fireReport = lastReport(server);
+                if (!lavaReport.contains("I will not pour that lava")) {
+                    throw new AssertionError("the lava refusal does not name the act: " + lavaReport);
+                }
+                String fireReport = use(server, "fire_charge", stone);
+                if (fireReport == null) {
+                    throw new AssertionError("a fire beside the owner was accepted as a plan");
+                }
                 if (!fireReport.contains("I will not set that alight")) {
                     throw new AssertionError("a fire beside the owner was not refused: " + fireReport);
                 }

@@ -1,80 +1,81 @@
-# Cobbie 0.90.0: autonomy has a dashboard
+# Cobbie 0.90.0 — he tells you when he cannot see you
 
-## Outcome
+Artifact: `cobbie-0.90.0.jar`.
 
-Cobbie now measures his own autonomous session instead of leaving the evidence in scattered log lines.
-The harness is observational only: it does not choose work, change cadence, alter permissions, or make an
-autonomous action more likely.
+The one defect nobody could reproduce: a companion standing **bit-identical for thirty seconds** with the
+owner fourteen blocks away in hilly terrain. It was seen once, in a full suite, and survived a probe that
+ran the same fixture twenty-five times in a row. This slice stops waiting for terrain to produce it and
+builds it instead.
 
-`/cobbie metrics` prints a read-only summary for the nearby companion:
+## The freeze, made on purpose
 
-- session time and plan wall-time;
-- shortlist offers, empty assessments, choices, WAIT/rejected answers, and start refusals;
-- started, completed, failed, cancelled, and expired plans;
-- owner interruptions and completion / wait / interruption rates;
-- an activity breakdown in `offered/chosen/completed` form, with hunting separate from collecting and
-  tidying separate from gathering.
+`CobbieUnseenTest` seals him in an obsidian room with a three-wide interior, stands the owner twelve blocks
+away on flat ground in the owner's own loaded chunk, and gives him a generous minute to close a gap:
 
-The counters live on the companion and reset when that companion is spawned or reloaded. They are not
-persisted and nothing is written to disk by the command.
+```
+BEFORE  [unseen] before:  t=39  dist=11.12  sight=VISIBLE  navDone=true  ownerChunkLoaded=true  lines=[]
+        [unseen] t=279  pos=(3.408, -60.0, 2.503)  dist=11.09  ...  lines=[]
+        — 240 ticks, no path, no words, three centimetres of drift
+AFTER   [unseen] said the line at tick 77
+        [unseen] gave up at tick 317
+        [unseen] ok: one line, one deadline, and he walked 3.07 blocks after the room came down
+```
 
-## Implementation
+That is the fingerprint, produced deterministically: he is not being interrupted, his chunk is ticking, the
+owner is in the loaded world, and there is simply no way from where he stands to where the owner is.
 
-- `AutonomyMetrics` is a pure Java, per-entity session counter with immutable snapshots and exactly-once
-  terminal settlement by plan id.
-- `OpportunityCycle` records the shortlist, the model's choice or rejection, and a start refusal.
-- `CobbieEntity` records the accepted plan id, its terminal status, and owner cancellation. A report from
-  a different plan cannot close the autonomous plan's metrics.
-- `CobbieCommands` exposes `/cobbie metrics`; reading it changes no counter and makes no model call.
+## What the code got wrong
 
-## Verified
+Two silences, both in `followOwnerTick`:
 
-| what | result |
-|---|---|
-| `JAVA_HOME=C:/Users/rishi/jdk25 ./gradlew cleanTest test --no-daemon` | **385 tests, 0 failed, 6 skipped** |
-| `JAVA_HOME=C:/Users/rishi/jdk25 ./gradlew compileGametestJava --no-daemon` | passed |
-| `runClientGameTest -PcobbieTests=Initiative --no-build-cache --rerun-tasks` | **1 passed of 1**; completed gather/build counted once and `/cobbie metrics` read back without mutating counters |
-| `runClientGameTest -PcobbieTests=Initiative,Opportunity,Commands --no-build-cache --rerun-tasks` | **3 passed of 3** |
-| `runClientGameTest --no-build-cache --rerun-tasks` | **83 passed, 2 failed of 85** — only `CobbieSmokeTest` and `CobbieChatTest`, both because no connected brain was available |
-| `JAVA_HOME=C:/Program Files/Eclipse Adoptium/jdk-25.0.4.101-hotspot ./gradlew build --no-daemon` | passed; jar metadata reads `cobbie` 0.90.0 with entrypoints and 177 classes |
+- **The refusal counter was a flag.** The direct-range branch did `followMisses = moveTo(...) ? 0 : 1` — a
+  refused path reset the run to *one*, so a way that never exists could never read as more than a single
+  miss. The counter that shortens his next aim was also the only evidence of a pattern, and it could not
+  hold one.
+- **`stepToward` returning null was not counted at all.** When the ground along the line to the owner is not
+  loaded, no waypoint is returned and no path is even asked for; the loop returned, silently, every twelve
+  ticks.
 
-## Installed
+0.75.2 already turned *one* of the two reasons he cannot get to the owner into a bounded, named wait: the
+owner's chunk not being loaded. That half was complete and stayed complete — see the limit below — and the
+other half, the pathfinder saying no, was the one that could actually be reached.
 
-- Built artifact: `build/libs/cobbie-0.90.0.jar`.
-- Installed artifact: `%APPDATA%/.minecraft/mods/cobbie-0.90.0.jar`; SHA-256 matches the built jar.
-- Previous `cobbie-0.89.0.jar` is parked in `mods/_parked/`.
-- Global Fabric audit: exactly one Cobbie jar and zero duplicate Fabric mod ids.
-- Source is committed as the baseline for the practical-parity roadmap.
+## What he does now
 
-## Live acceptance gate — blocked, not passed
+`presence/FollowSight` takes a **reason** instead of a boolean, so both halves share one shape and one line:
 
-The approved 20-minute unscripted session could not start on this machine:
+- `UNLOADED` — the owner's chunk is not loaded, so there is nothing to path into;
+- `UNREACHABLE` — the owner is here and the pathfinder has refused three times running (forty ticks of
+  trying, long enough that a chunk still streaming in never earns a line);
+- `VISIBLE` — follow normally.
 
-- nothing is listening on the KeyPool gateway at `127.0.0.1:8787`;
-- the current Cobbie config points at Groq but has no API key, and all `COBBIE_*` / `COBBIE_LIVE_*`
-  brain variables are unset;
-- KeyPool has a local gateway token and the `pooled-model` alias, but **zero provider routes or provider
-  keys** configured.
+One episode: he says `i can't see where you are from here` on the first tick of it and never again for that
+episode. Inside the deadline (200 ticks, ten seconds) he keeps trying at the ordinary repath cadence. Past
+it the state is `GAVE_UP`: the fast retries stop, and he tries once every sixty ticks instead — quiet, so
+the pathfinder is not hammered at nothing, but still trying, so an owner who walks back into reach is
+followed without having to say anything. A path found, or his owner stepping inside follow distance, ends
+the episode on the same tick and clears it; a later disappearance is a new episode and may speak once more.
 
-No model call, paid request, or live autonomy claim was made. Restoring a provider route and key in
-KeyPool, starting the gateway, and supplying those values to Cobbie is the prerequisite for the live
-session.
+## What this does not claim
 
-A second acceptance gap is visible in the current code: owner corrections are stored as `PREFERENCE`
-memories for normal chat, but `OpportunitySelector` does not include `WorldMemory.promptBlock` in its
-shortlist prompt. Preference adaptation therefore remains unproven for autonomous choice even after the
-brain is restored.
+**The chunk half is not reachable from a real player in singleplayer, and this slice does not pretend it
+is.** A player's own chunk is always loaded — that is what a player ticket *is* — so
+`level().isLoaded(owner.blockPosition())` is true wherever the owner walks. The sealed-room run prints
+`ownerChunkLoaded=true` throughout, from the same class, rather than asserting the branch is exercised. The
+`UNLOADED` path stays pinned by unit tests and would fire the day the game lets a player's chunk unload
+(multiplayer, which is parked). Whether the original thirty-second freeze was this reach half or something
+nobody has found yet is **not settled by this slice**: what is settled is that the reach half produced the
+identical fingerprint every time it was asked for, and that it is gone.
 
-## Limits
+## Tests
 
-- This is a session harness, not a historical exporter.
-- Plan wall-time runs from autonomous start to terminal settlement; if an urgent owner job suspends the
-  autonomous plan, that suspended time is still included.
-- The harness measures outcomes and interventions. It does not claim to infer whether an action felt
-  useful to the owner.
-
-## Next
-
-Restore a KeyPool provider credential, then run the 20-minute gate with `/cobbie metrics` captured at the
-end. Keep the preference-prompt gap explicit until autonomous choice can demonstrate a corrected
-preference.
+- Unit: `380 tests, 42 classes, 0 failures, 6 skipped` (the opt-in live provider checks). `FollowSightTest`
+  gains the reach half: one line for a refused path, the same deadline, a path found ending the episode, and
+  a reason changing mid-episode buying no second line.
+- In game, only the classes this change can reach: `CobbieUnseenTest` (new), `CobbieFollowTest`,
+  `CobbieFollowProbeTest` (8 of 8 rounds closed the gap), `CobbieApproachTest`, `CobbieClimbTest`,
+  `CobbieReachTest`, `CobbieSwimTest`, `CobbieTerrainTest`, `CobbieWallRescueTest`, `CobbieMemoryWorldTest`,
+  `CobbieUnsatTest`.
+- Run with `--no-build-cache --rerun-tasks`, and with `--offline`: Loom's configuration phase fails on this
+  box with `Failed download after 3 attempts` while fetching the Mojang manifest, which is the network and
+  not the mod.

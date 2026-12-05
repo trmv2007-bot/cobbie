@@ -56,7 +56,7 @@ public final class BrainPresets {
 			null, null, "key from your provider");
 
 	public static final Preset OLLAMA = new Preset("ollama", "Ollama (this PC)", "ollama",
-			"http://127.0.0.1:11434", "lfm2.5:8b", "Ollama needs no key");
+			"http://127.0.0.1:11434", "SparkLLM/Spark-X2.6-4B:q4_k_m", "Ollama needs no key");
 
 	/** Cycle order for the Provider button: hosted first, local last. */
 	public static final List<Preset> ALL = List.of(GROQ, OPENAI, OPENROUTER, KEYPOOL, CUSTOM, OLLAMA);

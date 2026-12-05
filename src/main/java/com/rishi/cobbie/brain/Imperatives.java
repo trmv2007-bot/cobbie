@@ -17,8 +17,13 @@ import java.util.Locale;
  */
 final class Imperatives {
 
-	/** A recognised command: the verb to queue and its target (item id, usually empty). */
-	record Hit(String verb, String target) {}
+	/** A recognised command: the verb to queue, its target (item id, usually empty), and any count. */
+	record Hit(String verb, String target, String data) {
+
+		Hit(String verb, String target) {
+			this(verb, target, "");
+		}
+	}
 
 	/** Words that are noise around the verb, stripped before matching a target item. */
 	private static final List<String> FILLER = List.of(
@@ -80,6 +85,53 @@ final class Imperatives {
 		if (text.startsWith("search for ")) {
 			return new Hit("lookup", text.substring("search for ".length()).trim());
 		}
+		// "bring me 16 iron" is four words and a count, and no coordinates at all: the whole errand is
+		// finding where the thing is, which is exactly what the model cannot know and the world can.
+		if (head.equals("fetch") || head.equals("bring") || core.startsWith("get me ")
+				|| core.startsWith("grab me ") || core.startsWith("fetch me ")
+				|| core.startsWith("bring me ")) {
+			Hit errand = errand(words);
+			if (errand != null) return errand;
+		}
 		return null;
+	}
+
+	/** Words that describe an errand rather than name a thing: "get me out of here" is not a fetch. */
+	private static final List<String> NOT_A_THING = List.of(
+			"out", "here", "there", "up", "down", "back", "over", "away", "around", "something",
+			"anything", "help", "home", "rest", "food", "water", "it");
+
+	/**
+	 * "bring me 16 iron" reads as fetch, target iron, data 16 — the number is the count wherever it
+	 * falls, and the words left over are the owner's name for the thing.
+	 */
+	private static Hit errand(List<String> words) {
+		int count = 1;
+		java.util.List<String> named = new java.util.ArrayList<>();
+		for (String word : words) {
+			if (word.equals("fetch") || word.equals("bring") || word.equals("get") || word.equals("grab")
+					|| word.equals("me") || word.equals("for") || word.equals("to")) {
+				continue;
+			}
+			if (!word.isEmpty() && word.chars().allMatch(Character::isDigit)) {
+				try {
+					count = Math.min(999, Math.max(1, Integer.parseInt(word)));
+				} catch (NumberFormatException ignored) {
+					// a number too long to read is no number
+				}
+				continue;
+			}
+			named.add(word);
+		}
+		if (named.isEmpty() || named.size() > 4) return null;
+		for (String word : named) {
+			if (NOT_A_THING.contains(word)) return null;
+		}
+		StringBuilder target = new StringBuilder();
+		for (String word : named) {
+			if (target.length() > 0) target.append('_');
+			target.append(singular(word));
+		}
+		return new Hit("fetch", target.toString(), String.valueOf(count));
 	}
 }

@@ -152,12 +152,18 @@ public final class CobbieMemoryWorldTest implements FabricClientGameTest {
             String putRefusal = server.computeOnServer(s -> CobbieTestSupport.cobbie(s).orElseThrow()
                     .offerPlan("put the iron in the chest", List.of(new ActionIntent(ActionVocabulary.PUT,
                             "minecraft:iron_ingot", chest.getX(), chest.getY(), chest.getZ(), "5"))));
-            if (putRefusal != null) throw new AssertionError("The put was refused outright: " + putRefusal);
-            CobbieTestSupport.awaitPlanSettled(server, 400);
-            String report = CobbieTestSupport.lastReport(server);
-            if (!report.contains("nothing to put things in")) {
-                throw new AssertionError("A put at an empty square did not say the container was gone: " + report);
+            // 0.104.0 moved this refusal in front of the plan (takeCannotStart), and this fixture still
+            // expected a born plan with the sentence in its report. The memory is still a hint and the
+            // question is still the same one: the chest it names is gone, so the sentence comes first.
+            if (putRefusal == null) {
+                throw new AssertionError("A put at a square the memory named, and the world no longer"
+                        + " holds, was born as a plan");
             }
+            if (!putRefusal.contains("nothing to put things in")) {
+                throw new AssertionError("A put at an empty square did not say the container was gone: "
+                        + putRefusal);
+            }
+            String report = putRefusal;
             int stillCarried = server.computeOnServer(s -> CobbieTestSupport.cobbie(s).orElseThrow()
                     .countItem("minecraft:iron_ingot"));
             if (stillCarried != TAKEN) {
