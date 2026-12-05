@@ -324,6 +324,17 @@ public final class CobbieWeaponTest implements FabricClientGameTest {
             }
             attacker.getLookControl().setLookAt(cobbie);
             cobbie.getLookControl().setLookAt(attacker);
+            // The look controls only take effect on the next AI tick, so this blow could land before
+            // either body had turned — a shield that is up but not facing the attacker blocks nothing,
+            // and the same tree could measure a block or a full hit depending on tick order. Pin both
+            // rotations to the line between them so the arc is the one this case means to measure.
+            float facing = (float) (Math.toDegrees(Math.atan2(attacker.getZ() - cobbie.getZ(),
+                    attacker.getX() - cobbie.getX()))) - 90.0F;
+            cobbie.setYRot(facing);
+            cobbie.setYHeadRot(facing);
+            cobbie.setXRot(0.0F);
+            attacker.setYRot(facing + 180.0F);
+            attacker.setYHeadRot(facing + 180.0F);
             boolean blocking = cobbie.isBlocking();
             float before = cobbie.getHealth();
             attacker.doHurtTarget(s.overworld(), cobbie);
