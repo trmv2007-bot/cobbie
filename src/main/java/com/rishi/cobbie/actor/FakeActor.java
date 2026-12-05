@@ -585,6 +585,9 @@ public final class FakeActor {
 	    public void aim(float yaw, float pitch) {
 	        actor.setYRot(yaw);
 	        actor.setXRot(pitch);
+	        // A living body's view vector reads the head yaw, not the body yaw: without this an item
+	        // that shoots along getViewVector (the crossbow) fires wherever the actor last looked.
+	        actor.setYHeadRot(yaw);
 	    }
 
 	    public void stageAmmo(List<ItemStack> stacks) {
