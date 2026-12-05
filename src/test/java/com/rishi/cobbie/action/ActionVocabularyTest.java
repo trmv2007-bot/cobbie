@@ -41,6 +41,15 @@ class ActionVocabularyTest {
 	}
 
 	@Test
+	void eatIsAWorldChangingVerb() {
+		assertEquals("eat", ActionVocabulary.normalise("eat"));
+		assertTrue(ActionVocabulary.isAllowed("eat"));
+		assertTrue(ActionVocabulary.describe().contains("eat"));
+		assertTrue(ActionVocabulary.isWorldChanging("eat"));
+		assertTrue(ActionVocabulary.provesWorld("eat"));
+	}
+
+	@Test
 	void inventedVerbsAreRejected() {
 		assertNull(ActionVocabulary.normalise("teleport"));
 		assertNull(ActionVocabulary.normalise(""));
