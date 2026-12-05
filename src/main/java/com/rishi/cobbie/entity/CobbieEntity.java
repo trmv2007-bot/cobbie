@@ -87,6 +87,8 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.entity.AbstractFurnaceBlockEntity;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.levelgen.Heightmap;
+import net.minecraft.world.level.pathfinder.Node;
+import net.minecraft.world.level.pathfinder.Path;
 import net.minecraft.world.level.pathfinder.PathType;
 import net.minecraft.world.level.storage.ValueInput;
 import net.minecraft.world.level.storage.ValueOutput;
@@ -2341,7 +2343,12 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 			// reach also ends any episode: there is nothing left to reach for.
 			followMisses = 0;
 			followSight.onTick(FollowSight.Sight.VISIBLE, this.tickCount);
-			if (!isBusy() && this.tickCount % 20 == 0) getNavigation().stop();
+			if (!isBusy()) {
+				if (this.tickCount % 20 == 0) getNavigation().stop();
+				// An experience bottle for gear the experience would mend. The condition and the
+				// throttle are the throw rule's; standing next to you is the only moment it can land.
+				RangedCombat.giftExperience(this, owner);
+			}
 			recallSamplePos = null;
 			return;
 		}
@@ -2397,8 +2404,13 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		if (distSq <= FOLLOW_DIRECT_RANGE * FOLLOW_DIRECT_RANGE) {
 			// One refusal in a row counts, four in a row is a way that does not exist — that is what the
 			// sight state reads, so this counter has to be a run and not a flag.
-			followMisses = getNavigation().moveTo(owner.getX(), owner.getY(), owner.getZ(), 0.9)
-					? 0 : Math.min(4, followMisses + 1);
+			boolean moved = getNavigation().moveTo(owner.getX(), owner.getY(), owner.getZ(), 0.9);
+			followMisses = moved ? 0 : Math.min(4, followMisses + 1);
+			// A path that stops short of you is a way that does not exist, even though the pathfinder
+			// answered: it returns the closest it could reach. The pearl is the one movement tool that
+			// does not need a path, and it is thrown only when its own arc lands at your side.
+			if ((!moved || !pathEndsAt(getNavigation().getPath(), owner))
+					&& RangedCombat.pearlToOwner(this, owner)) return;
 			return;
 		}
 		// Too far for one plan: walk to the next point along the line instead, and re-aim as it
@@ -2424,6 +2436,24 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	 */
 	private double followStepLength() {
 		return Math.max(6.0, FOLLOW_STEP / (1.0 + followMisses * 0.5));
+	}
+
+	/**
+	 * Whether the navigator's own path ends where his owner actually is.
+	 *
+	 * <p>A path that merely exists is not a way there: the pathfinder answers with a partial path to
+	 * the closest node it could reach, so a walk along it stops at the lip of a ravine and looks
+	 * exactly like following. The end node is the stance, and this asks whether that stance is the
+	 * owner's block (within the two blocks a stance can be off by and still count as arriving).
+	 */
+	private static boolean pathEndsAt(Path path, ServerPlayer owner) {
+		if (path == null) return false;
+		Node end = path.getEndNode();
+		if (end == null) return false;
+		BlockPos at = owner.blockPosition();
+		return Math.abs(end.x - at.getX()) <= 2
+				&& Math.abs(end.y - at.getY()) <= 2
+				&& Math.abs(end.z - at.getZ()) <= 2;
 	}
 
 	/** The out-of-sight state, so a caller that has to report it can. */
