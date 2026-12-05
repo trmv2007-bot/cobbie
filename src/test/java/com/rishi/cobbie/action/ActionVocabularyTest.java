@@ -56,4 +56,24 @@ class ActionVocabularyTest {
 		assertNull(ActionVocabulary.normalise(null));
 		assertFalse(ActionVocabulary.isAllowed("summon"));
 	}
+
+	@Test
+	void vehicleVerbsAreFirstClassWorldActions() {
+		assertEquals(ActionVocabulary.DRIVE, ActionVocabulary.normalise("steer"));
+		assertEquals(ActionVocabulary.STOP_VEHICLE, ActionVocabulary.normalise("brake"));
+		assertEquals(ActionVocabulary.DISMOUNT, ActionVocabulary.normalise("get-off"));
+		assertTrue(ActionVocabulary.needsPosition(ActionVocabulary.DRIVE));
+		assertFalse(ActionVocabulary.needsPosition(ActionVocabulary.STOP_VEHICLE));
+		assertFalse(ActionVocabulary.needsPosition(ActionVocabulary.DISMOUNT));
+		assertTrue(ActionVocabulary.provesWorld(ActionVocabulary.DRIVE));
+		assertTrue(ActionVocabulary.provesWorld(ActionVocabulary.STOP_VEHICLE));
+		assertTrue(ActionVocabulary.provesWorld(ActionVocabulary.DISMOUNT));
+	}
+
+	@Test
+	void driveDescriptionNamesVehicleKindAndStoppingBehavior() {
+		assertTrue(ActionVocabulary.describe().contains(
+				ActionVocabulary.DRIVE + " (needs x,y,z; target = boat|minecart; drives there and stops)"),
+				ActionVocabulary.describe());
+	}
 }

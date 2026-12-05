@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.List;
 
+import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -281,5 +282,81 @@ class ActionParserTest {
 		ActionPlan plan = ActionParser.parse("{\"answer\":\"" + huge + "\",\"actions\":[{\"action\":\"answer\","
 				+ "\"target\":\"\",\"x\":0,\"y\":0,\"z\":0}]}");
 		assertTrue(plan.answer().length() <= 4100, "answer should be capped, was " + plan.answer().length());
+	}
+
+	@Test
+	void driveNeedsAVehicleKindAndDestination() {
+		ActionPlan missingKind = ActionParser.parse("{\"answer\":\"ok\",\"actions\":["
+				+ "{\"action\":\"drive\",\"target\":\"\",\"x\":10,\"y\":64,\"z\":12}]}");
+
+		assertTrue(missingKind.problems().stream().anyMatch(p -> p.contains("non-empty")),
+				missingKind.problems().toString());
+		assertFalse(missingKind.actions().stream()
+				.anyMatch(a -> a.action().equals(ActionVocabulary.DRIVE)));
+
+		ActionPlan missingPlace = ActionParser.parse("{\"answer\":\"ok\",\"actions\":["
+				+ "{\"action\":\"drive\",\"target\":\"boat\"}]}");
+
+		assertTrue(missingPlace.problems().stream().anyMatch(p -> p.contains("missing coordinate")),
+				missingPlace.problems().toString());
+		assertFalse(missingPlace.actions().stream()
+				.anyMatch(a -> a.action().equals(ActionVocabulary.DRIVE)));
+	}
+
+	@Test
+	void driveAliasesReachTheVehicleControllerContract() {
+		ActionPlan plan = ActionParser.parse("{\"answer\":\"ok\",\"actions\":["
+				+ "{\"action\":\"pilot\",\"target\":\"minecart\",\"x\":10,\"y\":64,\"z\":12}]}");
+
+		assertEquals(1, plan.actions().size());
+		assertEquals(ActionVocabulary.DRIVE, plan.actions().get(0).action());
+		assertEquals("minecart", plan.actions().get(0).target());
+		assertTrue(plan.problems().isEmpty(), plan.problems().toString());
+	}
+
+	@Test
+	void driveAcceptsOakBoatDescription() {
+		assertDriveAccepted("oak boat");
+	}
+
+	@Test
+	void driveAcceptsRaftDescription() {
+		assertDriveAccepted("raft");
+	}
+
+	@Test
+	void driveAcceptsCartDescription() {
+		assertDriveAccepted("cart");
+	}
+
+	@Test
+	void driveAcceptsMinecartWithProximityHint() {
+		assertDriveAccepted("minecart nearby");
+	}
+
+	private static void assertDriveAccepted(String target) {
+		ActionPlan plan = ActionParser.parse("{\"answer\":\"ok\",\"actions\":["
+				+ "{\"action\":\"drive\",\"target\":\"" + target + "\",\"x\":10,\"y\":64,\"z\":12}]}");
+
+		assertTrue(plan.problems().isEmpty(), plan.problems().toString());
+		assertEquals(1, plan.actions().size());
+		assertEquals(ActionVocabulary.DRIVE, plan.actions().get(0).action());
+		assertEquals(target, plan.actions().get(0).target());
+		assertEquals(10, plan.actions().get(0).x());
+		assertEquals(64, plan.actions().get(0).y());
+		assertEquals(12, plan.actions().get(0).z());
+	}
+
+	@Test
+	void driveRejectsTargetsThatAreNotVehicles() {
+		ActionPlan plan = ActionParser.parse("{\"answer\":\"ok\",\"actions\":["
+				+ "{\"action\":\"drive\",\"target\":\"horse\",\"x\":10,\"y\":64,\"z\":12}]}");
+
+		assertAll(
+				() -> assertTrue(plan.problems().stream()
+						.anyMatch(p -> p.contains("boat") && p.contains("minecart")),
+						plan.problems().toString()),
+				() -> assertFalse(plan.actions().stream()
+						.anyMatch(a -> a.action().equals(ActionVocabulary.DRIVE))));
 	}
 }

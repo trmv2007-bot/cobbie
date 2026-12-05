@@ -12,6 +12,9 @@
     "main": ["com.rishi.cobbie.Cobbie"],
     "client": ["com.rishi.cobbie.client.CobbieClient"]
   },
+  "mixins": [
+    "cobbie.mixins.json"
+  ],
   "depends": {
     "fabricloader": ">=0.19.5",
     "minecraft": "~26.3",

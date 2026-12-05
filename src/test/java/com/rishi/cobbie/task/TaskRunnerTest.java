@@ -234,6 +234,26 @@ class TaskRunnerTest {
 	}
 
 	@Test
+	void cancellationAfterAFinishedPlanClearsParkedWork() {
+		Fake exec = new Fake().asynchronous();
+		TaskRunner runner = new TaskRunner(exec, 6, 0, 60_000);
+		runner.start("drive east", List.of(intent(ActionVocabulary.DRIVE)), false);
+		runner.tick(System.currentTimeMillis());
+		runner.start("wave", List.of(intent(ActionVocabulary.WAVE)), true);
+		exec.script.add(ActionOutcome.ok("wave", "waved", ActionEvidence.ownAct("i waved")));
+		runner.tick(System.currentTimeMillis());
+		runner.tick(System.currentTimeMillis());
+		assertFalse(runner.hasActiveTask());
+		assertEquals(TaskPlan.Status.COMPLETED, runner.plan().status());
+
+		assertTrue(runner.cancel("owner asked to stop the vehicle"));
+		for (int i = 0; i < 8; i++) runner.tick(System.currentTimeMillis());
+
+		long drives = exec.begun.stream().filter(i -> ActionVocabulary.DRIVE.equals(i.action())).count();
+		assertEquals(1, drives, "a finished urgent plan must not let the parked drive resume: " + exec.begun);
+	}
+
+	@Test
 	void abandoningTheProjectDropsItAndLeavesTheOwnersNextJobWaiting() {
 		Fake exec = new Fake().asynchronous();
 		TaskRunner runner = new TaskRunner(exec, 6, 0, 60_000);
