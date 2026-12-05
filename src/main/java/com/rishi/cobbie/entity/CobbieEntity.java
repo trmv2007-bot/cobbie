@@ -9,6 +9,7 @@ import com.rishi.cobbie.action.ActionVocabulary;
 import com.rishi.cobbie.action.MiningController;
 import com.rishi.cobbie.action.ToolChoice;
 import com.rishi.cobbie.actor.FakeActor;
+import com.rishi.cobbie.combat.RangedCombat;
 import com.rishi.cobbie.config.CobbieConfig;
 import com.rishi.cobbie.craft.CraftChain;
 import com.rishi.cobbie.craft.CraftRecipes;
@@ -74,6 +75,7 @@ import net.minecraft.world.entity.monster.Enemy;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.item.ProjectileWeaponItem;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
@@ -88,6 +90,7 @@ import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -313,6 +316,8 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	 * next one is allowed — see {@link #attackStrength()}.
 	 */
 	private int lastSwingTick;
+	/** The draw in progress, the cached shoot-or-swing answer, and the tridents that must come home. */
+	private final RangedCombat.State ranged = new RangedCombat.State();
 	/**
 	 * What he is fighting, by identity rather than by the entity handle: a target that dies or walks out of
 	 * a loaded chunk leaves {@code getTarget()} null, and "nothing left to fight" then has to be able to say
@@ -530,6 +535,10 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	@Override
 	protected void registerGoals() {
 		this.goalSelector.addGoal(1, new FloatGoal(this));
+		// Before the melee goal at the same priority: a target the rule says he cannot reach is shot
+		// at, and a target it says he can reach is left to the melee goal on the next tick. The
+		// selector runs same-priority goals in the order they were added, and this one locks MOVE.
+		this.goalSelector.addGoal(2, new GatedRangedAttack(this));
 		this.goalSelector.addGoal(2, new GatedMeleeAttack(this));
 		// Doors: a player opens them; so does he, and the navigator is told they are passable so it
 		// does not route a long way around a house to reach a bed inside it.
@@ -577,6 +586,49 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		protected void checkAndPerformAttack(LivingEntity target) {
 			if (target == null || !this.mob.getSensing().hasLineOfSight(target)) return;
 			cobbie.trySwingAt(target);
+		}
+	}
+
+	/**
+	 * A ranged fight: stand and shoot at a target the rule says he cannot reach.
+	 *
+	 * <p>Same rule as the attack verb ({@link RangedCombat#decideCached}), so a defensive skeleton on a
+	 * ledge and an owner's "kill that skeleton" are one answer. The goal takes MOVE as well as LOOK, so
+	 * the melee goal cannot walk him toward a target he was told not to walk to; when the decision turns
+	 * back to melee the goal stops and the melee goal starts.
+	 */
+	private static final class GatedRangedAttack extends Goal {
+		private final CobbieEntity cobbie;
+
+		GatedRangedAttack(CobbieEntity cobbie) {
+			this.cobbie = cobbie;
+			this.setFlags(EnumSet.of(Goal.Flag.MOVE, Goal.Flag.LOOK));
+		}
+
+		@Override
+		public boolean canUse() {
+			if (!CobbieConfig.isCombatAllowed() || cobbie.isRetreating()) return false;
+			LivingEntity target = cobbie.getTarget();
+			return target != null && target.isAlive() && RangedCombat.decideCached(cobbie, target).ranged();
+		}
+
+		@Override
+		public boolean canContinueToUse() {
+			if (!CobbieConfig.isCombatAllowed() || cobbie.isRetreating()) return false;
+			LivingEntity target = cobbie.getTarget();
+			return target != null && target.isAlive() && cobbie.isLegalTarget(target)
+					&& RangedCombat.decideCached(cobbie, target).ranged();
+		}
+
+		@Override
+		public void tick() {
+			LivingEntity target = cobbie.getTarget();
+			if (target != null) RangedCombat.tick(cobbie, target);
+		}
+
+		@Override
+		public void stop() {
+			RangedCombat.cancel(cobbie);
 		}
 	}
 
@@ -1786,6 +1838,7 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		hazardRescueTick();
 		disengageTick();
 		shieldTick();
+		RangedCombat.tickInFlight(this);
 		updateNameplate();
 		followOwnerTick();
 		threatWatchTick();
@@ -2874,6 +2927,7 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 
 	@Override
 	public void interrupt() {
+		RangedCombat.cancel(this);
 		closeMiningLease();
 		mining.cancel();
 		narrator.clear();
@@ -3055,12 +3109,24 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	}
 
 	private void clearActive() {
+		RangedCombat.cancel(this);
 		closeMiningLease();
 		mining.cancel();
 		active = null;
 		activeTarget = null;
 		workTarget = null;
 		navigatingForAction = false;
+	}
+
+	/**
+	 * The ranged state this body carries: one draw at a time and the tridents still in the air.
+	 *
+	 * <p>Public for the in-game suite and for {@link RangedCombat}, which owns the policy; it is not a
+	 * second source of truth about what he is doing — {@link #attackTick} and the ranged goal both go
+	 * through the same {@link RangedCombat} calls.
+	 */
+	public RangedCombat.State rangedState() {
+		return ranged;
 	}
 
 	/**
@@ -3094,6 +3160,8 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	 */
 	boolean trySwingAt(LivingEntity target) {
 		if (target == null || !isLegalTarget(target)) return false;
+		// A body cannot swing and draw at once: the range that is being aimed is the range that fires.
+		if (RangedCombat.isDrawing(this)) return false;
 		// The cheap answer first: a weapon is only worth reaching for when the swing is otherwise
 		// ready, so the bag is read once per cooldown instead of once per tick.
 		if (attackStrength() < 1.0f) return false;
@@ -3184,6 +3252,32 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		this.setItemInHand(InteractionHand.MAIN_HAND, taken);
 		if (!inHand.isEmpty()) addItem(inHand);
 		lastSwingTick = this.tickCount;
+	}
+
+	/**
+	 * The game's own ammunition search, for a body that is not a player.
+	 *
+	 * <p>{@code LivingEntity.getProjectile} is the hook every ranged item asks — {@code Player}
+	 * overrides it to look in the offhand and then the bag, and a plain mob inherits an empty stack.
+	 * He has a bag, so he answers the same way a player does: the held projectile first (a quiver-like
+	 * offhand), then the first matching stack in bag order. The game's own predicate decides what
+	 * counts, so tipped arrows, spectral arrows and a crossbow's firework are included without a list
+	 * here.
+	 */
+	@Override
+	public ItemStack getProjectile(ItemStack heldWeapon) {
+		if (heldWeapon == null || !(heldWeapon.getItem() instanceof ProjectileWeaponItem weapon)) {
+			return ItemStack.EMPTY;
+		}
+		java.util.function.Predicate<ItemStack> supported = weapon.getSupportedHeldProjectiles();
+		ItemStack off = this.getOffhandItem();
+		if (!off.isEmpty() && supported.test(off)) return off;
+		java.util.function.Predicate<ItemStack> all = weapon.getAllSupportedProjectiles();
+		for (int slot = 0; slot < inventory.getContainerSize(); slot++) {
+			ItemStack stack = inventory.getItem(slot);
+			if (!stack.isEmpty() && all.test(stack)) return stack;
+		}
+		return ItemStack.EMPTY;
 	}
 
 	private double reachSquared() {
@@ -7448,6 +7542,9 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 			lowerShield();
 			return;
 		}
+		// A draw and a raised shield are both uses of the body, and the game allows one at a time.
+		// The ranged rule only chooses targets he cannot walk to, so the bow has the hands.
+		if (RangedCombat.isDrawing(this)) return;
 		LivingEntity threat = nearestEngagingThreatWithin(SHIELD_THREAT_RANGE);
 		if (threat == null || !raiseShieldIfCarried()) {
 			lowerShield();
@@ -7726,6 +7823,13 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 			this.setTarget(null);
 			clearActive();
 			return ActionOutcome.fail("attack", "i am too badly hurt to keep fighting");
+		}
+		// The same rule the defensive goal asks: a target he cannot reach, can see, and has a shot at
+		// is fought at range; one he can reach is walked to and hit. The ranged tick owns the draw
+		// across ticks and returns null until a shot has left.
+		if (RangedCombat.decideCached(this, target).ranged()) {
+			RangedCombat.tick(this, target);
+			return null;
 		}
 		if (trySwingAt(target)) {
 			if (target.isAlive()) {
@@ -8465,6 +8569,14 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		} catch (Exception e) {
 			Cobbie.LOGGER.warn("Cobbie could not save his bag: {}", e.toString());
 		}
+		// A loyal trident in the air is still his, and the game will fly it back after a reload. Its
+		// identity is saved so the item can be put back in his hand when it lands; the stack itself is
+		// read off the trident, which carries its own durability and enchantments.
+		java.util.Set<UUID> tridents = ranged.trackedTridents();
+		if (!tridents.isEmpty()) {
+			var list = out.list("CobbieThrownTridents", Codec.STRING);
+			for (UUID id : tridents) list.add(id.toString());
+		}
 	}
 
 	@Override
@@ -8523,6 +8635,13 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 			}
 		} catch (Exception e) {
 			Cobbie.LOGGER.warn("Cobbie's saved bag could not be read: {}", e.toString());
+		}
+		for (String raw : in.listOrEmpty("CobbieThrownTridents", Codec.STRING)) {
+			try {
+				ranged.track(UUID.fromString(raw), ItemStack.EMPTY);
+			} catch (IllegalArgumentException ignored) {
+				// A malformed id names no trident; it is dropped rather than left as a phantom.
+			}
 		}
 	}
 }
