@@ -36,7 +36,9 @@ public final class CobbieUseTest implements FabricClientGameTest {
     @Override
     public void runTest(ClientGameTestContext context) {
         try (TestSingleplayerContext world = CobbieTestSupport.createFlatWorld(context,
-                Difficulty.PEACEFUL, WorldCreationUiState.SelectedGameMode.CREATIVE)) {
+                // Survival is deliberate: exact bag counts require the fake player to consume and
+                // transform items rather than inherit creative-mode infinite-material behavior.
+                Difficulty.PEACEFUL, WorldCreationUiState.SelectedGameMode.SURVIVAL)) {
             CobbieTestSupport.awaitWorld(context);
             TestServerContext server = world.getServer();
             CobbieTestSupport.spawn(context, server);
@@ -151,9 +153,8 @@ public final class CobbieUseTest implements FabricClientGameTest {
                         + server.computeOnServer(s -> s.overworld().getBlockState(lever).toString()), t);
             }
 
-            // 6. An item that acts on its own: a bucket. Filling is not a block interaction in this
-            // version - it raycasts from the eye - so the water is placed right beside him and the
-            // plan runs immediately, which is the state the probe showed working.
+            // 6. A bucket chain with exact body counts: one empty bucket goes in, one water bucket
+            //    comes out, then placing it leaves exactly one empty bucket and a real water source.
             BlockPos water = server.computeOnServer(s ->
                     CobbieTestSupport.cobbie(s).orElseThrow().blockPosition().offset(2, 0, 0));
             server.computeOnServer(s -> {
@@ -163,17 +164,64 @@ public final class CobbieUseTest implements FabricClientGameTest {
                 CobbieTestSupport.cobbie(s).orElseThrow().addItem(new ItemStack(Items.BUCKET, 1));
                 return null;
             });
+            int emptyBefore = carried(server, "minecraft:bucket");
+            int waterBefore = carried(server, "minecraft:water_bucket");
+            if (emptyBefore != 1 || waterBefore != 0) {
+                throw new AssertionError("Bucket fixture expected 1 empty and 0 water buckets, got "
+                        + emptyBefore + " empty and " + waterBefore + " water");
+            }
             String fill = server.computeOnServer(s -> CobbieTestSupport.cobbie(s).orElseThrow().offerPlan(
                     "fill the bucket",
                     List.of(new ActionIntent(ActionVocabulary.USE, "bucket", water.getX(), water.getY(),
                             water.getZ(), ""))));
             if (fill != null) throw new AssertionError("bucket use refused: " + fill);
             try {
-                server.waitFor(s -> carried(s, "minecraft:water_bucket") >= 1, 300);
+                server.waitFor(s -> carried(s, "minecraft:water_bucket") == 1
+                        && carried(s, "minecraft:bucket") == 0, 300);
             } catch (Throwable t) {
-                throw new AssertionError("No water bucket was filled; he carries " + inventory(server)
+                throw new AssertionError("No exact water-bucket fill; he carries " + inventory(server)
                         + " and the water is " + server.computeOnServer(s ->
                         s.overworld().getBlockState(water).toString()), t);
+            }
+            CobbieTestSupport.awaitPlanSettled(server, 400);
+            int emptyAfterFill = carried(server, "minecraft:bucket");
+            int waterAfterFill = carried(server, "minecraft:water_bucket");
+            if (emptyAfterFill != 0 || waterAfterFill != 1) {
+                throw new AssertionError("Filling must turn 1 empty bucket into 1 water bucket: empty "
+                        + emptyBefore + " -> " + emptyAfterFill + ", water " + waterBefore + " -> "
+                        + waterAfterFill);
+            }
+
+            BlockPos support = server.computeOnServer(s ->
+                    CobbieTestSupport.cobbie(s).orElseThrow().blockPosition().offset(0, -1, 4));
+            server.computeOnServer(s -> {
+                CobbieTestSupport.command(s, "setblock " + support.getX() + " " + support.getY()
+                        + " " + support.getZ() + " minecraft:stone");
+                CobbieTestSupport.command(s, "setblock " + support.getX() + " " + support.above().getY()
+                        + " " + support.getZ() + " minecraft:air");
+                return null;
+            });
+            String place = use(server, "water_bucket", support);
+            if (place != null) throw new AssertionError("water-bucket use refused: " + place);
+            try {
+                server.waitFor(s -> {
+                    var state = s.overworld().getBlockState(support.above());
+                    return state.is(Blocks.WATER) && state.getFluidState().isSource()
+                            && carried(s, "minecraft:water_bucket") == 0
+                            && carried(s, "minecraft:bucket") == 1;
+                }, 300);
+            } catch (Throwable t) {
+                throw new AssertionError("No exact water-bucket placement; he carries " + inventory(server)
+                        + " and the target is " + server.computeOnServer(s ->
+                        s.overworld().getBlockState(support.above()).toString()), t);
+            }
+            CobbieTestSupport.awaitPlanSettled(server, 400);
+            int emptyAfterPlace = carried(server, "minecraft:bucket");
+            int waterAfterPlace = carried(server, "minecraft:water_bucket");
+            if (emptyAfterPlace != 1 || waterAfterPlace != 0) {
+                throw new AssertionError("Placing must turn 1 water bucket into 1 empty bucket: empty "
+                        + emptyAfterFill + " -> " + emptyAfterPlace + ", water " + waterAfterFill + " -> "
+                        + waterAfterPlace);
             }
 
             // 7. A second bare-handed block: a button. Pressing it is a momentary state, so the test
@@ -204,9 +252,8 @@ public final class CobbieUseTest implements FabricClientGameTest {
 
             System.out.println("[gametest] use ok: sowed wheat on farmland, bone meal took age " + ageBefore
                     + " -> " + ageAfter + "; a bare hand toggled a lever and pressed a button; a bucket"
-                    + " came back as a water bucket; a throwing"
-                    + " use left his bag and the actor's hand untouched; no phantom player data in the"
-                    + " save");
+                    + " went empty -> water -> empty with exact counts and placed a water source; a throwing"
+                    + " use left his bag and the actor's hand untouched; no phantom player data in the save");
         }
     }
 

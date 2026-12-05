@@ -23,6 +23,7 @@ import net.minecraft.world.item.alchemy.Potions;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
 
 /**
  * His hunger bar, and eating and drinking, measured against the game rather than against my arithmetic.
@@ -70,6 +71,7 @@ public final class CobbieHungerTest implements FabricClientGameTest {
             sprintRule(server);
             mushroomStewReturnsItsBowl(server);
             regenerationIsTheGames(server);
+            regenerationTransitionsAreNarrated(server);
             starvationIsTheGames(server);
             breadUsesTheItemsOwnNutrition(server);
             fullBarRefusesFoodButNotAGoldenApple(server);
@@ -179,6 +181,48 @@ public final class CobbieHungerTest implements FabricClientGameTest {
         }
         System.out.println("[gametest] hunger: one point of health in " + soak
                 + " ticks at full food (health 10 -> " + health + ")");
+    }
+
+    /**
+     * A real regeneration effect must produce a spoken receipt when it is added and another when it is
+     * removed. The effect is Vanilla's; the receipt is the companion's bounded narration window.
+     */
+    private void regenerationTransitionsAreNarrated(TestServerContext server) {
+        server.computeOnServer(s -> {
+            CobbieEntity cobbie = CobbieTestSupport.cobbie(s).orElseThrow();
+            cobbie.removeEffect(MobEffects.REGENERATION);
+            if (!cobbie.addEffect(new MobEffectInstance(MobEffects.REGENERATION, 100, 0))
+                    || !cobbie.hasEffect(MobEffects.REGENERATION)) {
+                throw new AssertionError("The test's regeneration effect was not applied to him");
+            }
+            return null;
+        });
+        try {
+            server.waitFor(s -> CobbieTestSupport.cobbie(s).orElseThrow().recentLines().stream()
+                    .anyMatch(line -> line.toLowerCase(Locale.ROOT).contains("regeneration")), 200);
+        } catch (Throwable t) {
+            throw new AssertionError("Regeneration was added without a spoken receipt: "
+                    + recentLines(server), t);
+        }
+
+        server.computeOnServer(s -> {
+            CobbieEntity cobbie = CobbieTestSupport.cobbie(s).orElseThrow();
+            if (!cobbie.removeEffect(MobEffects.REGENERATION) || cobbie.hasEffect(MobEffects.REGENERATION)) {
+                throw new AssertionError("The test could not remove his regeneration effect");
+            }
+            return null;
+        });
+        try {
+            server.waitFor(s -> CobbieTestSupport.cobbie(s).orElseThrow().recentLines().stream()
+                    .anyMatch(line -> {
+                        String said = line.toLowerCase(Locale.ROOT);
+                        return said.contains("regeneration") && said.contains("wore off");
+                    }), 200);
+        } catch (Throwable t) {
+            throw new AssertionError("Regeneration was removed without a spoken wore-off receipt: "
+                    + recentLines(server), t);
+        }
+        System.out.println("[gametest] hunger: regeneration addition and removal were both narrated");
     }
 
     /**
@@ -448,6 +492,11 @@ public final class CobbieHungerTest implements FabricClientGameTest {
                     + (HEARD.isEmpty() ? "nothing" : String.join(" | ", HEARD)));
         }
         System.out.println("[gametest] hunger: \"" + line + "\" on the panel and in /cobbie status");
+    }
+
+    private static String recentLines(TestServerContext server) {
+        return server.computeOnServer(s -> CobbieTestSupport.cobbie(s)
+                .map(c -> c.recentLines().toString()).orElse("no companion"));
     }
 
     private static FoodProperties foodOf(net.minecraft.world.item.Item item) {

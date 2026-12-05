@@ -1060,3 +1060,18 @@ The other five families in this document are about a claim that is false. This o
 premature: nothing the mod said was untrue, and the owner was still worse off than if it had said nothing.
 The lesson that generalises beyond plans is in the sentence the fix is named for — before a claim is born,
 ask whether the thing it is about can exist.
+
+# Test geometry, not just test timing — 0.111.0
+
+`CobbieWeaponTest`'s shield case failed intermittently on 0.107.0 and 0.108.0: the same tree reported
+`blocking true` with 3.0 health lost on both sides of the comparison, and passed on a rerun. The shield was
+up; the blow was landing outside its arc. `blow()` pointed both entities' look controls at each other and
+then swung in the same server tick, and a look control only applies on the next AI tick — so the blow could
+land before Cobbie's body and head had turned, and vanilla blocks only what comes from in front of the body.
+`blocking` was true and the arc was wrong.
+
+The fix pins both rotations to the line between the two bodies immediately before `doHurtTarget`; no
+assertion and no production code changed. Five consecutive runs passed. It is the swing-timer defect's
+sibling: there the harness measured a blow the game had not allowed yet; here it measured a block the game
+had not been given the geometry to allow. When a combat test disagrees with itself across runs, check the
+body's orientation and the tick it was set on before suspecting the mechanic.

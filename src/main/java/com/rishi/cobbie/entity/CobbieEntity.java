@@ -13,6 +13,7 @@ import com.rishi.cobbie.combat.RangedCombat;
 import com.rishi.cobbie.config.CobbieConfig;
 import com.rishi.cobbie.craft.CraftChain;
 import com.rishi.cobbie.craft.CraftRecipes;
+import com.rishi.cobbie.movement.VehicleController;
 import com.rishi.cobbie.station.Brewing;
 import com.rishi.cobbie.station.Containers;
 import com.rishi.cobbie.station.Smithing;
@@ -73,11 +74,14 @@ import net.minecraft.world.entity.ai.goal.RandomLookAroundGoal;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.monster.Enemy;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.effect.MobEffectInstance;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.ProjectileWeaponItem;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.SlabBlock;
+import net.minecraft.world.level.block.state.properties.SlabType;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.entity.AbstractFurnaceBlockEntity;
@@ -90,6 +94,7 @@ import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.EnumSet;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -139,6 +144,7 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 
 	private static final int WAVE_TICKS = 40;
 	private static final int STEP_DEADLINE_TICKS = 1200;  // 60s per step, then it is abandoned
+	private static final int VEHICLE_STEP_TICKS = 1200;
 	private static final double ARRIVE_RADIUS = 1.5;      // "I have walked there", not "I can touch it"
 	private static final int WALK_GRACE_TICKS = 10;       // let the navigator compute before judging it
 	private static final int MAX_WALK_REPATHS = 3;         // then repair a dropped path, a few times
@@ -251,11 +257,6 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 			Blocks.CHAIN_COMMAND_BLOCK, Blocks.REPEATING_COMMAND_BLOCK, Blocks.JIGSAW,
 			Blocks.END_PORTAL_FRAME);
 
-	/** Blocks that legitimately hang off a wall or lie on the floor. */
-	private static final Set<Block> NO_SUPPORT_NEEDED = Set.of(
-			Blocks.TORCH, Blocks.WALL_TORCH, Blocks.SOUL_TORCH, Blocks.LADDER, Blocks.SNOW,
-			Blocks.TRIPWIRE_HOOK, Blocks.LEVER);
-
 	/** Saved with the entity. ItemStack.OPTIONAL_CODEC tolerates empty slots. */
 	private static final Codec<List<ItemStack>> ITEM_LIST = ItemStack.OPTIONAL_CODEC.listOf();
 
@@ -274,6 +275,7 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 
 	// ---- action execution ----
 	private final TaskRunner tasks;
+	private final VehicleController vehicleController;
 	private final MiningController mining = new MiningController();
 	private FakeActor.Lease miningLease;
 	private Block miningExpectedBlock;
@@ -472,6 +474,7 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 				CobbieConfig.getTaskRetryLimit(),
 				CobbieConfig.getTaskTimeoutSeconds() * 1000L);
 		this.tasks.setListener(this);
+		this.vehicleController = new VehicleController(this);
 		this.setPersistenceRequired(); // a companion must not despawn because you walked away
 
 		// Water is walkable for him. Without this the ground navigator refuses to plan at all while
@@ -837,6 +840,11 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	public String offerUrgentPlan(String request, List<ActionIntent> intents) {
 		lastOwnerContactTick = this.tickCount;
 		Metrics.intervention("urgent: " + request, this.tickCount);
+		if (intents != null && intents.size() == 1 && intents.get(0) != null
+				&& (ActionVocabulary.STOP_VEHICLE.equals(intents.get(0).action())
+						|| ActionVocabulary.DISMOUNT.equals(intents.get(0).action()))) {
+			tasks.cancel("the owner asked me to stop or leave the vehicle");
+		}
 		return offerPlan(request, intents, true);
 	}
 
@@ -1040,6 +1048,7 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 
 	public boolean cancelTask(String reason) {
 		boolean stopped = tasks.cancel(reason);
+		if (stopped && this.isPassenger()) this.stopRiding();
 		if (stopped && initiativePlan) {
 			autonomyMetrics.ownerInterrupted(initiativePlanId, System.currentTimeMillis());
 			initiativePlan = false;
@@ -1136,9 +1145,11 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 				if (wanted == null) yield StepCheck.unknown("i do not know a block called " + intent.target());
 				BlockState standing = level().getBlockState(pos);
 				if (standing.is(wanted.getBlock())) {
-					yield StepCheck.satisfied("the " + blockId(wanted) + " is already standing at " + describe(pos));
+					yield canMergeSlab(standing, wanted)
+							? StepCheck.ready()
+							: StepCheck.satisfied("the " + blockId(wanted) + " is already standing at " + describe(pos));
 				}
-				yield !standing.isAir() && !standing.canBeReplaced()
+				yield !standing.isAir() && !standing.canBeReplaced() && !canMergeSlab(standing, wanted)
 						? StepCheck.broken(describe(pos) + " is " + blockId(standing) + " now, where i was going to build")
 						: StepCheck.ready();
 			}
@@ -1169,6 +1180,35 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 						? where + " is empty now"
 						: where + " has no " + wordsFor(what) + " in it now");
 			}
+			case ActionVocabulary.DRIVE -> {
+				Entity craft = getVehicle();
+				if (!(craft instanceof net.minecraft.world.entity.vehicle.boat.AbstractBoat)
+						&& !(craft instanceof net.minecraft.world.entity.vehicle.minecart.AbstractMinecart)) {
+					yield StepCheck.broken("I am not riding a boat or minecart any more");
+				}
+				if (craft.getFirstPassenger() != this) {
+					yield StepCheck.broken("I am no longer in the driving seat");
+				}
+				BlockPos destination = new BlockPos(intent.x(), intent.y(), intent.z());
+				if (!level().isLoaded(destination)) {
+					yield StepCheck.unknown("the place I was driving to is not loaded");
+				}
+				yield StepCheck.ready();
+			}
+			case ActionVocabulary.STOP_VEHICLE -> {
+				Entity craft = getVehicle();
+				if (!(craft instanceof net.minecraft.world.entity.vehicle.boat.AbstractBoat)
+						&& !(craft instanceof net.minecraft.world.entity.vehicle.minecart.AbstractMinecart)) {
+					yield StepCheck.broken("I am not in a boat or minecart to stop");
+				}
+				if (craft.getFirstPassenger() != this) {
+					yield StepCheck.broken("I am not in the driving seat");
+				}
+				yield StepCheck.ready();
+			}
+			case ActionVocabulary.DISMOUNT -> this.isPassenger()
+					? StepCheck.ready()
+					: StepCheck.satisfied("I am already on foot");
 			default -> StepCheck.ready();
 		};
 	}
@@ -1631,9 +1671,12 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	 * changed — this tick, or a hook holding state that outlives the instance — ends the plan here.
 	 */
 	public void onWorldChanged() {
-		if (!tasks.hasActiveTask()) return;
-		cancelTask(WORLD_CHANGED);
-		say(WORLD_CHANGED);
+		if (tasks.hasActiveTask()) {
+			cancelTask(WORLD_CHANGED);
+			say(WORLD_CHANGED);
+		}
+		vehicleController.reset();
+		if (this.isPassenger()) this.stopRiding();
 	}
 
 	/**
@@ -2045,6 +2088,8 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 				case ActionVocabulary.GIVE -> "handing over";
 				case ActionVocabulary.FETCH -> "fetching";
 				case ActionVocabulary.EXPLORE -> "exploring";
+				case ActionVocabulary.DRIVE -> "driving";
+				case ActionVocabulary.STOP_VEHICLE -> "braking";
 				case ActionVocabulary.CRAFT -> "crafting";
 				default -> "busy";
 			};
@@ -2182,6 +2227,9 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	 */
 	@Override
 	public void die(net.minecraft.world.damagesource.DamageSource source) {
+		vehicleController.reset();
+		if (this.isPassenger()) this.stopRiding();
+		cancelTask("I died");
 		interrupt();
 		ServerLevel level = this.level() instanceof ServerLevel server ? server : null;
 		ServerPlayer owner = owner();
@@ -2834,9 +2882,13 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		if (active != null) {
 			return ActionOutcome.fail(verb, "still busy with " + active.action());
 		}
-		// Anything else means he is done riding: a companion who cannot get out of a boat is stuck in
-		// the water for good.
-		if (this.isPassenger() && !ActionVocabulary.BOARD.equals(verb)) {
+		// Vehicle verbs keep their seat. Every other verb gets him off a craft so a companion cannot
+		// become stuck in water.
+		if (this.isPassenger() && !ActionVocabulary.BOARD.equals(verb)
+				&& !ActionVocabulary.DRIVE.equals(verb)
+				&& !ActionVocabulary.STOP_VEHICLE.equals(verb)
+				&& !ActionVocabulary.DISMOUNT.equals(verb)) {
+			vehicleController.reset();
 			this.stopRiding();
 		}
 		if (!ActionVocabulary.ANSWER.equals(verb) && !ActionVocabulary.WAIT.equals(verb)) {
@@ -2896,6 +2948,9 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 			case ActionVocabulary.ENCHANT -> enchantFromBag(intent);
 			case ActionVocabulary.ANVIL -> anvilFromBag(intent);
 			case ActionVocabulary.BOARD -> boardCraft(intent);
+			case ActionVocabulary.DRIVE -> startDrive(intent);
+			case ActionVocabulary.STOP_VEHICLE -> startStop(intent);
+			case ActionVocabulary.DISMOUNT -> dismountCraft(intent);
 			case ActionVocabulary.BREW -> startBrew(intent);
 			case ActionVocabulary.SMITH -> smithFromBag(intent);
 			case ActionVocabulary.GRIND -> grindFromBag(intent);
@@ -2927,6 +2982,7 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 
 	@Override
 	public void interrupt() {
+		vehicleController.reset();
 		RangedCombat.cancel(this);
 		closeMiningLease();
 		mining.cancel();
@@ -3035,6 +3091,9 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		}
 
 		// Phase 2: multi-tick verbs.
+		if (ActionVocabulary.DRIVE.equals(verb) || ActionVocabulary.STOP_VEHICLE.equals(verb)) {
+			return vehicleTick();
+		}
 		if (ActionVocabulary.MINE.equals(verb)) return mineTick();
 		if (ActionVocabulary.ATTACK.equals(verb)) return attackTick();
 		if (ActionVocabulary.CRAFT.equals(verb) || ActionVocabulary.SMELT.equals(verb)) return workTick();
@@ -5391,33 +5450,148 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 						+ kept.describe()));
 	}
 
-	/**
-	 * Get into a boat or a minecart and ride it.
-	 *
-	 * <p>Riding, not driving. A fake player cannot even board one — `startRiding` refuses and the boat
-	 * ends with no passengers — so steering is impossible by construction rather than unimplemented, and
-	 * what a companion can honestly do is sit in the craft and come along.
-	 */
+	/** Mount an empty nearby boat or minecart as a passenger. Driving is a separate action. */
 	private ActionOutcome boardCraft(ActionIntent intent) {
 		if (this.isPassenger()) {
 			Entity riding = this.getVehicle();
-			return ActionOutcome.ok("board", "already in " + (riding == null ? "something" : riding.getName().getString()),
+			return ActionOutcome.ok(ActionVocabulary.BOARD,
+					"already in " + (riding == null ? "something" : riding.getName().getString()),
 					ActionEvidence.world("i am one of the passengers of what i am riding"));
 		}
 		Entity craft = nearestCraft(intent.target());
 		if (craft == null) {
-			return ActionOutcome.fail("board", "there is no boat or minecart near me to get into");
+			return ActionOutcome.fail(ActionVocabulary.BOARD,
+					"there is no boat or minecart near me to get into");
 		}
+		vehicleController.reset();
 		if (!this.startRiding(craft, true, true)) {
-			return ActionOutcome.fail("board", "the " + craft.getName().getString() + " would not take me");
+			return ActionOutcome.fail(ActionVocabulary.BOARD,
+					"the " + craft.getName().getString() + " would not take me");
 		}
-		// Verified by the craft, not by the call: is he actually one of its passengers?
 		if (!craft.getPassengers().contains(this)) {
-			return ActionOutcome.fail("board", "I got in but the " + craft.getName().getString()
-					+ " is not carrying me");
+			return ActionOutcome.fail(ActionVocabulary.BOARD,
+					"I got in but the " + craft.getName().getString() + " is not carrying me");
 		}
-		return ActionOutcome.ok("board", "in the " + craft.getName().getString(),
+		return ActionOutcome.ok(ActionVocabulary.BOARD, "in the " + craft.getName().getString(),
 				ActionEvidence.world("i am one of the passengers of the " + craft.getName().getString()));
+	}
+
+	private ActionOutcome startDrive(ActionIntent intent) {
+		Entity craft = getVehicle();
+		if (!(craft instanceof net.minecraft.world.entity.vehicle.boat.AbstractBoat)
+				&& !(craft instanceof net.minecraft.world.entity.vehicle.minecart.AbstractMinecart)) {
+			return ActionOutcome.fail(ActionVocabulary.DRIVE, "I am not riding a boat or minecart");
+		}
+		String wanted = intent.target() == null ? "" : intent.target().toLowerCase(Locale.ROOT);
+		if (!wanted.contains("boat") && !wanted.contains("raft") && !wanted.contains("cart")) {
+			return ActionOutcome.fail(ActionVocabulary.DRIVE, "name a boat or minecart to drive");
+		}
+		if (wanted.contains("boat") && !(craft instanceof net.minecraft.world.entity.vehicle.boat.AbstractBoat)) {
+			return ActionOutcome.fail(ActionVocabulary.DRIVE, "that is not the boat I was asked to drive");
+		}
+		if ((wanted.contains("cart")) && !(craft instanceof net.minecraft.world.entity.vehicle.minecart.AbstractMinecart)) {
+			return ActionOutcome.fail(ActionVocabulary.DRIVE, "that is not the minecart I was asked to drive");
+		}
+
+		Vec3 destination = new Vec3(intent.x() + 0.5, intent.y(), intent.z() + 0.5);
+		VehicleController.Start started = vehicleController.start(craft, destination);
+		if (started.status() == VehicleController.StartStatus.REFUSED) {
+			return ActionOutcome.fail(ActionVocabulary.DRIVE, started.message());
+		}
+		String name = craft.getName().getString();
+		if (started.status() == VehicleController.StartStatus.ALREADY_THERE) {
+			return ActionOutcome.ok(ActionVocabulary.DRIVE, "already at the destination and stopped",
+					ActionEvidence.world("the " + name + " is at " + craft.position()
+							+ " and its horizontal speed is " + craft.getDeltaMovement().horizontalDistance()));
+		}
+
+		active = intent;
+		activeDeadlineTick = this.tickCount + VEHICLE_STEP_TICKS;
+		getNavigation().stop();
+		return null;
+	}
+
+	private ActionOutcome startStop(ActionIntent intent) {
+		Entity craft = getVehicle();
+		if (!(craft instanceof net.minecraft.world.entity.vehicle.boat.AbstractBoat)
+				&& !(craft instanceof net.minecraft.world.entity.vehicle.minecart.AbstractMinecart)) {
+			return ActionOutcome.fail(ActionVocabulary.STOP_VEHICLE,
+					"I am not in a boat or minecart to stop");
+		}
+		VehicleController.Start started = vehicleController.startStop(craft);
+		if (started.status() == VehicleController.StartStatus.REFUSED) {
+			return ActionOutcome.fail(ActionVocabulary.STOP_VEHICLE, started.message());
+		}
+		active = intent;
+		activeDeadlineTick = this.tickCount + VEHICLE_STEP_TICKS;
+		getNavigation().stop();
+		return null;
+	}
+
+	private ActionOutcome dismountCraft(ActionIntent intent) {
+		Entity craft = getVehicle();
+		if (craft == null) {
+			return ActionOutcome.ok(ActionVocabulary.DISMOUNT, "already on foot",
+					ActionEvidence.world("i am not riding a vehicle"));
+		}
+		vehicleController.reset();
+		this.stopRiding();
+		if (this.isPassenger() || craft.getPassengers().contains(this)) {
+			return ActionOutcome.fail(ActionVocabulary.DISMOUNT, "the vehicle did not let me out");
+		}
+		return ActionOutcome.ok(ActionVocabulary.DISMOUNT, "out of the " + craft.getName().getString(),
+				ActionEvidence.world("i am on foot at " + this.position() + ", "
+						+ this.position().distanceTo(craft.position()) + " block(s) from the "
+						+ craft.getName().getString()));
+	}
+
+	private ActionOutcome vehicleTick() {
+		String verb = active.action();
+		VehicleController.Tick result = vehicleController.tick();
+		if (!result.settled()) return null;
+		clearActive();
+
+		if (result.failure() != null) {
+			Entity craft = getVehicle();
+			if (craft != null && craft.isRemoved()) this.stopRiding();
+			return ActionOutcome.fail(verb, result.failure());
+		}
+		VehicleController.Observation seen = result.observation();
+		if (seen == null) {
+			return ActionOutcome.fail(verb, "the vehicle moved without an observation");
+		}
+		Entity craft = getVehicle();
+		String name = craft == null ? "vehicle" : craft.getName().getString();
+		String summary = String.format(Locale.ROOT,
+				"the %s is at %.2f, %.2f, %.2f and moving %.3f block(s) per tick",
+				name, seen.position().x, seen.position().y, seen.position().z,
+				seen.velocity().horizontalDistance());
+		String completed = ActionVocabulary.STOP_VEHICLE.equals(verb)
+				? "stopped the " + name : "drove and stopped the " + name;
+		return ActionOutcome.ok(verb, completed, ActionEvidence.world(summary));
+	}
+
+	public boolean cobbie$controlsBoat(net.minecraft.world.entity.vehicle.boat.AbstractBoat boat) {
+		return vehicleController.controls(boat);
+	}
+
+	public VehicleController.BoatInput cobbie$boatInput(
+			net.minecraft.world.entity.vehicle.boat.AbstractBoat boat) {
+		return vehicleController.boatInput(boat);
+	}
+
+	public boolean cobbie$controlsMinecart(
+			net.minecraft.world.entity.vehicle.minecart.AbstractMinecart cart) {
+		return vehicleController.controls(cart);
+	}
+
+	public Vec3 cobbie$minecartInput(
+			net.minecraft.world.entity.vehicle.minecart.AbstractMinecart cart) {
+		return vehicleController.minecartInput(cart);
+	}
+
+	public com.rishi.cobbie.task.TaskPlan planById(long id) {
+		return tasks.planById(id);
 	}
 
 	/** The nearest boat or minecart, honouring a hint of which kind he was asked for. */
@@ -6519,6 +6693,18 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 
 	/** The nearest living thing of a named type that it is sane to point an item at. */
 	private LivingEntity namedEntity(String raw) {
+		if (raw == null || raw.isBlank()) return null;
+		try {
+			UUID id = UUID.fromString(raw.trim());
+			Entity exact = level().getEntity(id);
+			if (exact instanceof LivingEntity other && other != this && !(other instanceof Player)
+					&& other.isAlive() && other.distanceToSqr(this) <= ENTITY_USE_REACH * ENTITY_USE_REACH) {
+				return other;
+			}
+			return null;
+		} catch (IllegalArgumentException notUuid) {
+			// A registry id such as "minecraft:cat" is the other accepted form.
+		}
 		Identifier id = entityId(raw);
 		if (id == null) return null;
 		EntityType<?> type = BuiltInRegistries.ENTITY_TYPE.getOptional(id).orElse(null);
@@ -6962,6 +7148,37 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		return placeBlock(intent.target(), pos);
 	}
 
+	private static boolean canMergeSlab(BlockState standing, BlockState wanted) {
+		return standing.is(wanted.getBlock()) && standing.getBlock() instanceof SlabBlock
+				&& standing.getValue(SlabBlock.TYPE) != SlabType.DOUBLE;
+	}
+
+	private boolean hasStandingOrWallSupport(BlockPos pos) {
+		BlockPos below = pos.below();
+		if (level().isLoaded(below)) {
+			BlockState state = level().getBlockState(below);
+			if (!state.isAir() && !state.canBeReplaced()) return true;
+		}
+		return hasLoadedSideSupport(pos);
+	}
+
+	private boolean hasLoadedSideSupport(BlockPos pos) {
+		for (Direction direction : Direction.Plane.HORIZONTAL) {
+			BlockPos neighbor = pos.relative(direction);
+			if (!level().isLoaded(neighbor)) continue;
+			BlockState state = level().getBlockState(neighbor);
+			if (!state.isAir() && !state.canBeReplaced()) return true;
+		}
+		return false;
+	}
+
+	private boolean hasCeilingSupport(BlockPos pos) {
+		BlockPos above = pos.above();
+		if (!level().isLoaded(above)) return false;
+		BlockState state = level().getBlockState(above);
+		return !state.isAir() && !state.canBeReplaced();
+	}
+
 	/**
 	 * Validated in the order the mission demands: permissions (checked by the caller), border,
 	 * loaded chunk, reach, replacement rules, support, collision, materials.
@@ -6990,18 +7207,43 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 			return "I would be standing there";
 		}
 		BlockState existing = level().getBlockState(pos);
-		if (!existing.isAir() && !existing.canBeReplaced()) {
+		if (!existing.isAir() && !existing.canBeReplaced() && !canMergeSlab(existing, wanted)) {
 			return describe(pos) + " is occupied by " + blockId(existing);
 		}
-		if (!supportComing && !NO_SUPPORT_NEEDED.contains(wanted.getBlock())) {
-			BlockPos below = pos.below();
-			if (!level().isLoaded(below)) return "the ground under " + describe(pos) + " is not loaded";
-			if (level().getBlockState(below).isAir()) return "nothing to support a block at " + describe(pos);
+		// A standing sign item may place its wall block, which is absent from this state definition.
+		boolean selectsAlternateBlock = wanted.getBlock().asItem()
+				instanceof net.minecraft.world.item.StandingAndWallBlockItem;
+		if (!supportComing) {
+			if (selectsAlternateBlock) {
+				boolean supported = hasStandingOrWallSupport(pos);
+				if (wanted.getBlock().asItem() instanceof net.minecraft.world.item.HangingSignItem) {
+					supported |= hasCeilingSupport(pos);
+				}
+				if (!supported) {
+					return "that block cannot survive at " + describe(pos);
+				}
+			} else {
+				BlockPos below = pos.below();
+				if (!level().isLoaded(below) && !hasLoadedSideSupport(pos)) {
+					return "the ground under " + describe(pos) + " is not loaded";
+				}
+				if (!wanted.canSurvive(level(), pos) && !canSurviveAsAnyState(wanted, pos)) {
+					return "that block cannot survive at " + describe(pos);
+				}
+			}
 		}
 		List<LivingEntity> occupants = level().getEntitiesOfClass(LivingEntity.class, new AABB(pos),
 				e -> e.isAlive() && e != this);
 		if (!occupants.isEmpty()) return "something is standing in " + describe(pos);
 		return null;
+	}
+
+	/** The click chooses orientation, so the default state is not always the state that will be placed. */
+	private boolean canSurviveAsAnyState(BlockState wanted, BlockPos pos) {
+		for (BlockState state : wanted.getBlock().getStateDefinition().getPossibleStates()) {
+			if (state.canSurvive(level(), pos)) return true;
+		}
+		return false;
 	}
 
 	/**
@@ -7987,6 +8229,22 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	public void jumpFromGround() {
 		super.jumpFromGround();
 		hunger.jumped();
+	}
+
+	@Override
+	protected void onEffectAdded(MobEffectInstance effect, Entity source) {
+		super.onEffectAdded(effect, source);
+		narrate("the " + effect.getEffect().value().getDisplayName().getString()
+				.toLowerCase(Locale.ROOT) + " effect is working on me");
+	}
+
+	@Override
+	protected void onEffectsRemoved(Collection<MobEffectInstance> effects) {
+		super.onEffectsRemoved(effects);
+		for (MobEffectInstance effect : effects) {
+			narrate("the " + effect.getEffect().value().getDisplayName().getString()
+					.toLowerCase(Locale.ROOT) + " effect wore off");
+		}
 	}
 
 	/**

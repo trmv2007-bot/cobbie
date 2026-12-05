@@ -2,6 +2,7 @@ package com.rishi.cobbie.gametest;
 
 import com.rishi.cobbie.action.ActionIntent;
 import com.rishi.cobbie.action.ActionVocabulary;
+import com.rishi.cobbie.actor.FakeActor;
 import com.rishi.cobbie.entity.CobbieEntity;
 import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
@@ -12,7 +13,9 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.Difficulty;
+import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.entity.animal.cow.Cow;
+import net.minecraft.world.entity.animal.feline.Cat;
 import net.minecraft.world.entity.animal.pig.Pig;
 import net.minecraft.world.entity.animal.wolf.Wolf;
 import net.minecraft.world.entity.item.PrimedTnt;
@@ -23,6 +26,7 @@ import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 
 /**
  * The tail of the right-click: the abilities that need no verb of their own because the {@code use}
@@ -261,12 +265,54 @@ public final class CobbieTailTest implements FabricClientGameTest {
                 if (primed < 1) throw new AssertionError("the TNT never lit: " + lastReport(server));
             });
 
+            // 10. Fish on an adult, owned cat: vanilla feeding puts that exact cat in love. The plan
+            //     names the cat by UUID, and the receipt is read from the entity with that UUID rather
+            //     than from the interaction result or the plan's report.
+            run(failures, "feed a cat fish by UUID", server, () -> {
+                Cats cats = server.computeOnServer(s -> {
+                    CobbieEntity cobbie = CobbieTestSupport.cobbie(s).orElseThrow();
+                    Cat target = new Cat(EntityTypes.CAT, s.overworld());
+                    target.setPos(cobbie.getX() + 1.5, cobbie.getY(), cobbie.getZ());
+                    target.setTame(true, false);
+                    target.setOwner(FakeActor.actorFor(s.overworld()));
+                    Cat decoy = new Cat(EntityTypes.CAT, s.overworld());
+                    decoy.setPos(cobbie.getX() + 0.5, cobbie.getY(), cobbie.getZ());
+                    decoy.setTame(true, false);
+                    decoy.setOwner(FakeActor.actorFor(s.overworld()));
+                    if (!s.overworld().addFreshEntity(target) || !s.overworld().addFreshEntity(decoy)) {
+                        throw new AssertionError("the cat fixtures could not be added to the world");
+                    }
+                    if (target.isInLove() || decoy.isInLove()) {
+                        throw new AssertionError("a cat fixture already starts in love");
+                    }
+                    cobbie.addItem(new ItemStack(Items.COD, 2));
+                    return new Cats(target.getUUID(), decoy.getUUID());
+                });
+                String refused = use(server, "cod", BlockPos.ZERO, cats.target().toString());
+                if (refused != null) throw new AssertionError("refused outright: " + refused);
+                CobbieTestSupport.awaitPlanSettled(server, 400);
+                try {
+                    server.waitFor(s -> {
+                        var entity = s.overworld().getEntity(cats.target());
+                        return entity instanceof Cat cat && cat.isInLove();
+                    }, 100);
+                } catch (Throwable t) {
+                    throw new AssertionError("the cat with UUID " + cats.target() + " did not enter love: "
+                            + lastReport(server), t);
+                }
+                if (server.computeOnServer(s -> s.overworld().getEntity(cats.decoy()) instanceof Cat cat
+                        && cat.isInLove())) {
+                    throw new AssertionError("UUID use fed the nearer decoy cat instead of the named cat");
+                }
+            });
+
             if (!failures.isEmpty()) {
-                throw new AssertionError(failures.size() + " of 9 tail abilities did not work: "
+                throw new AssertionError(failures.size() + " of 10 tail abilities did not work: "
                         + String.join(" | ", failures));
             }
             System.out.println("[gametest] tail ok: tilled dirt, milked a cow, named a pig, tamed a wolf,"
-                    + " played a disc, sheared a full hive, placed water, hatched a spawn egg, primed TNT");
+                    + " played a disc, sheared a full hive, placed water, hatched a spawn egg, primed TNT,"
+                    + " and put a cat into love with fish");
         }
     }
 
@@ -278,6 +324,8 @@ public final class CobbieTailTest implements FabricClientGameTest {
             failures.add(what + " — " + t.getMessage());
         }
     }
+
+    private record Cats(UUID target, UUID decoy) {}
 
     private interface Case {
         void run() throws Throwable;

@@ -1,0 +1,14 @@
+{
+  "required": true,
+  "minVersion": "0.8.7",
+  "package": "com.rishi.cobbie.mixin",
+  "compatibilityLevel": "JAVA_25",
+  "mixins": [
+    "AbstractBoatInvoker",
+    "AbstractBoatMixin",
+    "NewMinecartBehaviorMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

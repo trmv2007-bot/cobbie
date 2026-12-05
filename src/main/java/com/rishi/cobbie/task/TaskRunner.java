@@ -682,7 +682,12 @@ public final class TaskRunner {
 
 	/** Cancel the active plan. Returns false when there was nothing to cancel. */
 	public boolean cancel(String reason) {
-		if (plan == null || plan.isFinished()) return false;
+		boolean hadWork = (plan != null && !plan.isFinished())
+				|| !queued.isEmpty() || !urgent.isEmpty() || suspended != null;
+		queued.clear();
+		urgent.clear();
+		suspended = null;
+		if (plan == null || plan.isFinished()) return hadWork;
 		TaskStep running = plan.running();
 		if (running != null) {
 			running.markFailed("cancelled");
@@ -691,9 +696,6 @@ public final class TaskRunner {
 		for (TaskStep s : plan.steps()) {
 			if (s.isPending()) s.markSkipped();
 		}
-		queued.clear();
-		urgent.clear();
-		suspended = null;
 		plan.setStatus(TaskPlan.Status.CANCELLED);
 		plan.note(reason == null || reason.isBlank() ? "cancelled by owner" : reason);
 		queueReport();

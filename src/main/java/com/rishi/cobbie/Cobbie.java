@@ -5,12 +5,19 @@ import com.rishi.cobbie.command.CobbieCommands;
 import com.rishi.cobbie.command.SpawnCobbieCommand;
 import com.rishi.cobbie.config.CobbieConfig;
 import com.rishi.cobbie.entity.CobbieEntities;
+import com.rishi.cobbie.entity.CobbieEntity;
 import com.rishi.cobbie.memory.CobbieMemory;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.loader.api.FabricLoader;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
+import net.minecraft.world.damagesource.DamageTypes;
+import net.minecraft.world.entity.LivingEntity;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+
+import java.util.Map;
+import java.util.WeakHashMap;
 
 /**
  * Common entrypoint: entity type, config, commands, and the two server-side pumps.
@@ -24,6 +31,14 @@ public class Cobbie implements ModInitializer {
 	public static final Logger LOGGER = LoggerFactory.getLogger(MOD_ID);
 
 	private static int ticksSinceMemorySave;
+	/** Fabric's after-damage event omits the post-armor amount, so compare real health around the hit. */
+	private static final Map<LivingEntity, DamageVitals> THORNS_BEFORE = new WeakHashMap<>();
+
+	private record DamageVitals(float health, float absorption) {
+		float total() {
+			return health + absorption;
+		}
+	}
 
 	@Override
 	public void onInitialize() {
@@ -39,11 +54,44 @@ public class Cobbie implements ModInitializer {
 						com.rishi.cobbie.net.CobbieSpeechPayload.CODEC);
 		SpawnCobbieCommand.register();
 		CobbieCommands.register();
+		net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents.AFTER_DEATH.register(
+				(living, source) -> com.rishi.cobbie.lifecycle.RespawnController.onDeath(living, source));
+		net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents.ALLOW_DAMAGE.register(
+				(living, source, amount) -> {
+					if (source.is(DamageTypes.THORNS)) {
+						THORNS_BEFORE.put(living, new DamageVitals(living.getHealth(), living.getAbsorptionAmount()));
+					}
+					return true;
+				});
+		net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents.AFTER_DAMAGE.register(
+				(living, source, damageTaken, originalAmount, blocked) -> {
+					if (!source.is(DamageTypes.THORNS)) return;
+					DamageVitals before = THORNS_BEFORE.remove(living);
+					if (before == null || living.getHealth() + living.getAbsorptionAmount() >= before.total()) return;
+					if (source.getEntity() instanceof CobbieEntity cobbie) {
+						cobbie.narrate(living == cobbie ? "thorns hurt me" : "my thorns hurt");
+					} else if (living instanceof CobbieEntity cobbie) {
+						cobbie.narrate("thorns hurt me");
+					}
+				});
+		ServerLifecycleEvents.SERVER_STARTED.register(server -> {
+			THORNS_BEFORE.clear();
+			com.rishi.cobbie.lifecycle.RespawnController.startSession(server);
+		});
+		ServerLifecycleEvents.SERVER_STOPPED.register(server -> {
+			THORNS_BEFORE.clear();
+			com.rishi.cobbie.lifecycle.RespawnController.stopSession(server);
+		});
+		net.fabricmc.fabric.api.event.lifecycle.v1.ServerEntityEvents.ENTITY_LOAD.register(
+				com.rishi.cobbie.lifecycle.RespawnController::onEntityLoad);
+		net.fabricmc.fabric.api.event.lifecycle.v1.ServerEntityEvents.ENTITY_UNLOAD.register(
+				com.rishi.cobbie.lifecycle.RespawnController::onEntityUnload);
 		try {
 			net.fabricmc.fabric.api.message.v1.ServerMessageEvents.CHAT_MESSAGE.register(
 					(message, sender, params) -> CobbieBrain.handleChat(message, sender));
 			ServerTickEvents.END_SERVER_TICK.register(server -> {
 				CobbieBrain.onServerTick(server);
+				com.rishi.cobbie.lifecycle.RespawnController.tick(server);
 				// A companion whose chunk is unloaded does not tick, so a pending portal crossing has to
 				// be driven from here rather than from his own tick.
 				com.rishi.cobbie.entity.CrossDimensionFollow.tick(server);
