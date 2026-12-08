@@ -526,8 +526,10 @@ public final class CobbieConfig {
 			// Block use - planting, bone meal, levers, buttons - sits under building rather than
 			// inventing a switch per verb: it is all "change the world with your hands".
 			case "place", "light", "use", "write" -> buildingAllowed;
-			// Farming is block work with his hands, so it sits under the same switch as planting.
-			case "farm", "breed" -> buildingAllowed;
+			// Farming, sowing, feeding, shearing and animal handling are block work with his hands, so
+			// they sit under the same switch as planting. Taming is an animal job too: it changes who
+			// the animal belongs to, which is a change to the world and never a private act.
+			case "farm", "breed", "plant", "bonemeal", "shear", "lead", "tie", "release", "tame" -> buildingAllowed;
 			// Trading spends what he carries, so it sits under the switch that governs his own things
 			// being used up, and it is never entered into without being asked.
 			case "trade" -> containersAllowed;

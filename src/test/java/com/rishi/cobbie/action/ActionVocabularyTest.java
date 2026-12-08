@@ -71,6 +71,29 @@ class ActionVocabularyTest {
 	}
 
 	@Test
+	void gardenVerbsAreFirstClassWorldActions() {
+		// "plant" and "tame" used to be aliases of use and breed: one square instead of a row, and a
+		// tame that refused because it looked for two grown animals. Each is its own errand now.
+		assertEquals(ActionVocabulary.PLANT, ActionVocabulary.normalise("plant"));
+		assertEquals(ActionVocabulary.BONEMEAL, ActionVocabulary.normalise("bonemeal"));
+		assertEquals(ActionVocabulary.SHEAR, ActionVocabulary.normalise("shear"));
+		assertEquals(ActionVocabulary.LEAD, ActionVocabulary.normalise("lead"));
+		assertEquals(ActionVocabulary.TIE, ActionVocabulary.normalise("tie"));
+		assertEquals(ActionVocabulary.RELEASE, ActionVocabulary.normalise("release"));
+		assertEquals(ActionVocabulary.TAME, ActionVocabulary.normalise("tame"));
+		for (String verb : new String[] {ActionVocabulary.PLANT, ActionVocabulary.BONEMEAL,
+				ActionVocabulary.SHEAR, ActionVocabulary.LEAD, ActionVocabulary.TIE,
+				ActionVocabulary.RELEASE, ActionVocabulary.TAME}) {
+			assertTrue(ActionVocabulary.isAllowed(verb), verb + " must be allowed");
+			assertTrue(ActionVocabulary.isWorldChanging(verb), verb + " changes the world");
+			assertTrue(ActionVocabulary.provesWorld(verb), verb + " owes an observation");
+		}
+		assertTrue(ActionVocabulary.needsPosition(ActionVocabulary.PLANT));
+		assertTrue(ActionVocabulary.needsPosition(ActionVocabulary.TIE));
+		assertFalse(ActionVocabulary.needsPosition(ActionVocabulary.LEAD));
+	}
+
+	@Test
 	void driveDescriptionNamesVehicleKindAndStoppingBehavior() {
 		assertTrue(ActionVocabulary.describe().contains(
 				ActionVocabulary.DRIVE + " (needs x,y,z; target = boat|minecart; drives there and stops)"),

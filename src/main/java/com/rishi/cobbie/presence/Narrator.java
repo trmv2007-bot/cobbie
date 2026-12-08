@@ -109,6 +109,14 @@ public final class Narrator {
 			case ActionVocabulary.TAKE -> what == null ? "having a look in there" : "getting the " + what;
 			case ActionVocabulary.FETCH -> what == null ? "getting you that" : "going for the " + what;
 			case ActionVocabulary.PUT -> what == null ? "putting this away" : "putting the " + what + " away";
+			case ActionVocabulary.PLANT -> "putting these in";
+			case ActionVocabulary.BONEMEAL -> "feeding the crops";
+			case ActionVocabulary.SHEAR -> "trimming that back";
+			case ActionVocabulary.LEAD -> "putting a lead on";
+			case ActionVocabulary.TIE -> "tying this one up";
+			case ActionVocabulary.RELEASE -> "letting it go";
+			case ActionVocabulary.TAME -> what == null ? "let's see if this one will have me"
+					: "seeing if that " + what + " will have me";
 			default -> null;
 		};
 	}
@@ -134,6 +142,13 @@ public final class Narrator {
 				// two lines about one errand is the chattiness this class exists to stop.
 				case ActionVocabulary.FETCH -> null;
 				case ActionVocabulary.PUT -> "put away";
+				case ActionVocabulary.PLANT -> "in the ground";
+				case ActionVocabulary.BONEMEAL -> "fed";
+				case ActionVocabulary.SHEAR -> "took that";
+				case ActionVocabulary.LEAD -> "it's on my lead";
+				case ActionVocabulary.TIE -> "tied";
+				case ActionVocabulary.RELEASE -> "let go";
+				case ActionVocabulary.TAME -> "it came to me";
 				case ActionVocabulary.FOLLOW, ActionVocabulary.STAY, ActionVocabulary.WAVE,
 						ActionVocabulary.EXPLORE -> null;
 				default -> null;
@@ -154,6 +169,13 @@ public final class Narrator {
 			case ActionVocabulary.TAKE -> "couldn't take that" + why;
 			case ActionVocabulary.FETCH -> "couldn't bring you that" + why;
 			case ActionVocabulary.PUT -> "couldn't put that away" + why;
+			case ActionVocabulary.PLANT -> "couldn't plant that" + why;
+			case ActionVocabulary.BONEMEAL -> "couldn't get that to grow" + why;
+			case ActionVocabulary.SHEAR -> "couldn't take that" + why;
+			case ActionVocabulary.LEAD -> "couldn't get a lead on it" + why;
+			case ActionVocabulary.TIE -> "couldn't tie it there" + why;
+			case ActionVocabulary.RELEASE -> "couldn't let it go" + why;
+			case ActionVocabulary.TAME -> "it wouldn't come to me" + why;
 			default -> "that didn't work" + why;
 		};
 	}
@@ -182,6 +204,13 @@ public final class Narrator {
 			case ActionVocabulary.TAKE -> "taking";
 			case ActionVocabulary.FETCH -> "fetching";
 			case ActionVocabulary.PUT -> "storing";
+			case ActionVocabulary.PLANT -> "planting";
+			case ActionVocabulary.BONEMEAL -> "feeding";
+			case ActionVocabulary.SHEAR -> "shearing";
+			case ActionVocabulary.LEAD -> "leading";
+			case ActionVocabulary.TIE -> "tying";
+			case ActionVocabulary.RELEASE -> "releasing";
+			case ActionVocabulary.TAME -> "taming";
 			case ActionVocabulary.CHAT -> "talking";
 			case ActionVocabulary.LOOKUP -> "looking something up";
 			case ActionVocabulary.WAIT -> "waiting";
