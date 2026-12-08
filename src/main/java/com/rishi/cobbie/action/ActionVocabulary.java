@@ -51,6 +51,8 @@ public final class ActionVocabulary {
 	public static final String DYE = "dye";
 	public static final String ENCHANT = "enchant";
 	public static final String ANVIL = "anvil";
+	/** Put a name on something at an anvil: the item in target, the name in data. */
+	public static final String RENAME = "rename";
 	public static final String BOARD = "board";
 	public static final String DRIVE = "drive";
 	public static final String STOP_VEHICLE = "stop-vehicle";
@@ -69,7 +71,7 @@ public final class ActionVocabulary {
 	public static final String WAIT = "wait";
 
 	private static final Set<String> ALLOWED = new LinkedHashSet<>(List.of(
-			ANSWER, CHAT, FOLLOW, STAY, WAVE, WALK_TO, MINE, PLACE, WRITE, ATTACK, COLLECT, EAT, EXPLORE, LIGHT, GIVE, DROP, EQUIP, CRAFT, SMELT, TAKE, FETCH, PUT, USE, REPAIR, DYE, ENCHANT, ANVIL, BOARD, DRIVE, STOP_VEHICLE, DISMOUNT, BREW, SMITH, GRIND, WEAVE, MAP, FARM, BREED, TRADE, REMEMBER, LOOKUP, WAIT));
+			ANSWER, CHAT, FOLLOW, STAY, WAVE, WALK_TO, MINE, PLACE, WRITE, ATTACK, COLLECT, EAT, EXPLORE, LIGHT, GIVE, DROP, EQUIP, CRAFT, SMELT, TAKE, FETCH, PUT, USE, REPAIR, DYE, ENCHANT, ANVIL, RENAME, BOARD, DRIVE, STOP_VEHICLE, DISMOUNT, BREW, SMITH, GRIND, WEAVE, MAP, FARM, BREED, TRADE, REMEMBER, LOOKUP, WAIT));
 
 	/** Actions that are meaningless without an explicit target position. */
 	private static final Set<String> NEEDS_POSITION = Set.of(WALK_TO, MINE, PLACE, WRITE, LIGHT, TAKE, PUT, SMELT, DRIVE);
@@ -88,7 +90,7 @@ public final class ActionVocabulary {
 	 */
 	private static final Set<String> WORLD_CHANGING =
 			Set.of(MINE, PLACE, WRITE, ATTACK, COLLECT, EAT, LIGHT, GIVE, DROP, EQUIP, CRAFT, SMELT, TAKE, FETCH, PUT, USE,
-					REPAIR, DYE, ENCHANT, ANVIL, DRIVE, STOP_VEHICLE, DISMOUNT, BREW, SMITH, GRIND, WEAVE, MAP, FARM, BREED, TRADE, BOARD);
+					REPAIR, DYE, ENCHANT, ANVIL, RENAME, DRIVE, STOP_VEHICLE, DISMOUNT, BREW, SMITH, GRIND, WEAVE, MAP, FARM, BREED, TRADE, BOARD);
 
 	/**
 	 * The verbs that claim nothing about the world: he spoke, waved, is following, is waiting, or the brain
@@ -159,6 +161,7 @@ public final class ActionVocabulary {
 			case "mend", "fix", "repair-item" -> REPAIR;
 			case "enchant-item", "enchanting", "imbue" -> ENCHANT;
 			case "apply-book", "anvil-use", "book-on" -> ANVIL;
+			case "name", "name-item", "call", "label-item", "rename-item" -> RENAME;
 			case "ride", "get-in", "sit", "hop-in" -> BOARD;
 			case "drive", "pilot", "steer" -> DRIVE;
 			case "stop-vehicle", "stop-driving", "brake" -> STOP_VEHICLE;
@@ -207,7 +210,11 @@ public final class ActionVocabulary {
 			else if (REPAIR.equals(verb)) sb.append(" (target = which of my things to mend)");
 			else if (DYE.equals(verb)) sb.append(" (target = the colour; data = what to dye)");
 			else if (ENCHANT.equals(verb)) sb.append(" (target = what to enchant; data = low|mid|high)");
-			else if (ANVIL.equals(verb)) sb.append(" (target = the item; data = the enchanted book to apply)");
+			else if (ANVIL.equals(verb)) {
+				sb.append(" (target = the item; data = the enchanted book to apply, or repair to mend it");
+				sb.append(" with a material or a second damaged one)");
+			}
+			else if (RENAME.equals(verb)) sb.append(" (target = the item; data = the name to give it)");
 			else if (BOARD.equals(verb)) sb.append(" (target = boat|minecart; rides as a passenger)");
 			else if (DRIVE.equals(verb)) sb.append(" (needs x,y,z; target = boat|minecart; drives there and stops)");
 			else if (STOP_VEHICLE.equals(verb)) sb.append(" (brakes the boat or minecart you are in)");

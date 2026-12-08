@@ -16,6 +16,7 @@ import com.rishi.cobbie.craft.CraftRecipes;
 import com.rishi.cobbie.movement.VehicleController;
 import com.rishi.cobbie.station.Brewing;
 import com.rishi.cobbie.station.Containers;
+import com.rishi.cobbie.station.QuickMove;
 import com.rishi.cobbie.station.Smithing;
 import com.rishi.cobbie.net.CobbiePanelPayload;
 import com.rishi.cobbie.metrics.Metrics;
@@ -1285,7 +1286,7 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 			case ActionVocabulary.REPAIR -> repairCannotStart(intent);
 			case ActionVocabulary.DYE -> dyeCannotStart(intent);
 			case ActionVocabulary.ENCHANT -> enchantCannotStart();
-			case ActionVocabulary.ANVIL -> anvilCannotStart();
+			case ActionVocabulary.ANVIL, ActionVocabulary.RENAME -> anvilCannotStart(intent);
 			case ActionVocabulary.GRIND -> grindCannotStart();
 			case ActionVocabulary.SMITH -> smithCannotStart();
 			case ActionVocabulary.WEAVE -> weaveCannotStart();
@@ -1536,8 +1537,17 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 				? "I need an enchanting table and there is none near me" : null;
 	}
 
-	private String anvilCannotStart() {
-		return findAnvil() == null ? "I need an anvil and there is none near me" : null;
+	/**
+	 * Can this anvil job start at all? The same finder the verb runs, asked one tick earlier.
+	 *
+	 * <p>Three answers, in the order the owner would hear them: there is no anvil; the work itself has
+	 * nothing to work on (a name with no item, a repair with nothing damaged, a book nothing will
+	 * take); otherwise it can start. The gate is the verb's own question rather than a copy of it, so
+	 * a rename with no anvil is refused where it is read instead of dying on tick one.
+	 */
+	private String anvilCannotStart(ActionIntent intent) {
+		if (findAnvil() == null) return "I need an anvil and there is none near me";
+		return anvilWork(intent).refusal();
 	}
 
 	private String grindCannotStart() {
@@ -3153,6 +3163,7 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 			case ActionVocabulary.DYE -> dyeFromBag(intent);
 			case ActionVocabulary.ENCHANT -> enchantFromBag(intent);
 			case ActionVocabulary.ANVIL -> anvilFromBag(intent);
+			case ActionVocabulary.RENAME -> renameFromBag(intent);
 			case ActionVocabulary.BOARD -> boardCraft(intent);
 			case ActionVocabulary.DRIVE -> startDrive(intent);
 			case ActionVocabulary.STOP_VEHICLE -> startStop(intent);
@@ -4776,7 +4787,7 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		int limit = intent.data() == null || intent.data().isBlank() ? 64 : craftQuantity(intent.data());
 
 		int bagBefore = bagTotal();
-		int moved = Containers.extract(container, what, limit, inventory);
+		int moved = takeByShiftClick(serverLevel, container, what, limit);
 		if (moved <= 0) {
 			return ActionOutcome.fail("take", what.isBlank()
 					? "there was nothing in that " + Containers.nameOf(serverLevel, pos)
@@ -4791,6 +4802,46 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 				+ " from the " + Containers.nameOf(serverLevel, pos),
 				ActionEvidence.world("my bag grew by exactly the " + moved + " that left the "
 						+ Containers.nameOf(serverLevel, pos) + " at " + describe(pos)));
+	}
+
+	/**
+	 * Take by shift-clicking the container's own slots, which is how a player empties one.
+	 *
+	 * <p>The menu decides where each stack lands and whether it can land at all; this only chooses
+	 * which slots to click. A furnace's input and fuel are not clicked — "take the iron" must not pull
+	 * the ore he is cooking back out — so the result slot is the one a furnace offers, exactly as the
+	 * plain transfer did.
+	 *
+	 * <p>Where the game has no menu for a container (a five-slot hopper, a brewing stand's typed
+	 * slots) the plain slot transfer in {@link Containers} is used instead, because there is no menu
+	 * direction to follow rather than a different rule being invented.
+	 */
+	private int takeByShiftClick(ServerLevel serverLevel, Container container, String what, int limit) {
+		Container furnace = Containers.isFurnace(container) ? container : null;
+		QuickMove session;
+		try {
+			session = QuickMove.ofContainer(this, serverLevel, container);
+		} catch (RuntimeException e) {
+			Cobbie.LOGGER.warn("Cobbie could not open a menu at a container: {}", e.toString());
+			session = null;
+		}
+		if (session == null) return Containers.extract(container, what, limit, inventory);
+		int moved = 0;
+		try (QuickMove open = session) {
+			if (furnace != null) {
+				ItemStack result = furnace.getItem(Containers.FURNACE_RESULT);
+				if (!result.isEmpty() && (what.isBlank() || matchesItem(what, result))) {
+					moved += open.shiftAt(Containers.FURNACE_RESULT, limit - moved);
+				}
+			} else {
+				for (int i = 0; i < container.getContainerSize() && moved < limit; i++) {
+					ItemStack stack = container.getItem(i);
+					if (stack.isEmpty() || !matchesItem(what, stack)) continue;
+					moved += open.shiftAt(i, limit - moved);
+				}
+			}
+		}
+		return moved;
 	}
 
 	private ActionOutcome startPut(ActionIntent intent) {
@@ -4820,22 +4871,17 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		int limit = intent.data() == null || intent.data().isBlank() ? 64 : craftQuantity(intent.data());
 
 		int bagBefore = bagTotal();
-		int moved = 0;
-		for (int i = 0; i < inventory.getContainerSize() && moved < limit; i++) {
-			ItemStack stack = inventory.getItem(i);
-			if (stack.isEmpty() || !matchesItem(what, stack)) continue;
-			int take = Math.min(limit - moved, stack.getCount());
-			ItemStack trial = stack.copyWithCount(take);
-			int put = Containers.insert(container, trial);
-			if (put <= 0) break;
-			stack.shrink(put);
-			if (stack.isEmpty()) inventory.setItem(i, ItemStack.EMPTY);
-			moved += put;
-		}
+		int stored = Containers.total(container);
+		int moved = putByShiftClick(serverLevel, container, what, limit);
 		if (moved <= 0) {
 			return ActionOutcome.fail("put", what.isBlank()
 					? "I am not carrying anything that fits"
 					: "I have no " + what + " to put in there");
+		}
+		int gained = Containers.total(container) - stored;
+		if (gained != moved) {
+			return ActionOutcome.fail("put", "I moved " + moved + " item(s) but the "
+					+ Containers.nameOf(serverLevel, pos) + " grew by " + gained);
 		}
 		int lost = bagBefore - bagTotal();
 		if (lost != moved) {
@@ -4846,6 +4892,58 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 				+ " in the " + Containers.nameOf(serverLevel, pos),
 				ActionEvidence.world("my bag shrank by exactly the " + moved + " that went into the "
 						+ Containers.nameOf(serverLevel, pos) + " at " + describe(pos)));
+	}
+
+	/**
+	 * Store by shift-clicking his own bag slots, in the direction the menu chooses.
+	 *
+	 * <p>This is the difference that matters at a furnace: coal reaches the fuel slot and ore reaches
+	 * the input because {@code FurnaceMenu.quickMoveStack} says so, where the plain transfer put
+	 * anything the input slot accepted into the input — including a cobblestone that would sit there
+	 * for ever. A stack in the part of his bag no menu can see is moved into view first, because a
+	 * menu's player side is 36 slots and his bag is not.
+	 */
+	private int putByShiftClick(ServerLevel serverLevel, Container container, String what, int limit) {
+		QuickMove session;
+		try {
+			session = QuickMove.ofContainer(this, serverLevel, container);
+		} catch (RuntimeException e) {
+			Cobbie.LOGGER.warn("Cobbie could not open a menu at a container: {}", e.toString());
+			session = null;
+		}
+		if (session == null) {
+			int moved = 0;
+			for (int i = 0; i < inventory.getContainerSize() && moved < limit; i++) {
+				ItemStack stack = inventory.getItem(i);
+				if (stack.isEmpty() || !matchesItem(what, stack)) continue;
+				int take = Math.min(limit - moved, stack.getCount());
+				ItemStack trial = stack.copyWithCount(take);
+				int put = Containers.insert(container, trial);
+				if (put <= 0) break;
+				stack.shrink(put);
+				if (stack.isEmpty()) inventory.setItem(i, ItemStack.EMPTY);
+				moved += put;
+			}
+			return moved;
+		}
+		int moved = 0;
+		java.util.LinkedHashSet<Integer> targets = new java.util.LinkedHashSet<>();
+		try (QuickMove open = session) {
+			for (int i = 0; i < inventory.getContainerSize() && moved < limit; i++) {
+				ItemStack stack = inventory.getItem(i);
+				if (stack.isEmpty() || !matchesItem(what, stack)) continue;
+				int visible = open.surfaceIntoVisible(i);
+				if (visible < 0) continue;
+				targets.add(visible);
+			}
+			for (int slot : targets) {
+				if (moved >= limit) break;
+				ItemStack stack = inventory.getItem(slot);
+				if (stack.isEmpty() || !matchesItem(what, stack)) continue;
+				moved += open.shiftFromBag(slot, limit - moved);
+			}
+		}
+		return moved;
 	}
 
 	// ---- fetching: what he remembers, then what he can see ----
@@ -5567,20 +5665,49 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	}
 
 	/**
-	 * Put an enchanted book onto something he is carrying, at a real anvil.
+	 * Something on an anvil, worked out before anything is touched.
 	 *
-	 * <p>The book and the item go into a real {@code AnvilMenu}, and the take is a real click on its
-	 * result slot — so the level charge, the refusal when he cannot afford it and the merging of
-	 * enchantments are the game's, not mine.
+	 * <p>One finder for the start gate and the verb, so a rename that cannot happen is refused where
+	 * it is read instead of dying on tick one. The slots are bag slots; the addition is the second
+	 * thing the anvil takes (a book, a repair material, the tool being welded in) and -1 when there is
+	 * none.
 	 */
-	private ActionOutcome anvilFromBag(ActionIntent intent) {
-		if (!CobbieConfig.permits("anvil")) {
-			return ActionOutcome.fail("anvil", "making things is switched off — /cobbie permit crafting on");
-		}
-		if (!(level() instanceof ServerLevel serverLevel)) return ActionOutcome.fail("anvil", "no server world");
-		BlockPos anvil = findAnvil();
-		if (anvil == null) return ActionOutcome.fail("anvil", "I need an anvil and there is none near me");
+	private record AnvilWork(String mode, int itemSlot, int additionSlot, int additionCount,
+			String name, String refusal) {
 
+		static AnvilWork refuse(String refusal) {
+			return new AnvilWork(null, -1, -1, 0, null, refusal);
+		}
+	}
+
+	/** A rename, a repair, or a book: three things an anvil does, each with a different second slot. */
+	private static final String ANVIL_BOOK = "book";
+	private static final String ANVIL_MATERIAL = "material";
+	private static final String ANVIL_TOOL = "tool";
+	private static final String ANVIL_RENAME = "rename";
+
+	/**
+	 * Can the anvil do this to something he carries, and with what in its second slot?
+	 *
+	 * <p>Every answer here is the game's own question: an item takes a book when it carries
+	 * {@code ENCHANTABLE}, a material when {@code ItemStack.isValidRepairItem} says the item accepts
+	 * it, and a second tool when it is the same item and damageable. Nothing in this method decides
+	 * what a repair does or what it costs — it only finds the two stacks the menu would be given.
+	 */
+	private AnvilWork anvilWork(ActionIntent intent) {
+		String verb = intent.action() == null ? "" : intent.action();
+		if (ActionVocabulary.RENAME.equals(verb)) return renameWork(intent);
+
+		String data = intent.data() == null ? "" : intent.data().trim().toLowerCase(Locale.ROOT);
+		if (isRepairAsk(data)) return repairWork(intent, data);
+		return bookWork(intent);
+	}
+
+	/**
+	 * The two stacks a book would go between — the same scan the verb used before, now shared with the
+	 * gate so "no anvil" and "no book that fits" are asked at the same moment.
+	 */
+	private AnvilWork bookWork(ActionIntent intent) {
 		// A book goes on anything the game says books go on — the ENCHANTABLE component, not
 		// `isEnchantable()`, which also demands the item carry no enchantment yet. That second half is
 		// the table's question ("is this worth offering you"), and asking it here meant a second book on
@@ -5592,9 +5719,9 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 				intent.target() == null || intent.target().isBlank()
 						? "I have nothing here that a book would improve"
 						: "nothing I carry that a book would improve is called \"" + intent.target().trim() + "\"");
-		if (!work.ok()) return ActionOutcome.fail("anvil", work.refusal());
+		if (!work.ok()) return AnvilWork.refuse(work.refusal());
 		int itemSlot = slotOfStack(work.stack());
-		if (itemSlot < 0) return ActionOutcome.fail("anvil", "I lost track of what to work on");
+		if (itemSlot < 0) return AnvilWork.refuse("I lost track of what to work on");
 		ItemStack item = inventory.getItem(itemSlot);
 		// The book is chosen by what the game says will go on this item — never "the first enchanted book in the
 		// bag", which is how the anvil came to refuse work it had just been handed.
@@ -5606,7 +5733,7 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 			if (bookFits(candidate, item)) fitting.add(i);
 		}
 		if (fitting.isEmpty()) {
-			return ActionOutcome.fail("anvil", "none of my books will go on the "
+			return AnvilWork.refuse("none of my books will go on the "
 					+ item.getHoverName().getString().toLowerCase(Locale.ROOT) + " — I have " + bookList());
 		}
 		int bookSlot;
@@ -5614,11 +5741,11 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 			Pick named = pick(intent.data(), stack -> stack.is(Items.ENCHANTED_BOOK)
 					&& stack.get(net.minecraft.core.component.DataComponents.STORED_ENCHANTMENTS) != null,
 					"I have no enchanted book like \"" + intent.data().trim() + "\"");
-			if (!named.ok()) return ActionOutcome.fail("anvil", named.refusal());
+			if (!named.ok()) return AnvilWork.refuse(named.refusal());
 			bookSlot = slotOfStack(named.stack());
-			if (bookSlot < 0) return ActionOutcome.fail("anvil", "I lost track of the book");
+			if (bookSlot < 0) return AnvilWork.refuse("I lost track of the book");
 			if (!bookFits(inventory.getItem(bookSlot), item)) {
-				return ActionOutcome.fail("anvil", "\"" + bookLabel(inventory.getItem(bookSlot))
+				return AnvilWork.refuse("\"" + bookLabel(inventory.getItem(bookSlot))
 						+ "\" will not go on the " + item.getHoverName().getString().toLowerCase(Locale.ROOT));
 			}
 		} else if (fitting.size() == 1) {
@@ -5635,37 +5762,275 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 					if (which.length() > 0) which.append(", ");
 					which.append(bookLabel(inventory.getItem(slot)));
 				}
-				return ActionOutcome.fail("anvil", "more than one of my books would go on the "
+				return AnvilWork.refuse("more than one of my books would go on the "
 						+ item.getHoverName().getString().toLowerCase(Locale.ROOT) + " — which one? " + which);
 			}
 			bookSlot = fitting.get(0);
 		}
-		ItemStack book = inventory.getItem(bookSlot);
-		com.rishi.cobbie.actor.FakeActor.AnvilOutcome used = com.rishi.cobbie.actor.FakeActor.applyBook(this,
-				serverLevel, anvil, item.copy(), book.copyWithCount(1), experienceLevel, experienceProgress);
-		if (used == null || !used.success()) {
-			return ActionOutcome.fail("anvil", used == null ? "the anvil would not take it" : used.reason());
+		return new AnvilWork(ANVIL_BOOK, itemSlot, bookSlot, 1, null, null);
+	}
+
+	/** Whether the data was a request to mend rather than to apply a book. */
+	private static boolean isRepairAsk(String data) {
+		if (data == null) return false;
+		String v = data.trim().toLowerCase(Locale.ROOT);
+		return v.equals("repair") || v.equals("mend") || v.equals("materials") || v.equals("weld")
+				|| v.equals("join") || v.equals("tool-on-tool");
+	}
+
+	/**
+	 * The second stack a repair takes: the material the item itself accepts, or a second damaged copy
+	 * of the same tool.
+	 *
+	 * <p>Materials come first because that is the cheaper repair a player makes, and only damageable
+	 * damaged things are candidates at all. The list of materials is never written down here: the
+	 * game answers with {@code ItemStack.isValidRepairItem}, so a modded repair material works and an
+	 * iron ingot on a diamond pickaxe does not.
+	 */
+	private AnvilWork repairWork(ActionIntent intent, String data) {
+		String wanted = intent.target() == null || intent.target().isBlank()
+				? null : resolveItemId(intent.target());
+		int itemSlot = -1;
+		ItemStack item = ItemStack.EMPTY;
+		for (int i = 0; i < inventory.getContainerSize() && item.isEmpty(); i++) {
+			ItemStack stack = inventory.getItem(i);
+			if (stack.isEmpty() || !stack.isDamageableItem() || stack.getDamageValue() <= 0) continue;
+			if (wanted != null && !wanted.equals(itemId(stack))) continue;
+			item = stack;
+			itemSlot = i;
+		}
+		if (itemSlot < 0) {
+			return AnvilWork.refuse(wanted == null
+					? "I have nothing damaged to mend"
+					: "I have no damaged " + wanted + " to mend");
 		}
 
-		this.experienceLevel = used.levelAfter();
-		this.experienceProgress = used.progressAfter();
-		inventory.setItem(itemSlot, ItemStack.EMPTY);
-		inventory.setItem(bookSlot, ItemStack.EMPTY);
-		ItemStack leftover = used.remaining();
-		Stored kept = store(leftover);
-		if (kept == Stored.NOWHERE) return lostIt("anvil", leftover);
-		// Success is read off what he now carries, not off the actor's return value: the anvil's output is taken
-		// from the menu after it has been cleared, so "remaining" can be air on a run that worked perfectly.
-		// The same lesson as the item frame — the receipt is the world, never the interaction's answer.
-		ItemStack finished = carriedWithEnchantments(itemId(item));
-		if (finished == null) {
-			return ActionOutcome.fail("anvil", "the anvil returned nothing enchanted");
+		String named = data.equals("repair") || data.equals("mend") || data.equals("weld")
+				|| data.equals("join") || data.equals("tool-on-tool") ? null : resolveItemId(data);
+		int bestMaterial = -1;
+		int bestCount = 0;
+		int toolSlot = -1;
+		for (int i = 0; i < inventory.getContainerSize(); i++) {
+			if (i == itemSlot) continue;
+			ItemStack candidate = inventory.getItem(i);
+			if (candidate.isEmpty()) continue;
+			if (named != null && !named.equals(itemId(candidate))) continue;
+			if (item.isValidRepairItem(candidate)) {
+				int count = candidate.getCount();
+				if (count > bestCount) {
+					bestCount = count;
+					bestMaterial = i;
+				}
+			} else if (toolSlot < 0 && candidate.is(item.getItem()) && candidate.isDamageableItem()) {
+				toolSlot = i;
+			}
 		}
-		com.rishi.cobbie.memory.WorldMemory.observeStation(this, anvil);
-		return ActionOutcome.ok("anvil", "put an enchantment on " + itemId(finished) + " for "
-				+ used.levelsSpent() + " level(s)",
-				ActionEvidence.world("i am carrying an enchanted " + itemId(finished) + ", "
-						+ kept.describe()));
+		if (bestMaterial >= 0) {
+			return new AnvilWork(ANVIL_MATERIAL, itemSlot, bestMaterial, bestCount, null, null);
+		}
+		if (toolSlot >= 0) {
+			return new AnvilWork(ANVIL_TOOL, itemSlot, toolSlot, 1, null, null);
+		}
+		String what = item.getHoverName().getString().toLowerCase(Locale.ROOT);
+		return AnvilWork.refuse(named == null
+				? "I have nothing the anvil would mend that " + what + " with"
+				: "the anvil will not mend " + what + " with " + named);
+	}
+
+	/** The item to name and the name to give it, with the anvil's own length limit asked up front. */
+	private AnvilWork renameWork(ActionIntent intent) {
+		String name = intent.data() == null ? "" : intent.data().trim();
+		if (name.isEmpty()) return AnvilWork.refuse("tell me what to call it");
+		if (name.length() > net.minecraft.world.inventory.AnvilMenu.MAX_NAME_LENGTH) {
+			return AnvilWork.refuse("an anvil will not take a name longer than "
+					+ net.minecraft.world.inventory.AnvilMenu.MAX_NAME_LENGTH + " characters");
+		}
+		Pick work = pick(intent.target(), stack -> !stack.isEmpty() && stack.getCount() > 0,
+				intent.target() == null || intent.target().isBlank()
+						? "tell me which of my things to name"
+						: "I have nothing called \"" + intent.target().trim() + "\"");
+		if (!work.ok()) return AnvilWork.refuse(work.refusal());
+		int itemSlot = slotOfStack(work.stack());
+		if (itemSlot < 0) return AnvilWork.refuse("I lost track of what to name");
+		return new AnvilWork(ANVIL_RENAME, itemSlot, -1, 0, name, null);
+	}
+
+	/**
+	 * Do one piece of anvil work, entirely through a real {@code AnvilMenu}.
+	 *
+	 * <p>Both input stacks reach the anvil by shift-click, so which slot each lands in is the menu's
+	 * answer; his level goes into the actor before the result is priced, because the anvil prices
+	 * against the player's own level and a richer actor would be offered work he cannot pay for. The
+	 * take is a real click on the result slot, so the charge, the "too expensive" refusal and the
+	 * consumption of the second stack are the game's. Success is read back off what he carries.
+	 */
+	private ActionOutcome runAnvil(String verb, ServerLevel serverLevel, BlockPos anvil, AnvilWork work) {
+		ItemStack item = inventory.getItem(work.itemSlot()).copy();
+		String itemName = item.getHoverName().getString().toLowerCase(Locale.ROOT);
+		String itemId = itemId(item);
+		int damageBefore = item.getDamageValue();
+
+		com.rishi.cobbie.station.QuickMove session;
+		try {
+			session = com.rishi.cobbie.station.QuickMove.ofAnvil(this, serverLevel, anvil);
+		} catch (RuntimeException e) {
+			return ActionOutcome.fail(verb, "I could not use the anvil (" + e.getClass().getSimpleName() + ")");
+		}
+		try (com.rishi.cobbie.station.QuickMove open = session) {
+			net.fabricmc.fabric.api.entity.FakePlayer actor = open.actor();
+			actor.experienceLevel = this.experienceLevel;
+			actor.experienceProgress = this.experienceProgress;
+			try {
+				int visibleItem = open.surfaceIntoVisible(work.itemSlot());
+				if (visibleItem < 0 || open.shiftFromBag(visibleItem, 1) <= 0) {
+					return ActionOutcome.fail(verb, "the anvil would not take my " + itemName);
+				}
+				if (work.additionSlot() >= 0) {
+					int visibleAddition = open.surfaceIntoVisible(work.additionSlot());
+					if (visibleAddition < 0 || visibleAddition == visibleItem) {
+						return ActionOutcome.fail(verb, "I could not put the second thing on the anvil");
+					}
+					if (open.shiftFromBag(visibleAddition, Math.max(1, work.additionCount())) <= 0) {
+						return ActionOutcome.fail(verb, "the anvil would not take what I offered it");
+					}
+				}
+
+				net.minecraft.world.inventory.AnvilMenu menu = open.anvilMenu();
+				if (ANVIL_RENAME.equals(work.mode()) && !menu.setItemName(work.name())) {
+					return ActionOutcome.fail(verb, "the anvil would not take that name");
+				}
+				menu.createResult();
+
+				int cost = menu.getCost();
+				int level = this.experienceLevel;
+				ItemStack offered = menu.getSlot(net.minecraft.world.inventory.AnvilMenu.RESULT_SLOT)
+						.getItem().copy();
+				if (offered.isEmpty()) {
+					// The result is empty both for "these two do not go together" and for "too expensive",
+					// which is the one case the menu already knows the price of. Naming it is the point:
+					// a repair he cannot afford is refused with the cost, never as a silent no-op.
+					if (cost > level && cost > 0) {
+						return ActionOutcome.fail(verb, "that would cost " + cost
+								+ " level(s) and I have " + level);
+					}
+					return ActionOutcome.fail(verb, "the anvil will not do that to the " + itemName);
+				}
+				if (!actor.hasInfiniteMaterials() && cost > level) {
+					return ActionOutcome.fail(verb, "that costs " + cost + " level(s) and I have " + level);
+				}
+				menu.clicked(net.minecraft.world.inventory.AnvilMenu.RESULT_SLOT, 0,
+						net.minecraft.world.inventory.ContainerInput.PICKUP, actor);
+				ItemStack taken = menu.getCarried().copy();
+				menu.setCarried(ItemStack.EMPTY);
+				this.experienceLevel = actor.experienceLevel;
+				this.experienceProgress = actor.experienceProgress;
+				if (taken.isEmpty()) {
+					return ActionOutcome.fail(verb, "the anvil would not let me take that ("
+							+ cost + " level(s) asked)");
+				}
+				Stored kept = store(taken);
+				if (kept == Stored.NOWHERE) return lostIt(verb, taken);
+
+				return switch (work.mode()) {
+					case ANVIL_RENAME -> renamed(verb, itemId, work.name(), kept, taken);
+					case ANVIL_MATERIAL, ANVIL_TOOL -> mended(verb, itemId, damageBefore, cost, kept, taken);
+					default -> enchanted(verb, itemId, cost, kept);
+				};
+			} finally {
+				// Whatever the menu still holds goes back in his bag before it closes: the menu's own
+				// removal hands leftovers to the actor, whose inventory the lease then puts back — which
+				// is how an item reaches the anvil and is never seen again. This runs on every ending,
+				// including the refusals that happen after the inputs were put in.
+				open.drainInputsToBag(0, 2);
+				actor.experienceLevel = 0;
+				actor.experienceProgress = 0.0f;
+			}
+		}
+	}
+
+	/** The name read back off what he carries, never off the menu's offer. */
+	private ActionOutcome renamed(String verb, String registryId, String name, Stored kept, ItemStack taken) {
+		ItemStack named = kept == Stored.BAG ? carried(registryId,
+				stack -> stack.get(net.minecraft.core.component.DataComponents.CUSTOM_NAME) != null
+						&& stack.get(net.minecraft.core.component.DataComponents.CUSTOM_NAME)
+								.getString().equals(name)) : taken;
+		if (named == null) {
+			return ActionOutcome.fail(verb, "the anvil took my levels but the " + registryId
+					+ " does not carry the name");
+		}
+		com.rishi.cobbie.memory.WorldMemory.observeStation(this, findAnvil());
+		return ActionOutcome.ok(verb, "named it \"" + name + "\"",
+				ActionEvidence.world("the " + registryId + " " + kept.describe() + " reads \""
+						+ name + "\" when I look at it"));
+	}
+
+	/** A repair's proof is the durability he now carries, and what it cost. */
+	private ActionOutcome mended(String verb, String registryId, int damageBefore, int cost, Stored kept,
+			ItemStack taken) {
+		ItemStack fixed = kept == Stored.BAG ? carried(registryId,
+				stack -> stack.getDamageValue() < damageBefore) : taken;
+		if (fixed == null) {
+			return ActionOutcome.fail(verb, "the anvil took my levels and the " + registryId
+					+ " is no less damaged");
+		}
+		com.rishi.cobbie.memory.WorldMemory.observeStation(this, findAnvil());
+		return ActionOutcome.ok(verb, "mended the " + registryId + " for " + cost + " level(s)",
+				ActionEvidence.world("the " + registryId + " went from " + damageBefore + " to "
+						+ fixed.getDamageValue() + " damage and is " + kept.describe()));
+	}
+
+	/** A book's proof is the enchantment component on the item he now holds. */
+	private ActionOutcome enchanted(String verb, String registryId, int cost, Stored kept) {
+		ItemStack finished = carriedWithEnchantments(registryId);
+		if (finished == null) {
+			return ActionOutcome.fail(verb, "the anvil returned nothing enchanted");
+		}
+		com.rishi.cobbie.memory.WorldMemory.observeStation(this, findAnvil());
+		return ActionOutcome.ok(verb, "put an enchantment on " + registryId + " for " + cost + " level(s)",
+				ActionEvidence.world("i am carrying an enchanted " + registryId + ", " + kept.describe()));
+	}
+
+	/** The first stack he carries of this item that answers to the description, or null. */
+	private ItemStack carried(String registryId, java.util.function.Predicate<ItemStack> test) {
+		for (int i = 0; i < inventory.getContainerSize(); i++) {
+			ItemStack stack = inventory.getItem(i);
+			if (stack.isEmpty() || !itemId(stack).equals(registryId)) continue;
+			if (test.test(stack)) return stack;
+		}
+		ItemStack hand = this.getMainHandItem();
+		if (!hand.isEmpty() && itemId(hand).equals(registryId) && test.test(hand)) return hand;
+		return null;
+	}
+
+	/**
+	 * Work something at the anvil: a book onto an item, a repair, or a new name.
+	 *
+	 * <p>Three things one station does, told apart by what was asked for rather than by a separate
+	 * verb each: {@code data} names a book (or a repair), and {@code rename} carries the name.
+	 */
+	private ActionOutcome anvilFromBag(ActionIntent intent) {
+		if (!CobbieConfig.permits("anvil")) {
+			return ActionOutcome.fail("anvil", "making things is switched off — /cobbie permit crafting on");
+		}
+		if (!(level() instanceof ServerLevel serverLevel)) return ActionOutcome.fail("anvil", "no server world");
+		BlockPos anvil = findAnvil();
+		if (anvil == null) return ActionOutcome.fail("anvil", "I need an anvil and there is none near me");
+		AnvilWork work = anvilWork(intent);
+		if (work.refusal() != null) return ActionOutcome.fail(intent.action(), work.refusal());
+		return runAnvil(intent.action(), serverLevel, anvil, work);
+	}
+
+	/** Put a name on something he carries, at a real anvil, charged the anvil's own price. */
+	private ActionOutcome renameFromBag(ActionIntent intent) {
+		if (!CobbieConfig.permits("anvil")) {
+			return ActionOutcome.fail("rename", "making things is switched off — /cobbie permit crafting on");
+		}
+		if (!(level() instanceof ServerLevel serverLevel)) return ActionOutcome.fail("rename", "no server world");
+		BlockPos anvil = findAnvil();
+		if (anvil == null) return ActionOutcome.fail("rename", "I need an anvil and there is none near me");
+		AnvilWork work = anvilWork(intent);
+		if (work.refusal() != null) return ActionOutcome.fail("rename", work.refusal());
+		return runAnvil("rename", serverLevel, anvil, work);
 	}
 
 	/** Mount an empty nearby boat or minecart as a passenger. Driving is a separate action. */
