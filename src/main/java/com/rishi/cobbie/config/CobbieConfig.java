@@ -526,6 +526,9 @@ public final class CobbieConfig {
 			// Block use - planting, bone meal, levers, buttons - sits under building rather than
 			// inventing a switch per verb: it is all "change the world with your hands".
 			case "place", "light", "use", "write" -> buildingAllowed;
+			// A beacon is block work with his hands and spends a payment item; the pyramid is the
+			// world's answer, so it sits under building like the lever it might stand beside.
+			case "beacon" -> buildingAllowed;
 			// Farming, sowing, feeding, shearing and animal handling are block work with his hands, so
 			// they sit under the same switch as planting. Taming is an animal job too: it changes who
 			// the animal belongs to, which is a change to the world and never a private act.

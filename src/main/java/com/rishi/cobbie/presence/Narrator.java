@@ -117,6 +117,7 @@ public final class Narrator {
 			case ActionVocabulary.RELEASE -> "letting it go";
 			case ActionVocabulary.TAME -> what == null ? "let's see if this one will have me"
 					: "seeing if that " + what + " will have me";
+			case ActionVocabulary.BEACON -> "setting the beacon";
 			default -> null;
 		};
 	}
@@ -149,6 +150,7 @@ public final class Narrator {
 				case ActionVocabulary.TIE -> "tied";
 				case ActionVocabulary.RELEASE -> "let go";
 				case ActionVocabulary.TAME -> "it came to me";
+				case ActionVocabulary.BEACON -> "the beacon's lit";
 				case ActionVocabulary.FOLLOW, ActionVocabulary.STAY, ActionVocabulary.WAVE,
 						ActionVocabulary.EXPLORE -> null;
 				default -> null;
@@ -176,6 +178,7 @@ public final class Narrator {
 			case ActionVocabulary.TIE -> "couldn't tie it there" + why;
 			case ActionVocabulary.RELEASE -> "couldn't let it go" + why;
 			case ActionVocabulary.TAME -> "it wouldn't come to me" + why;
+			case ActionVocabulary.BEACON -> "couldn't set the beacon" + why;
 			default -> "that didn't work" + why;
 		};
 	}
@@ -211,6 +214,7 @@ public final class Narrator {
 			case ActionVocabulary.TIE -> "tying";
 			case ActionVocabulary.RELEASE -> "releasing";
 			case ActionVocabulary.TAME -> "taming";
+			case ActionVocabulary.BEACON -> "setting the beacon";
 			case ActionVocabulary.CHAT -> "talking";
 			case ActionVocabulary.LOOKUP -> "looking something up";
 			case ActionVocabulary.WAIT -> "waiting";
