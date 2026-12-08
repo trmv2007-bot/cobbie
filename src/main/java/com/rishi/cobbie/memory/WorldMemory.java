@@ -1,5 +1,6 @@
 package com.rishi.cobbie.memory;
 
+import com.rishi.cobbie.action.ActionIntent;
 import com.rishi.cobbie.config.CobbieConfig;
 import com.rishi.cobbie.entity.CobbieEntity;
 import com.rishi.cobbie.memory.OperationalMemory.Entry;
@@ -154,6 +155,31 @@ public final class WorldMemory {
 			OperationalMemory.remember(owner, Kind.OUTCOME, request, fact, dimension, 0, 0, 0, false, Source.DONE);
 		} catch (Throwable t) {
 			// as above
+		}
+	}
+
+	/**
+	 * The loop he just stopped in, written down so the next decision can see it.
+	 *
+	 * <p>A {@link Kind#OUTCOME} and not a rule: "mine iron_ore failed three times running" is a fact about
+	 * what happened, and the decision layer is free to try it again after something changes — the memory
+	 * is evidence about the last attempt, never a veto on the next one. It is stored under the verb and
+	 * target rather than under the whole request so the next instruction that mentions either finds it.
+	 */
+	public static void recordStuck(CobbieEntity body, UUID owner, ActionIntent intent, int attempts,
+			long windowMillis) {
+		try {
+			if (body == null || owner == null || intent == null || !CobbieConfig.isMemoryEnabled()) return;
+			String action = intent.action() == null ? "" : intent.action().trim();
+			if (action.isEmpty()) return;
+			String target = intent.target() == null ? "" : intent.target().trim();
+			String subject = target.isEmpty() ? action : action + " " + target;
+			String fact = "failed " + attempts + " times running in under "
+					+ Math.max(1, windowMillis / 1000L) + "s — i stopped trying it";
+			String dimension = body.level() == null ? "" : body.level().dimension().identifier().toString();
+			OperationalMemory.remember(owner, Kind.OUTCOME, subject, fact, dimension, 0, 0, 0, false, Source.DONE);
+		} catch (Throwable t) {
+			// a note that cannot be written is not a reason to keep looping
 		}
 	}
 

@@ -3634,6 +3634,18 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 				outcome != null && outcome.success(), outcome == null ? null : outcome.summary()));
 	}
 
+	/**
+	 * The plan stopped because the same step kept failing. Written down as an outcome so the next
+	 * decision sees it; the sentence itself is the plan's abort reason and is said by {@link #tick()}.
+	 */
+	@Override
+	public void onStuck(ActionIntent intent, int attempts) {
+		if (intent == null) return;
+		com.rishi.cobbie.memory.WorldMemory.recordStuck(this, getOwner(), intent, attempts,
+				com.rishi.cobbie.task.RepeatWatch.WINDOW_MILLIS);
+		Metrics.answered(this.tickCount, "stuck on " + intent.action());
+	}
+
 	private ActionOutcome startWalk(ActionIntent intent) {
 		BlockPos target = new BlockPos(intent.x(), intent.y(), intent.z());
 		if (!level().isLoaded(target)) return ActionOutcome.fail("walk-to", "that area is not loaded");
