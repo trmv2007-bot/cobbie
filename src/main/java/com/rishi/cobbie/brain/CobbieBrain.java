@@ -276,6 +276,7 @@ public final class CobbieBrain {
 		final List<LlmClient.Msg> turns = conversationTurns(speakerId);
 		final String system = CobbiePrompt.systemPrompt(body.companionName(), snapshot.value,
 				CobbieConfig.isMemoryEnabled() ? CobbieMemory.longTermSummary(speakerId) : "",
+				CobbieConfig.isMemoryEnabled() ? CobbieMemory.summary(speakerId) : "",
 				WorldMemory.promptBlock(body, speakerId, text),
 				CobbieConfig.isMemoryEnabled() ? CobbieMemory.currentObjective(speakerId) : "",
 				SkillRegistry.describeForPrompt(4), body.takeRenameNote());
@@ -493,9 +494,7 @@ public final class CobbieBrain {
 		if (!plan.problems().isEmpty()) {
 			Cobbie.LOGGER.warn("Cobbie dropped actions from a reply: {}", plan.problems());
 		}
-		if (CobbieConfig.isMemoryEnabled()) {
-			CobbieMemory.addTurn(speakerId, said, plan.answer());
-		}
+		rememberTurn(speakerId, said, plan.answer());
 
 		List<ActionIntent> allowed = new ArrayList<>();
 		List<String> blocked = new ArrayList<>();
@@ -548,9 +547,7 @@ public final class CobbieBrain {
 					if (server != null) {
 						server.execute(() -> {
 							player.sendSystemMessage(cobbieSays(said_by, answer));
-							if (CobbieConfig.isMemoryEnabled()) {
-								CobbieMemory.addTurn(speakerId, "look up " + intent.target(), answer);
-							}
+							rememberTurn(speakerId, "look up " + intent.target(), answer);
 						});
 					}
 				});
@@ -561,6 +558,19 @@ public final class CobbieBrain {
 		if (refusal == null && acting && CobbieConfig.isMemoryEnabled() && ownerId != null) {
 			CobbieMemory.setCurrentObjective(ownerId, said);
 		}
+	}
+
+	/**
+	 * Record one exchange, then offer the oldest turns for condensation when the window has overflowed.
+	 *
+	 * <p>The two halves belong together: a turn is remembered exactly when a summary may be due, and
+	 * nowhere else in this class writes conversation history. The refresh is fire-and-forget, and it
+	 * changes nothing unless the model actually produced a summary — see {@link ConversationSummary}.
+	 */
+	private static void rememberTurn(UUID speakerId, String said, String answer) {
+		if (!CobbieConfig.isMemoryEnabled()) return;
+		CobbieMemory.addTurn(speakerId, said, answer);
+		ConversationSummary.refresh(speakerId, CobbieConfig.getMaxChatHistory(), ConversationSummary.from(client));
 	}
 
 	private static List<LlmClient.Msg> conversationTurns(UUID speakerId) {
@@ -741,9 +751,7 @@ public final class CobbieBrain {
 					if (server != null) {
 						server.execute(() -> {
 							sender.sendSystemMessage(cobbieSays(body, answer));
-							if (CobbieConfig.isMemoryEnabled()) {
-								CobbieMemory.addTurn(sender.getUUID(), "look up " + hit.target(), answer);
-							}
+							rememberTurn(sender.getUUID(), "look up " + hit.target(), answer);
 						});
 					}
 				});
@@ -889,6 +897,7 @@ public final class CobbieBrain {
 
 		final String system = CobbiePrompt.systemPrompt(cobbie.companionName(), cobbie.perceive(),
 				CobbieConfig.isMemoryEnabled() ? CobbieMemory.longTermSummary(ownerId) : "",
+				CobbieConfig.isMemoryEnabled() ? CobbieMemory.summary(ownerId) : "",
 				WorldMemory.promptBlock(cobbie, ownerId, instruction),
 				"", SkillRegistry.describeForPrompt(4), cobbie.takeRenameNote());
 

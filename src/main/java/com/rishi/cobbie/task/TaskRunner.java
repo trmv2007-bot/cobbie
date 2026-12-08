@@ -142,6 +142,15 @@ public final class TaskRunner {
 
 		/** A step settled, successfully or not. */
 		default void onStepSettled(TaskStep step, ActionOutcome outcome) {}
+
+		/**
+		 * The plan stopped because the same step kept starting and never worked.
+		 *
+		 * <p>Called once per stop, after the step is failed and the plan is finished, so a listener can
+		 * write it down and say it. The runner itself does not speak or remember anything: both belong
+		 * to the body.
+		 */
+		default void onStuck(ActionIntent intent, int attempts) {}
 	}
 
 	/** How many instructions may wait behind the running one. */
@@ -149,6 +158,9 @@ public final class TaskRunner {
 
 	private final Executor executor;
 	private Listener listener;
+	/** The same-action guard and the clock it measures with. */
+	private final RepeatWatch repeats = new RepeatWatch();
+	private final java.util.function.LongSupplier clock;
 	private final int maxSteps;
 	private final int maxRetriesPerStep;
 	private final long durationMillis;
@@ -173,6 +185,13 @@ public final class TaskRunner {
 	private boolean endRecorded;
 
 	public TaskRunner(Executor executor, int maxSteps, int maxRetriesPerStep, long durationMillis) {
+		this(executor, maxSteps, maxRetriesPerStep, durationMillis, System::currentTimeMillis);
+	}
+
+	/** The clock is a seam so a test can place three starts inside or outside the window exactly. */
+	TaskRunner(Executor executor, int maxSteps, int maxRetriesPerStep, long durationMillis,
+			java.util.function.LongSupplier clock) {
+		this.clock = clock == null ? System::currentTimeMillis : clock;
 		this.executor = executor;
 		this.maxSteps = Math.max(1, Math.min(ActionVocabulary.MAX_ACTIONS, maxSteps));
 		this.maxRetriesPerStep = Math.max(0, maxRetriesPerStep);
@@ -450,6 +469,15 @@ public final class TaskRunner {
 				return;
 			}
 
+			// The same verb at the same place, failing, again: this is the loop the cadence floors and the
+			// retry budget cannot see, because every attempt is individually legal. Checked before the
+			// attempt rather than after it, so the stop costs the step nothing.
+			RepeatWatch.Streak streak = repeats.start(RepeatWatch.key(next.intent()), clock.getAsLong());
+			if (streak != null) {
+				stuck(next, streak);
+				return;
+			}
+
 			next.beginAttempt();
 			notifyStarted(next);
 			ActionOutcome immediate = executor.begin(next.intent());
@@ -535,6 +563,36 @@ public final class TaskRunner {
 		notifySettled(step, ActionOutcome.fail(action, why));
 	}
 
+	/**
+	 * End the plan because the same step has failed too many times in a row.
+	 *
+	 * <p>The sentence is the abort reason, so the body says it in the owner's chat immediately — the
+	 * narrator's closing job line deliberately does not repeat an abort that has already been said. The
+	 * verb and target are named and the coordinates are not, which is the same rule every other spoken
+	 * line follows.
+	 */
+	private void stuck(TaskStep step, RepeatWatch.Streak streak) {
+		String action = step.intent().action();
+		String what = action;
+		String target = step.intent().target() == null ? "" : step.intent().target().trim();
+		if (!target.isEmpty()) what = action + " " + target;
+		String line = "i'm stuck — " + what + " has not worked " + streak.attempts()
+				+ " times running, so i stopped";
+		step.markFailed(line);
+		plan.finishAsFailure("step " + (step.index() + 1) + " (" + action + ") repeated: " + line);
+		plan.recordAbort(line);
+		plan.note(action + " stopped after " + streak.attempts() + " start(s) of the same step");
+		notifySettled(step, ActionOutcome.fail(action, line));
+		if (listener != null) {
+			try {
+				listener.onStuck(step.intent(), streak.attempts());
+			} catch (Exception ignored) {
+				// remembering it is not part of stopping
+			}
+		}
+		queueReport();
+	}
+
 	/** A narrator must never be able to stop the work it is describing. */
 	private void notifyStarted(TaskStep step) {
 		if (listener == null) return;
@@ -573,6 +631,10 @@ public final class TaskRunner {
 			outcome = ActionOutcome.fail(action, "i said " + action + " was done with only " + seen
 					+ " to go on, and " + action + " has to be read back off the world");
 		}
+
+		// Judged after the contract above, so a success demoted for want of evidence is a failure here
+		// too — the guard must count "I said it worked" exactly like the plan does.
+		repeats.settled(RepeatWatch.key(step.intent()), outcome.success(), clock.getAsLong());
 
 		if (outcome.success()) {
 			step.markDone(outcome.summary(), outcome.evidence());

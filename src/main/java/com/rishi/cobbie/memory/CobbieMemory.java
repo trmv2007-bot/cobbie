@@ -42,9 +42,15 @@ public final class CobbieMemory {
 
 	public record Preference(String key, String value) {}
 
-	/** Everything stored for one player. Lists are immutable snapshots. */
+	/**
+	 * Everything stored for one player. Lists are immutable snapshots.
+	 *
+	 * <p>{@code summary} is the rolling memory of the turns that have already left the prompt window:
+	 * condensed prose, never the turns themselves. It is history, not instruction, which is why it is
+	 * stored beside the recent turns rather than merged into them.
+	 */
 	public record PlayerMemory(String nickname, List<Message> history, List<Preference> preferences,
-			List<String> discoveries, String objective, List<String> skills) {
+			List<String> discoveries, String objective, List<String> skills, String summary) {
 
 		public PlayerMemory {
 			if (history == null) history = List.of();
@@ -53,6 +59,7 @@ public final class CobbieMemory {
 			if (skills == null) skills = List.of();
 			nickname = nickname == null || nickname.isBlank() ? DEFAULT_NICKNAME : nickname;
 			objective = objective == null ? "" : objective;
+			summary = summary == null ? "" : summary;
 		}
 	}
 
@@ -73,13 +80,21 @@ public final class CobbieMemory {
 	public static final int MAX_OBJECTIVE_CHARS = 140;
 	public static final int MAX_SKILL_NAMES = 12;
 	public static final int SUMMARY_CHAR_CAP = 400;
+	/**
+	 * The most a rolling conversation summary may hold. 480 characters is about 120 tokens at four
+	 * characters to the token — the same order as the long-term block, small enough for a 4B model to
+	 * read, and roughly a fifth of the six messages one refresh folds in, so it is a real compression
+	 * rather than a second copy of the conversation. Enforced here, at the store, so no caller can
+	 * persist a summary longer than this.
+	 */
+	public static final int CONVERSATION_SUMMARY_CHARS = 480;
 	public static final int INSPECT_HISTORY_LINES = 6;
 
 	private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
 	private static final Object LOCK = new Object();
 	private static final Map<UUID, PlayerMemory> memories = new LinkedHashMap<>();
 	private static final PlayerMemory EMPTY =
-			new PlayerMemory(DEFAULT_NICKNAME, List.of(), List.of(), List.of(), "", List.of());
+			new PlayerMemory(DEFAULT_NICKNAME, List.of(), List.of(), List.of(), "", List.of(), "");
 
 	private static boolean loaded = false;
 	private static boolean dirty = false;
@@ -151,6 +166,55 @@ public final class CobbieMemory {
 		}
 	}
 
+	/**
+	 * The rolling memory of the turns that have already left the prompt window. "" when nothing has
+	 * been folded yet.
+	 */
+	public static String summary(UUID player) {
+		try {
+			return get(player).summary();
+		} catch (Throwable t) {
+			return fail("summary", t, "");
+		}
+	}
+
+	/**
+	 * Replace the summary and, in the same step, drop the turns it now stands for.
+	 *
+	 * <p>The order matters and is the fail-closed rule: the caller only reaches here when a summary was
+	 * actually produced, so the turns leave the buffer exactly when something has taken their place. A
+	 * summarisation that failed never calls this, and the turns stay — the same rule the action layer
+	 * keeps, where a step that cannot be verified is not a step that is reported done.
+	 *
+	 * @param folded how many of the oldest messages the summary now covers; 0 or out of range drops
+	 *               nothing (the summary is still allowed to replace itself, so a retried fold of the
+	 *               same chunk does not corrupt the buffer)
+	 * @return true when the summary was stored
+	 */
+	public static boolean foldSummary(UUID player, int folded, String summary) {
+		try {
+			if (player == null) return false;
+			String text = fit(summary, CONVERSATION_SUMMARY_CHARS);
+			if (text.isEmpty()) return false;   // an empty summary is a failed summarisation
+			synchronized (LOCK) {
+				ensureLoaded();
+				PlayerMemory m = memories.getOrDefault(player, EMPTY);
+				List<Message> h = new ArrayList<>(m.history());
+				int drop = Math.max(0, Math.min(folded, h.size()));
+				if (drop > 0) h.subList(0, drop).clear();
+				// Never leave the buffer starting on an answer: the prompt replays pairs, and a reply
+				// whose question has gone reads as if he spoke first.
+				while (!h.isEmpty() && ROLE_ASSISTANT.equals(h.get(0).role())) h.remove(0);
+				memories.put(player, new PlayerMemory(m.nickname(), List.copyOf(h), m.preferences(),
+						m.discoveries(), m.objective(), m.skills(), text));
+				touch();
+			}
+			return true;
+		} catch (Throwable t) {
+			return fail("foldSummary", t, false);
+		}
+	}
+
 	public static void setNickname(UUID player, String nickname) {
 		try {
 			if (player == null) return;
@@ -161,7 +225,7 @@ public final class CobbieMemory {
 				PlayerMemory m = memories.getOrDefault(player, EMPTY);
 				if (m.nickname().equals(nick) && memories.containsKey(player)) return; // no rewrite
 				memories.put(player, new PlayerMemory(nick, m.history(), m.preferences(),
-						m.discoveries(), m.objective(), m.skills()));
+						m.discoveries(), m.objective(), m.skills(), m.summary()));
 				touch();
 			}
 		} catch (Throwable t) {
@@ -187,7 +251,7 @@ public final class CobbieMemory {
 				prefs.add(new Preference(k, v));
 				while (prefs.size() > MAX_PREFERENCES) prefs.remove(0);
 				memories.put(player, new PlayerMemory(m.nickname(), m.history(), List.copyOf(prefs),
-						m.discoveries(), m.objective(), m.skills()));
+						m.discoveries(), m.objective(), m.skills(), m.summary()));
 				touch();
 			}
 		} catch (Throwable t) {
@@ -208,7 +272,7 @@ public final class CobbieMemory {
 				out.add(fact2);
 				while (out.size() > MAX_DISCOVERIES) out.remove(0);
 				memories.put(player, new PlayerMemory(m.nickname(), m.history(), m.preferences(),
-						List.copyOf(out), m.objective(), m.skills()));
+						List.copyOf(out), m.objective(), m.skills(), m.summary()));
 				touch();
 			}
 		} catch (Throwable t) {
@@ -226,7 +290,7 @@ public final class CobbieMemory {
 				PlayerMemory m = memories.getOrDefault(player, EMPTY);
 				if (m.objective().equals(obj) && memories.containsKey(player)) return;
 				memories.put(player, new PlayerMemory(m.nickname(), m.history(), m.preferences(),
-						m.discoveries(), obj, m.skills()));
+						m.discoveries(), obj, m.skills(), m.summary()));
 				touch();
 			}
 		} catch (Throwable t) {
@@ -252,7 +316,7 @@ public final class CobbieMemory {
 				out.add(name);
 				while (out.size() > MAX_SKILL_NAMES) out.remove(0);
 				memories.put(player, new PlayerMemory(m.nickname(), m.history(), m.preferences(),
-						m.discoveries(), m.objective(), List.copyOf(out)));
+						m.discoveries(), m.objective(), List.copyOf(out), m.summary()));
 				touch();
 			}
 		} catch (Throwable t) {
@@ -304,6 +368,7 @@ public final class CobbieMemory {
 			sb.append("  discoveries:").append(m.discoveries().isEmpty() ? " (none)" : "").append('\n');
 			for (String d : m.discoveries()) sb.append("    - ").append(d).append('\n');
 			sb.append("  skills:     ").append(m.skills().isEmpty() ? "(none)" : String.join(", ", m.skills())).append('\n');
+			sb.append("  summary:    ").append(m.summary().isEmpty() ? "(nothing folded yet)" : m.summary()).append('\n');
 			sb.append("  history:    ").append(m.history().size()).append(" messages kept (of max ")
 					.append(MAX_MESSAGES).append(")\n");
 			List<Message> h = m.history();
@@ -363,7 +428,7 @@ public final class CobbieMemory {
 
 	private static void store(UUID player, PlayerMemory old, List<Message> history) {
 		memories.put(player, new PlayerMemory(old.nickname(), List.copyOf(history), old.preferences(),
-				old.discoveries(), old.objective(), old.skills()));
+				old.discoveries(), old.objective(), old.skills(), old.summary()));
 		touch();
 	}
 
@@ -388,6 +453,7 @@ public final class CobbieMemory {
 				JsonObject obj = new JsonObject();
 				obj.addProperty("nickname", m.nickname());
 				obj.addProperty("objective", m.objective());
+				if (!m.summary().isEmpty()) obj.addProperty("summary", m.summary());
 
 				JsonArray history = new JsonArray();
 				for (Message msg : m.history()) {
@@ -525,7 +591,8 @@ public final class CobbieMemory {
 
 			memories.put(uuid, new PlayerMemory(str(obj, "nickname", DEFAULT_NICKNAME),
 					List.copyOf(history), List.copyOf(prefs), List.copyOf(discoveries),
-					fit(str(obj, "objective", ""), MAX_OBJECTIVE_CHARS), List.copyOf(skills)));
+					fit(str(obj, "objective", ""), MAX_OBJECTIVE_CHARS), List.copyOf(skills),
+					fit(str(obj, "summary", ""), CONVERSATION_SUMMARY_CHARS)));
 		}
 	}
 

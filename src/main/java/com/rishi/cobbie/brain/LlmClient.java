@@ -225,6 +225,26 @@ public final class LlmClient {
 	}
 
 	/**
+	 * Ask for prose, not the action contract's JSON object.
+	 *
+	 * <p>{@link #complete} forces a JSON answer because every caller of it is holding
+	 * {@link CobbiePrompt}'s one-object contract. A conversation summary is the first caller in this mod
+	 * that wants a paragraph, and asking for a paragraph through a request that demands an object is how
+	 * a model answers with an object anyway. The rest of the pipeline is unchanged — the same retry
+	 * budget, the same reasoning-token accounting, the same redaction — because only the shape
+	 * constraint is dropped, not the protocol.
+	 */
+	public CompletableFuture<Result> completeProse(String system, String user) {
+		JsonObject payload;
+		try {
+			payload = buildPayload(system, List.of(), user);
+		} catch (Exception e) {
+			return CompletableFuture.completedFuture(Result.failure("could not build request: " + e));
+		}
+		return attempt(payload, 0);
+	}
+
+	/**
 	 * Ask for an answer that is only JSON, using the server's own structured-output mode.
 	 *
 	 * <p>Ollama takes {@code format: "json"} and the OpenAI-compatible shape takes
