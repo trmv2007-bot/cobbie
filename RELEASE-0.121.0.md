@@ -25,7 +25,8 @@ believe it. This slice extended it for the claims the brief actually makes, and 
   the game's own path is forced rather than hoped for.
 - **The pearl teleports him.** `pearl: one spent, the game moved him 11.2 blocks in one tick and landed
   him 0.0 blocks from the pearl's break, 2.3 blocks from his owner, health 20.0`. A one-tick 11.2-block
-  move cannot be a walk, and health 20 is the point: the 5 damage belongs to the player branch.
+  move cannot be a walk, and health 20 is the point: the 5 damage belongs to the player branch. The
+  distance is geometry, not a constant — a later run of the same case measured 12.6 blocks.
 - **Water comes back up.** `water pickup: 3, -60, 0 Block{minecraft:water}[level=0] … Source ->
   Block{minecraft:air} …, bucket filled, empty bucket spent`.
 - **Lava goes down and comes back, and the guard reads it.** `lava placed:
@@ -54,15 +55,26 @@ HOME-301 flagged "a second throw at the same target" as a possible budget refusa
 game: `second throw: two distinct snowballs at one zombie, 10 ticks apart, three in the bag became one`.
 The cadence is the ten-tick one the class states; there is no per-target cap and none was added.
 
-## A real bug found on the way
+## A real bug found on the way, and the face it exposed
 
 The first read of the water case failed with "nothing happened", and it was the code, not the fixture:
 `FakeActor.place` aimed raycast items from **Cobbie's** eye (1.02 above his feet) while the actor it
 places stands with a player's 1.62. Every fluid pickup missed by six tenths of a block — a water source
 three blocks away on flat ground was simply not under the ray. It now aims from `actor.getEyePosition()`
-after the actor is positioned. `BucketItem.use`'s `SOURCE_ONLY` raycast is the proof.
+after the actor is positioned; `BucketItem.use`'s `SOURCE_ONLY` raycast is the proof.
 
-The lava fixture also taught its own lesson, recorded in the class: the flat world's surface is
+That correction uncovered a second, older accident. With the ray starting at the wrong height it met a
+stone block on its **top** face, so a bucket put water above the block a test named. From the true eye it
+met the **side**, and the water went beside it: `CobbieTailTest` and `CobbieUseTest` both caught that,
+which is what the wider set is for. `useAt` already decides a face with `useFace(pos)`; the bucket's
+air-use fallback now aims just outside that face (`FakeActor.useInAirAt`) instead of at the block's
+centre, so the face is the one the body chose rather than an accident of eye height.
+
+`CobbieUseTest`'s button case then read `minecraft:water` where it had set a button: the bucket chain it
+now gets right floods the floor the button stood on. The button sits one block higher and the assertion
+is unchanged.
+
+The lava fixture taught its own lesson too, recorded in the class: the flat world's surface is
 `ground-1`, so a body teleported to `ground+1` before the floor exists falls back to `ground`, and a fill
 at `ground` then walls him into the block he is standing in. Build the platform first, stand him on it
 after.
@@ -70,9 +82,10 @@ after.
 ## Verification
 
 - Unit tier on this tree: **549 tests, 6 skipped, 0 failed** (64 classes).
-- In game, `--no-build-cache --rerun-tasks`, on this branch (HEAD is `08d26fb4`, identical to
-  `origin/master` at the push):
-  `CobbieBucketsTest` **1 passed of 1**, `CobbieThrowablesTest` **1 passed of 1**.
+- In game, `--no-build-cache --rerun-tasks`, on this branch (forked from `08d26fb4`, which was still
+  `origin/master` at the push): `CobbieBucketsTest` **1/1**, `CobbieThrowablesTest` **1/1**, and the
+  classes the actor's `use` path reaches — `CobbieTailTest`, `CobbieUseTest`, `CobbieHungerTest` — green
+  in the same five-class run.
 - One named red, not this change: the first unit run had `SapiVoiceEngineTest` at 6251 ms against its
   5000 ms bound while a sibling thread's Gradle build was running; the clean rerun passed. Voice is out
   of scope here and no voice code was touched.

@@ -8804,14 +8804,19 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 			if (!atBlock) {
 				outcome = com.rishi.cobbie.actor.FakeActor.useInAir(this, used, null);
 			} else {
-				outcome = com.rishi.cobbie.actor.FakeActor.useOnBlock(this, pos, useFace(pos), used);
+				Direction face = useFace(pos);
+				outcome = com.rishi.cobbie.actor.FakeActor.useOnBlock(this, pos, face, used);
 				// A player's single right-click is block-use first, then the item's own use. A bucket
 				// is the case that needs the second half: in this version it raycasts for fluid from
-				// the eye rather than using the block it was clicked on.
+				// the eye rather than using the block it was clicked on, and the face it lands on is
+				// the face being looked at. Aim just outside the face this body chose, not at the
+				// block's centre — the centre makes the face an accident of eye height, which put a
+				// water source beside a stone block instead of on top of it.
 				if (!outcome.result().consumesAction()) {
 					ItemStack again = outcome.remaining().isEmpty() ? used : outcome.remaining();
 					com.rishi.cobbie.actor.FakeActor.Outcome second =
-							com.rishi.cobbie.actor.FakeActor.useInAir(this, again, pos);
+							com.rishi.cobbie.actor.FakeActor.useInAirAt(this, again,
+									net.minecraft.world.phys.Vec3.atCenterOf(pos).relative(face, 0.5));
 					if (second != null && second.result().consumesAction()) outcome = second;
 				}
 			}
