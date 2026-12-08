@@ -447,8 +447,12 @@ public final class FakeActor {
 			actor.setXRot(body.getXRot());
 		} else {
 			// Aim, because an item that raycasts from the eye (a bucket, most obviously) finds nothing
-			// unless it is actually looking at the block.
-			Vec3 eye = body.getEyePosition();
+			// unless it is actually looking at the block. The origin has to be the actor's own eye, not
+			// Cobbie's: the actor stands at his feet and a player's eye is 1.62 above them where his is
+			// 1.02, so aiming from the shorter body points the ray six tenths of a block too high. That
+			// was enough to miss a water source three blocks away on flat ground, which is why the
+			// bucket pickup read "nothing happened".
+			Vec3 eye = actor.getEyePosition();
 			double dx = aimAt.getX() + 0.5 - eye.x;
 			double dy = aimAt.getY() + 0.5 - eye.y;
 			double dz = aimAt.getZ() + 0.5 - eye.z;

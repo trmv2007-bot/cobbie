@@ -74,7 +74,9 @@ public final class CobbieThrowablesTest implements FabricClientGameTest {
 
 			preferenceIsBowThenSnowball(server, lane);
 			snowballKnocksBack(server, lane);
+			secondThrowAtTheSameTarget(server, lane);
 			eggSpawnsTheGamesChicken(server, lane);
+			splashReachesBodiesThatWereNotTheTarget(server, lane);
 			splashHealingGoesToTheHurtOwnerFirst(server, lane);
 			harmingPotionIsRefusedByItsOwnSplashThenHits(server, lane);
 			lingeringPotionLeavesTheGamesCloud(server, lane);
@@ -161,6 +163,55 @@ public final class CobbieThrowablesTest implements FabricClientGameTest {
 	}
 
 	// ------------------------------------------------------------------
+	// A second throw at the same body: the cadence, not a per-target budget
+	// ------------------------------------------------------------------
+
+	/**
+	 * Two snowballs at one zombie, because the first build's cadence was a bug in both directions.
+	 *
+	 * <p>The 0.112 follow-up note worried that a throw budget might refuse the second item at the same
+	 * target. This case answers it with the game: three snowballs in the bag, one hostile on a perch,
+	 * and two distinct projectiles must leave his hand — at least the ten-tick cadence apart, and
+	 * costing exactly two items. A refusal here would have shown one ball and two left in the bag.
+	 */
+	private static void secondThrowAtTheSameTarget(TestServerContext server, BlockPos lane) {
+		combatSetup(server, lane);
+		CobbieRangedSupport.give(server, new ItemStack(Items.SNOWBALL, 3));
+		BlockPos top = CobbieRangedSupport.perch(lane.east(6), 6);
+		CobbieRangedSupport.zombie(server, top);
+
+		java.util.Set<UUID> seen = new java.util.HashSet<>();
+		int[] firstTick = {-1};
+		int[] secondTick = {-1};
+		CobbieRangedSupport.attack(server, top);
+		try {
+			server.waitFor(s -> {
+				CobbieEntity cobbie = CobbieRangedSupport.body(s);
+				for (Snowball ball : s.overworld().getEntitiesOfClass(Snowball.class,
+						cobbie.getBoundingBox().inflate(48), p -> p.getOwner() == cobbie)) {
+					if (!seen.add(ball.getUUID())) continue;
+					if (firstTick[0] < 0) firstTick[0] = s.getTickCount();
+					else if (secondTick[0] < 0) secondTick[0] = s.getTickCount();
+				}
+				return secondTick[0] >= 0;
+			}, 100);
+		} catch (Throwable failure) {
+			throw new AssertionError("a second snowball at the same zombie never left his hand: "
+					+ seen.size() + " thrown in 100 ticks, he holds "
+					+ CobbieRangedSupport.count(server, "minecraft:snowball") + "; "
+					+ CobbieRangedSupport.bag(server) + "; " + CobbieTestSupport.lastReport(server), failure);
+		}
+		int gap = secondTick[0] - firstTick[0];
+		require(gap >= 10, "the two throws were " + gap + " ticks apart; the stated cadence is 10");
+		require(CobbieRangedSupport.count(server, "minecraft:snowball") == 1,
+				"two throws must cost two snowballs, he holds "
+						+ CobbieRangedSupport.count(server, "minecraft:snowball"));
+		CobbieRangedSupport.stopFighting(server);
+		System.out.println("[throwables] second throw: two distinct snowballs at one zombie, "
+				+ gap + " ticks apart, three in the bag became one");
+	}
+
+	// ------------------------------------------------------------------
 	// An egg is the game's own egg: seeded chicken and all
 	// ------------------------------------------------------------------
 
@@ -204,6 +255,69 @@ public final class CobbieThrowablesTest implements FabricClientGameTest {
 			if (RandomSource.create(seed).nextInt(8) == 0) return seed;
 		}
 		throw new AssertionError("no seed in range spawns a chicken");
+	}
+
+	// ------------------------------------------------------------------
+	// A splash potion is an area: the body that was not the target is hit too
+	// ------------------------------------------------------------------
+
+	/**
+	 * One splash, two spiders, and the second was never the target of the throw.
+	 *
+	 * <p>The brief's row is "the splash reaches entities that were not the target, through the game's
+	 * own splash behaviour". The healing case proves a potion landing on the owner; this one proves
+	 * the area half directly: a spider two blocks beside the aimed spider loses the same instant
+	 * damage from the same break, and {@link AbstractThrownPotion} is the only thing that applied it.
+	 * The bystander is asserted to be a different UUID from the body the plan targeted.
+	 */
+	private static void splashReachesBodiesThatWereNotTheTarget(TestServerContext server, BlockPos lane) {
+		combatSetup(server, lane);
+		CobbieRangedSupport.give(server, splashOf(Potions.HARMING));
+		BlockPos bottom = cliff(server, lane, 4);
+		ownerAt(server, lane.west(10));
+		UUID target = spiderOnGround(server, bottom);
+		UUID bystander = spiderOnGround(server, bottom.east(2));
+		require(!target.equals(bystander), "the two spiders are the same entity");
+		float targetBefore = CobbieRangedSupport.health(server, target);
+		float bystanderBefore = CobbieRangedSupport.health(server, bystander);
+
+		attackMob(server, bottom, "minecraft:spider");
+		await(server, ThrownSplashPotion.class, bottom, 80,
+				"the splash potion never left his hand; " + CobbieRangedSupport.bag(server));
+		UUID aimed = server.computeOnServer(s -> {
+			LivingEntity found = CobbieRangedSupport.body(s).getTarget();
+			return found == null ? null : found.getUUID();
+		});
+		require(target.equals(aimed),
+				"the plan targeted " + aimed + ", not the spider the burst was aimed at (" + target + ")");
+		try {
+			server.waitFor(s -> {
+				Entity first = s.overworld().getEntity(target);
+				Entity second = s.overworld().getEntity(bystander);
+				return first instanceof LivingEntity a && second instanceof LivingEntity b
+						&& a.getHealth() < targetBefore - 1.0f && b.getHealth() < bystanderBefore - 1.0f;
+			}, 120);
+		} catch (Throwable failure) {
+			throw new AssertionError("the splash did not reach both bodies (target "
+					+ targetBefore + " -> " + CobbieRangedSupport.health(server, target) + ", bystander "
+					+ bystanderBefore + " -> " + CobbieRangedSupport.health(server, bystander) + ")", failure);
+		}
+		float targetAfter = CobbieRangedSupport.health(server, target);
+		float bystanderAfter = CobbieRangedSupport.health(server, bystander);
+		require(CobbieRangedSupport.count(server, "minecraft:splash_potion") == 0,
+				"the potion was applied but not spent");
+		CobbieRangedSupport.stopFighting(server);
+		server.computeOnServer(s -> {
+			for (Entity found : s.overworld().getEntitiesOfClass(Entity.class,
+					new net.minecraft.world.phys.AABB(bottom).inflate(8), e -> e instanceof Spider)) {
+				found.discard();
+			}
+			return null;
+		});
+		System.out.println(String.format(java.util.Locale.ROOT,
+				"[throwables] splash area: one break hit the aimed spider %.1f -> %.1f and the bystander "
+						+ "%.1f -> %.1f two blocks away, which was never the target",
+				targetBefore, targetAfter, bystanderBefore, bystanderAfter));
 	}
 
 	// ------------------------------------------------------------------
@@ -367,11 +481,16 @@ public final class CobbieThrowablesTest implements FabricClientGameTest {
 		CobbieRangedSupport.give(server, new ItemStack(Items.ENDER_PEARL, 2));
 		CobbieTestSupport.elapsed(server, 5);
 
+		Vec3 from = cobbie(server).position();
+		UUID[] pearlId = {null};
 		try {
 			server.waitFor(s -> {
 				CobbieEntity cobbie = CobbieRangedSupport.body(s);
-				return !s.overworld().getEntitiesOfClass(ThrownEnderpearl.class,
-						cobbie.getBoundingBox().inflate(32), p -> p.getOwner() == cobbie).isEmpty();
+				for (ThrownEnderpearl p : s.overworld().getEntitiesOfClass(ThrownEnderpearl.class,
+						cobbie.getBoundingBox().inflate(32), p -> p.getOwner() == cobbie)) {
+					if (pearlId[0] == null) pearlId[0] = p.getUUID();
+				}
+				return pearlId[0] != null;
 			}, 160);
 		} catch (Throwable failure) {
 			throw new AssertionError("no pearl was thrown across the gap (he is at "
@@ -379,20 +498,56 @@ public final class CobbieThrowablesTest implements FabricClientGameTest {
 					+ ", pearls " + CobbieRangedSupport.count(server, "minecraft:ender_pearl") + "); "
 					+ CobbieTestSupport.lastReport(server), failure);
 		}
+		// The teleport is the game's, so it is measured as one: his body jumps further in a single
+		// tick than any walk, and it ends where the pearl broke. A walk to the owner's side would
+		// pass the distance check below and still be no proof of a pearl doing anything.
+		double[] biggestStep = {0.0};
+		Vec3[] lastBody = {cobbie(server).position()};
+		Vec3[] lastPearl = {Vec3.ZERO};
+		boolean[] sawPearl = {false};
 		try {
-			server.waitFor(s -> CobbieRangedSupport.body(s).distanceTo(CobbieTestSupport.owner(s)) < 3.0, 120);
+			server.waitFor(s -> {
+				CobbieEntity cobbie = CobbieRangedSupport.body(s);
+				Entity pearl = s.overworld().getEntity(pearlId[0]);
+				if (pearl != null) {
+					lastPearl[0] = pearl.position();
+					sawPearl[0] = true;
+				}
+				Vec3 now = cobbie.position();
+				double step = now.distanceTo(lastBody[0]);
+				if (step > biggestStep[0]) biggestStep[0] = step;
+				lastBody[0] = now;
+				return cobbie.distanceTo(CobbieTestSupport.owner(s)) < 3.0;
+			}, 120);
 		} catch (Throwable failure) {
 			throw new AssertionError("the pearl did not land him at his owner's side (he is at "
 					+ cobbie(server).position() + ", owner at "
 					+ owner(server).position() + ")", failure);
 		}
+		Vec3 landed = cobbie(server).position();
+		require(sawPearl[0], "the pearl was never seen in flight, so nothing was measured");
+		require(biggestStep[0] > 2.0,
+				"the whole trip moved him at most " + String.format(java.util.Locale.ROOT, "%.2f", biggestStep[0])
+						+ " blocks in one tick — that is a walk, not ThrownEnderpearl's teleport");
+		require(landed.distanceTo(from) > 2.0, "he never left the near side of the gap");
+		require(landed.distanceTo(lastPearl[0]) < 2.5,
+				"he landed " + String.format(java.util.Locale.ROOT, "%.2f", landed.distanceTo(lastPearl[0]))
+						+ " blocks from where the pearl broke; the game teleports to its old position");
+		require(server.computeOnServer(s -> s.overworld().getEntity(pearlId[0])) == null,
+				"the pearl is still in the world after the teleport");
+		float health = server.computeOnServer(s -> CobbieRangedSupport.body(s).getHealth());
+		require(health == server.computeOnServer(s -> CobbieRangedSupport.body(s).getMaxHealth()),
+				"the teleport cost him " + health + " health; ThrownEnderpearl's 5 damage is the "
+						+ "ServerPlayer branch and a mob owns this pearl");
 		require(CobbieRangedSupport.count(server, "minecraft:ender_pearl") == 1,
 				"one pearl must be spent, he holds "
 						+ CobbieRangedSupport.count(server, "minecraft:ender_pearl"));
 		CobbieTestSupport.command(server, "cobbie stay");
-		System.out.println("[throwables] pearl: one spent, he landed "
-				+ Math.round(cobbie(server).distanceTo(owner(server)))
-				+ " blocks from his owner");
+		System.out.println(String.format(java.util.Locale.ROOT,
+				"[throwables] pearl: one spent, the game moved him %.1f blocks in one tick and landed him "
+						+ "%.1f blocks from the pearl's break, %.1f blocks from his owner, health %.1f",
+				biggestStep[0], landed.distanceTo(lastPearl[0]),
+				cobbie(server).distanceTo(owner(server)), health));
 	}
 
 	// ------------------------------------------------------------------
