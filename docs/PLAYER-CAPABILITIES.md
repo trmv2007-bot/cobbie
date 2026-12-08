@@ -79,16 +79,16 @@ What replaces them is narrower, and none of it is plumbing:
 ## What this means for "everything a player can do"
 
 It is closer than the old document claimed, and the shape of what is left has changed. The table has
-**149 rows**: **111 are yes**, **7 are partial**, **7 are untested**, and **22 are no**, many of them
+**149 rows**: **114 are yes**, **7 are partial**, **7 are untested**, and **19 are no**, many of them
 structural (sleeping, elytra, crits, sailing a boat by hand) rather than unimplemented. One row is
 incidental and one is `n/a`. The counts are mechanical, and the old sentence here was stale by eleven
 rows; that is the failure this document keeps having, so it is now counted rather than remembered.
-Since 0.87 three groups have moved: "kill a mob and take the loot" (0.89.0), the garden slice at 0.118.0
+Since 0.87 four groups have moved: "kill a mob and take the loot" (0.89.0), the garden slice at 0.118.0
 (plant saplings and seeds, bonemeal, shear leaves and vines, lead an animal and tie it to a fence, tame a
-cat), and the redstone slice at 0.120.0 (levers and buttons with the bit read back, repeater and
-comparator settings named, dust placed by the game's own connections, a piston placed and driven, note
-blocks with their note and instrument, and beacons set through their menu and paid for once) — each with
-its own in-game class.
+cat), the movement slice at 0.119.0 (sneaking, crawling under a one-block gap, and auto-jump), and the
+redstone slice at 0.120.0 (levers and buttons with the bit read back, repeater and comparator settings
+named, dust placed by the game's own connections, a piston placed and driven, note blocks with their note
+and instrument, and beacons set through their menu and paid for once) — each with its own in-game class.
 
 The remainder that a player would actually notice is short and is listed in order at the end of this
 document. The hunting rule, which was the one genuine gap rather than a nicety, **shipped at 0.89.0**, and
