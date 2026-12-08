@@ -114,6 +114,7 @@ Four defects were in the slice itself and each was found by the class that now g
    walled tank standing on the grass (`CobbieTestSupport.waterTank`), not a hole — the first draft was a
    setup failure that read like the rule.
 
-The VRAM guard refused this machine twice on the way (2490 and 2456 MiB free against its 2500 bar) while
-the same client booted and ran seven classes at 2184 MiB free, so the guard's figure is conservative for
-a single client with no live game; the run above was taken with the card measured at 6863 MiB free.
+The VRAM guard refused this machine on the way at 2490, 2456 and 2184 MiB free against its 2500 bar,
+while clients booted and ran classes at all three figures (two classes at 2184, seven at 2008), so the
+guard's number is conservative for a single client with no live game; the run written up above was taken
+with the card measured at 6863 MiB free.
