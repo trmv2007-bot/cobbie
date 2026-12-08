@@ -255,6 +255,25 @@ final class CobbieTestSupport {
     }
 
     /**
+     * A stone-walled tank of still water standing on the flat world's grass, open at the top.
+     *
+     * <p>The classic flat preset is grass at y-1 and bedrock at y-4, so a pool deeper than three blocks
+     * cannot be dug: it has to be built up. The floor is the ground, the walls are one block thick and
+     * one block higher than the water, and the water is source blocks from the floor to the top, so a
+     * body in it is in real water with a real surface. Returns the Y of the top water block.
+     */
+    static int waterTank(TestServerContext server, int x, int z, int ground, int width, int length, int depth) {
+        server.computeOnServer(s -> {
+            command(s, "fill " + (x - 1) + " " + ground + " " + (z - 1) + " "
+                    + (x + width) + " " + (ground + depth - 1) + " " + (z + length) + " minecraft:stone");
+            command(s, "fill " + x + " " + ground + " " + z + " "
+                    + (x + width - 1) + " " + (ground + depth - 1) + " " + (z + length - 1) + " minecraft:water");
+            return null;
+        });
+        return ground + depth - 1;
+    }
+
+    /**
      * What a right-click on him does from a given sneaking state — the same call the server makes
      * when the client sends its interaction packet, so the shift gate is the real one.
      */

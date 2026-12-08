@@ -210,6 +210,11 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	private static final double SWIM_MAX_HORIZONTAL = 0.30; // never faster than a sprinting player
 	private static final double SWIM_RISE = 0.06;           // buoyancy toward the surface
 	private static final double SWIM_MAX_RISE = 0.16;
+	/** The downward stroke of a dive, and its cap: a player's own swim is about this fast. */
+	private static final double SWIM_DIVE = 0.06;
+	private static final double SWIM_MAX_DIVE = 0.14;
+	/** How often open water is looked for under a covered surface: once a second, not every tick. */
+	private static final int OPEN_WATER_SEARCH_TICKS = 20;
 	private static final int CRAFT_CHAIN_DEPTH = 6;
 	/** A smelt is ten seconds a piece, so a station job gets much longer than a walk. */
 	private static final int STATION_STEP_TICKS = 2400;
@@ -332,6 +337,29 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	private String lastActionResult = "nothing yet";
 	/** The last thing he said out loud, so a test can check the words and not just the effect. */
 	private String lastSpokenLine = "";
+	/**
+	 * What the water rule decided this tick, and the square he is swimming for when the surface above
+	 * him is covered or a bubble column ends in lava. {@code Breath.plan} is the only writer of the
+	 * plan and {@link #swimTick()} the only reader, so the decision and the stroke cannot disagree.
+	 */
+	private com.rishi.cobbie.survival.Breath.Plan waterPlan;
+	private BlockPos waterEscape;
+	private int openWaterSearchTick;
+	/** Whether the covered-surface or lava-column search has run this tick, so the first one is free. */
+	private boolean waterSearched;
+	/**
+	 * How many ticks in a row the water has asked nothing of him. A one-shot water line is cleared only
+	 * after {@link #OPEN_WATER_SEARCH_TICKS} of that quiet, never on a single calm tick: a body treading
+	 * water under a lid dips its eye in and out, and clearing on one quiet tick made "my air is running
+	 * out" repeat three times across one escape.
+	 */
+	private int waterCalmTicks;
+	/** One line per episode, never one per tick: the four things he can say about water. */
+	private boolean saidAirLow;
+	private boolean saidCapped;
+	private boolean saidTooDeep;
+	private boolean saidDrowning;
+	private boolean saidColumnLava;
 	/**
 	 * The last few lines, newest last. One field answers "what did he say"; "did he say X" is the question a test
 	 * actually has, and a line that lands a tick later must not erase the one that explained the event.
@@ -1888,6 +1916,7 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		followOwnerTick();
 		threatWatchTick();
 		sampleDistance();
+		breatheTick();
 		swimTick();
 		climbTick();
 
@@ -2711,10 +2740,130 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	// ==================================================================
 
 	/**
+	 * The water rule, once a tick, before the stroke that carries it out.
+	 *
+	 * <p>Oxygen is the game's and stays the game's: this reads {@code getAirSupply()} and never sets it.
+	 * What it decides is the three questions in {@link com.rishi.cobbie.survival.Breath}: whether he is
+	 * running out, whether the surface above him leads to air, and whether the way down fits in the
+	 * breath he has. The stroke itself is {@link #swimTick()}; this is the half that speaks and that
+	 * picks the square he swims to when the way up is covered.
+	 *
+	 * <p>Each line is said once per episode, and an episode ends when he is breathing again with a
+	 * nearly full lung — the same shape as the hazard rescue's one line, because a companion that says
+	 * "my air is low" every tick is worse than one that says it when it becomes true.
+	 */
+	private void breatheTick() {
+		if (!(level() instanceof ServerLevel)) return;
+		if (!this.isInWater()) {
+			waterPlan = null;
+			waterEscape = null;
+			waterSearched = false;
+			waterCalmTicks = 0;
+			saidAirLow = false;
+			saidCapped = false;
+			saidTooDeep = false;
+			saidDrowning = false;
+			saidColumnLava = false;
+			return;
+		}
+		BlockPos feet = this.blockPosition();
+		boolean eyesUnder = this.isEyeInFluid(FluidTags.WATER);
+
+
+		com.rishi.cobbie.survival.Breath.Plan plan =
+				com.rishi.cobbie.survival.Breath.plan(this, swimGoal());
+		waterPlan = plan;
+		if (plan.why() == com.rishi.cobbie.survival.Breath.Why.LOW_AIR
+				|| plan.why() == com.rishi.cobbie.survival.Breath.Why.CAPPED
+				|| plan.why() == com.rishi.cobbie.survival.Breath.Why.TOO_DEEP) {
+			waterCalmTicks = 0;
+		}
+		switch (plan.why()) {
+			case LOW_AIR -> {
+				if (!saidAirLow) {
+					saidAirLow = true;
+					sayWater("my air is running out, so i am going up");
+				}
+			}
+			case CAPPED -> {
+				if (waterSearchDue()) {
+					waterSearched = true;
+					openWaterSearchTick = this.tickCount;
+					waterEscape = com.rishi.cobbie.survival.Breath.openWaterNear(
+							level(), feet, com.rishi.cobbie.survival.Breath.SEARCH_RADIUS);
+				}
+				if (!saidCapped) {
+					saidCapped = true;
+					String cover = com.rishi.cobbie.survival.Breath.cover(level(), feet);
+					sayWater(waterEscape != null
+							? "there is " + cover + " over the water, so i am going to open water"
+							: "there is " + cover + " over the water and no open water within "
+									+ com.rishi.cobbie.survival.Breath.SEARCH_RADIUS + " blocks");
+				}
+			}
+			case TOO_DEEP -> {
+				if (!saidTooDeep) {
+					saidTooDeep = true;
+					sayWater("the bottom is deeper than one breath will take me");
+				}
+			}
+			default -> {
+				// None of the three conditions is true at this instant. That is not yet an episode's end:
+				// it ends after a second of quiet, so a line about a water hazard cannot repeat because
+				// his eye crossed the surface for a tick and came back.
+				waterEscape = null;
+				waterSearched = false;
+				if (++waterCalmTicks > OPEN_WATER_SEARCH_TICKS) {
+					saidAirLow = false;
+					saidCapped = false;
+					saidTooDeep = false;
+					saidDrowning = false;
+					saidColumnLava = false;
+				}
+			}
+		}
+
+		// A column that drags down toward lava is the one water route that can kill him without his
+		// air being part of it. The game owns the pull, so the refusal is a sideways stroke.
+		if (com.rishi.cobbie.survival.Breath.dragsIntoHazard(level(), feet)) {
+			if (waterSearchDue()) {
+				waterSearched = true;
+				openWaterSearchTick = this.tickCount;
+				waterEscape = com.rishi.cobbie.survival.Breath.columnExit(level(), feet, 4);
+			}
+			if (!saidColumnLava) {
+				saidColumnLava = true;
+				sayWater("that column goes down toward lava, so i am swimming out of it");
+			}
+		}
+	}
+
+	/**
+	 * Whether a search for a square to swim to is due. The first one after the plan starts is free —
+	 * computing a throttle from a zero tick counter made the first covered-surface tick report "no open
+	 * water within 16 blocks" while it had not looked, and a line that says that is worse than silence.
+	 */
+	private boolean waterSearchDue() {
+		return !waterSearched || this.tickCount - openWaterSearchTick >= OPEN_WATER_SEARCH_TICKS;
+	}
+
+	/** One water line to the owner, or to whoever is standing near him when the owner is not there. */
+	private void sayWater(String line) {
+		if (!sayToOwner(line)) speakNearby(line);
+		narrator.noteSpokenAt(System.currentTimeMillis());
+	}
+
+	/**
 	 * Vanilla gives a land mob water physics and no idea what to do with them: it sinks, drifts and
 	 * drowns its speed in drag. This adds the two things a swimmer actually needs — thrust toward
-	 * where he is going and buoyancy at the surface — on top of the navigator's own path, which is
-	 * allowed to plan through water now that {@code canFloat} is on.
+	 * where he is going and a vertical stroke that follows the water rule — on top of the navigator's
+	 * own path, which is allowed to plan through water now that {@code canFloat} is on.
+	 *
+	 * <p>Two things it deliberately does not do. It never teleports him, and it never invents a speed:
+	 * the horizontal figure is the same per-tick push the crossing test measured, and the vertical one
+	 * is a stroke, not a lift. It also keeps its hands off the vertical while a bubble column owns it —
+	 * the old buoyancy capped the game's own 0.7-blocks-a-tick lift at 0.16, which is why a column used
+	 * to carry him up at a quarter of the speed it carries anything else.
 	 */
 	private void swimTick() {
 		if (!this.isInWater()) return;
@@ -2724,11 +2873,12 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		double vz = motion.z;
 
 		BlockPos goal = swimGoal();
-		double horizontal = 0;
-		if (goal != null) {
-			double dx = goal.getX() + 0.5 - this.getX();
-			double dz = goal.getZ() + 0.5 - this.getZ();
-			horizontal = Math.sqrt(dx * dx + dz * dz);
+		BlockPos escape = waterEscape;
+		BlockPos aim = escape != null ? escape : goal;
+		if (aim != null) {
+			double dx = aim.getX() + 0.5 - this.getX();
+			double dz = aim.getZ() + 0.5 - this.getZ();
+			double horizontal = Math.sqrt(dx * dx + dz * dz);
 			if (horizontal > 0.35) {
 				vx += dx / horizontal * SWIM_PUSH;
 				vz += dz / horizontal * SWIM_PUSH;
@@ -2741,18 +2891,53 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 			vz *= SWIM_MAX_HORIZONTAL / speed;
 		}
 
-		double surface = waterSurfaceY();
-		if (this.getY() + 1.2 < surface) {
-			vy = Math.min(vy + SWIM_RISE, SWIM_MAX_RISE);       // under the surface: come up
+		// The game's bubble column owns the vertical while he is in or above one. Riding it is the
+		// whole behaviour; a column that ends in lava is left the way a player leaves it, sideways.
+		if (com.rishi.cobbie.survival.Breath.columnStroke(level(), this.blockPosition()) != null) {
+			if (escape != null) {
+				double ex = escape.getX() + 0.5 - this.getX();
+				double ez = escape.getZ() + 0.5 - this.getZ();
+				double length = Math.sqrt(ex * ex + ez * ez);
+				if (length > 0.05) {
+					vx = ex / length * SWIM_MAX_HORIZONTAL;
+					vz = ez / length * SWIM_MAX_HORIZONTAL;
+				}
+			}
+			this.setDeltaMovement(vx, vy, vz);
+			return;
+		}
+
+		double surface = com.rishi.cobbie.survival.Breath.surfaceY(level(), this.blockPosition());
+		if (escape != null) {
+			// A covered surface: swim level a stroke under the lid, never pressing up into it.
+			if (this.getY() + 1.4 < surface) {
+				vy = Math.max(vy, Math.min(vy + SWIM_RISE, SWIM_MAX_RISE));
+			} else if (this.getY() + 0.9 > surface) {
+				vy = Math.min(0.0, vy);
+			} else {
+				vy = Math.max(vy - 0.02, -0.04);
+			}
+		} else if (waterPlan != null
+				&& waterPlan.stroke() == com.rishi.cobbie.survival.Breath.Stroke.DOWN) {
+			double goalY = goal == null ? this.getY() : goal.getY();
+			if (this.getY() > goalY + 0.4) {
+				vy = Math.max(vy - SWIM_DIVE, -SWIM_MAX_DIVE);
+			} else {
+				vy = Math.max(vy - 0.03, -0.08);           // at the goal: hover, do not sink on
+			}
+		} else if (this.getY() + 1.2 < surface) {
+			// Come up. The maximum keeps a lift the game has already given him (a column, a bubble,
+			// a dolphin's grace) rather than lowering it to the assist's own cap.
+			vy = Math.max(vy, Math.min(vy + SWIM_RISE, SWIM_MAX_RISE));
 		} else if (this.getY() + 1.0 > surface) {
-			vy = Math.max(vy - 0.04, -0.12);                    // riding too high: settle
+			vy = Math.max(vy - 0.04, -0.12);               // riding too high: settle
 		}
 
 		// Climbing out. Floating at the waterline puts his feet a fraction below the bank, so he
 		// presses against the grass and bobs there forever — the shoreline oscillation this test
 		// caught. A hop and a shove toward the bank is what a player does, and it works because the
 		// bank's own column tells us exactly where to aim.
-		BlockPos bank = bankAhead(goal);
+		BlockPos bank = escape == null ? bankAhead(goal) : null;
 		if (bank != null && this.tickCount % 6 == 0) {
 			vy = Math.max(vy, 0.36);
 			double ex = bank.getX() + 0.5 - this.getX();
@@ -2766,6 +2951,7 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 
 		this.setDeltaMovement(vx, vy, vz);
 	}
+
 
 	/**
 	 * A standable, dry column next to him that is further toward where he is going than he is. The
@@ -2880,16 +3066,6 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		ServerPlayer owner = owner();
 		if (following && owner != null) return owner.blockPosition();
 		return null;
-	}
-
-	/** Y of the top of the water column he is in, or his own feet when he is somehow dry. */
-	private double waterSurfaceY() {
-		BlockPos base = this.blockPosition();
-		for (int dy = 3; dy >= -4; dy--) {
-			BlockPos probe = base.above(dy);
-			if (level().getFluidState(probe).is(FluidTags.WATER)) return probe.getY() + 0.9;
-		}
-		return base.getY() + 1.0;
 	}
 
 	// ==================================================================
@@ -8286,6 +8462,15 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 			float amount) {
 		boolean hurt = super.hurtServer(level, source, amount);
 		if (amount > 0 && source != null) hunger.damaged(source);
+		// The drown damage is the game's own ({@code LivingEntity.baseTick} applies it for 2.0 every
+		// twenty ticks once the air passes -20); this only says so. One line per episode, reset when
+		// he is breathing again, so a long drowning is not a chat log.
+		if (hurt && source != null && source.is(net.minecraft.world.damagesource.DamageTypes.DROWN)
+				&& !saidDrowning) {
+			saidDrowning = true;
+			sayWater("i am drowning");
+			Cobbie.LOGGER.warn("Cobbie drowned at {} (air {})", describe(blockPosition()), getAirSupply());
+		}
 		return hurt;
 	}
 
