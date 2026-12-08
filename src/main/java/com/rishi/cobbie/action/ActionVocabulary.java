@@ -79,13 +79,15 @@ public final class ActionVocabulary {
 	public static final String RELEASE = "release";
 	/** Offer a cat or wolf the food it takes until the game's own roll makes it his. */
 	public static final String TAME = "tame";
+	/** Set a beacon's power through its own menu, paid for with an item the game's tag names. */
+	public static final String BEACON = "beacon";
 	/** Write down what the owner just told him. Claims nothing about the world; his own notebook. */
 	public static final String REMEMBER = "remember";
 	public static final String LOOKUP = "lookup";
 	public static final String WAIT = "wait";
 
 	private static final Set<String> ALLOWED = new LinkedHashSet<>(List.of(
-			ANSWER, CHAT, FOLLOW, STAY, WAVE, WALK_TO, MINE, PLACE, WRITE, ATTACK, COLLECT, EAT, EXPLORE, LIGHT, GIVE, DROP, EQUIP, CRAFT, SMELT, TAKE, FETCH, PUT, USE, REPAIR, DYE, ENCHANT, ANVIL, RENAME, BOARD, DRIVE, STOP_VEHICLE, DISMOUNT, BREW, SMITH, GRIND, WEAVE, MAP, FARM, BREED, TRADE, PLANT, BONEMEAL, SHEAR, LEAD, TIE, RELEASE, TAME, REMEMBER, LOOKUP, WAIT));
+			ANSWER, CHAT, FOLLOW, STAY, WAVE, WALK_TO, MINE, PLACE, WRITE, ATTACK, COLLECT, EAT, EXPLORE, LIGHT, GIVE, DROP, EQUIP, CRAFT, SMELT, TAKE, FETCH, PUT, USE, REPAIR, DYE, ENCHANT, ANVIL, RENAME, BOARD, DRIVE, STOP_VEHICLE, DISMOUNT, BREW, SMITH, GRIND, WEAVE, MAP, FARM, BREED, TRADE, PLANT, BONEMEAL, SHEAR, LEAD, TIE, RELEASE, TAME, BEACON, REMEMBER, LOOKUP, WAIT));
 
 	/** Actions that are meaningless without an explicit target position. */
 	private static final Set<String> NEEDS_POSITION = Set.of(WALK_TO, MINE, PLACE, WRITE, LIGHT, TAKE, PUT, SMELT, DRIVE, PLANT, TIE);
@@ -105,7 +107,7 @@ public final class ActionVocabulary {
 	private static final Set<String> WORLD_CHANGING =
 			Set.of(MINE, PLACE, WRITE, ATTACK, COLLECT, EAT, LIGHT, GIVE, DROP, EQUIP, CRAFT, SMELT, TAKE, FETCH, PUT, USE,
 					REPAIR, DYE, ENCHANT, ANVIL, RENAME, DRIVE, STOP_VEHICLE, DISMOUNT, BREW, SMITH, GRIND, WEAVE, MAP, FARM, BREED, TRADE, BOARD,
-					PLANT, BONEMEAL, SHEAR, LEAD, TIE, RELEASE, TAME);
+					PLANT, BONEMEAL, SHEAR, LEAD, TIE, RELEASE, TAME, BEACON);
 
 	/**
 	 * The verbs that claim nothing about the world: he spoke, waved, is following, is waiting, or the brain
@@ -181,6 +183,7 @@ public final class ActionVocabulary {
 			case "tie", "tether", "hitch", "tie-up", "tie-lead", "tie-to-fence" -> TIE;
 			case "release", "let-go", "unleash", "untie", "loose", "set-free" -> RELEASE;
 			case "tame", "tame-animal", "tame-cat", "tame-wolf" -> TAME;
+			case "beacon", "beacon-effect", "set-beacon", "beacon-power" -> BEACON;
 			case "mend", "fix", "repair-item" -> REPAIR;
 			case "enchant-item", "enchanting", "imbue" -> ENCHANT;
 			case "apply-book", "anvil-use", "book-on" -> ANVIL;
@@ -263,6 +266,9 @@ public final class ActionVocabulary {
 					+ " go and takes the lead back)");
 			else if (TAME.equals(verb)) sb.append(" (target = the animal, e.g. cat; offers it the food it takes, e.g. fish,"
 					+ " until the game's own roll tames it)");
+			else if (BEACON.equals(verb)) sb.append(" (x,y,z of a beacon, or 0,0,0 for the nearest one;"
+					+ " target = the power, e.g. haste; data = primary (default) or secondary — a second"
+					+ " power needs the same power first, or regeneration, and a four-level pyramid)");
 			else if (REMEMBER.equals(verb)) sb.append(" (writes down what the owner told you; target = what it is about,"
 					+ " data = what they said, x,y,z if it is a place)");
 		}

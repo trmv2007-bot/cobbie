@@ -1292,6 +1292,7 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 			case ActionVocabulary.COLLECT -> collectCannotStart();
 			case ActionVocabulary.ATTACK -> attackCannotStart(intent.target());
 			case ActionVocabulary.USE -> useCannotStart(intent, pos);
+			case ActionVocabulary.BEACON -> beaconCannotStart(intent);
 			case ActionVocabulary.FETCH -> fetchCannotStart(intent, serverLevel);
 			case ActionVocabulary.GIVE -> giveCannotStart(intent.target());
 			case ActionVocabulary.EQUIP -> equipCannotStart(intent.target());
@@ -1336,7 +1337,13 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 			String refusal = placementRefusal(blockName, pos);
 			if (refusal != null) return refusal;
 		}
-		String itemId = BuiltInRegistries.BLOCK.getKey(wanted.getBlock()).toString();
+		// The gate asks the same question placeBlock asks, and in the same currency: the item the
+		// block is carried as, not the block's registry id (redstone_wire is carried as redstone).
+		net.minecraft.world.item.Item carried = wanted.getBlock().asItem();
+		if (carried == Items.AIR) {
+			return BuiltInRegistries.BLOCK.getKey(wanted.getBlock()) + " is not something i can carry and place";
+		}
+		String itemId = BuiltInRegistries.ITEM.getKey(carried).toString();
 		return countItem(itemId) < 1 ? "i have no " + plainWords(itemId, blockName) + " to put down" : null;
 	}
 
@@ -3867,6 +3874,7 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 			case ActionVocabulary.FETCH -> startFetch(intent);
 			case ActionVocabulary.PUT -> startPut(intent);
 			case ActionVocabulary.USE -> startUse(intent);
+			case ActionVocabulary.BEACON -> startBeacon(intent);
 			case ActionVocabulary.REPAIR -> repairFromBag(intent);
 			case ActionVocabulary.DYE -> dyeFromBag(intent);
 			case ActionVocabulary.ENCHANT -> enchantFromBag(intent);
@@ -4077,6 +4085,11 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 			}
 			case ActionVocabulary.USE -> {
 				ActionOutcome outcome = useAt(work, true, active);
+				clearActive();
+				yield outcome;
+			}
+			case ActionVocabulary.BEACON -> {
+				ActionOutcome outcome = beaconAt(work, active);
 				clearActive();
 				yield outcome;
 			}
@@ -8650,6 +8663,137 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		return ItemStack.EMPTY;
 	}
 
+	/**
+	 * Set a beacon's power through the menu the game builds for it.
+	 *
+	 * <p>He walks to the beacon like every other station, and the work is one menu call: the payment
+	 * leaves his bag, goes into the beacon's own payment slot, and the effect is whatever
+	 * {@code BeaconMenu.updateEffects} accepts for the pyramid that is actually under it. The pyramid
+	 * level and both effect slots are read back off the beacon's own data, never off the call.
+	 */
+	private ActionOutcome startBeacon(ActionIntent intent) {
+		if (!CobbieConfig.permits(ActionVocabulary.BEACON)) {
+			return ActionOutcome.fail(ActionVocabulary.BEACON,
+					"my owner has not allowed building — /cobbie permit building on");
+		}
+		if (!(level() instanceof ServerLevel serverLevel)) {
+			return ActionOutcome.fail(ActionVocabulary.BEACON, "no server world");
+		}
+		BlockPos pos = beaconFor(intent);
+		if (pos == null) return ActionOutcome.fail(ActionVocabulary.BEACON, noBeaconReason(intent));
+		ItemStack payment = beaconPayment();
+		if (payment.isEmpty()) {
+			return ActionOutcome.fail(ActionVocabulary.BEACON, noPaymentReason());
+		}
+		if (this.blockPosition().distSqr(pos) > reachSquared()) {
+			BlockPos stand = standingSpotNear(pos);
+			if (stand == null) {
+				return ActionOutcome.fail(ActionVocabulary.BEACON, "nowhere to stand by " + describe(pos));
+			}
+			beginWalking(intent, stand, pos);
+			return null;
+		}
+		return beaconAt(pos, intent);
+	}
+
+	/** The beacon the verb is about: the square he named, or the nearest one he can see. */
+	private BlockPos beaconFor(ActionIntent intent) {
+		boolean named = intent.x() != 0 || intent.y() != 0 || intent.z() != 0;
+		if (named) {
+			BlockPos pos = new BlockPos(intent.x(), intent.y(), intent.z());
+			return level().getBlockEntity(pos) instanceof net.minecraft.world.level.block.entity.BeaconBlockEntity
+					? pos : null;
+		}
+		BlockPos base = this.blockPosition();
+		BlockPos best = null;
+		double bestSq = Double.MAX_VALUE;
+		for (BlockPos probe : BlockPos.betweenClosed(
+				base.offset(-FURNACE_SEARCH, -6, -FURNACE_SEARCH),
+				base.offset(FURNACE_SEARCH, 6, FURNACE_SEARCH))) {
+			if (!level().getBlockState(probe).is(Blocks.BEACON)) continue;
+			double distance = probe.distSqr(base);
+			if (distance < bestSq) {
+				bestSq = distance;
+				best = probe.immutable();
+			}
+		}
+		return best;
+	}
+
+	private String noBeaconReason(ActionIntent intent) {
+		boolean named = intent.x() != 0 || intent.y() != 0 || intent.z() != 0;
+		return named ? "there is no beacon at " + describe(new BlockPos(intent.x(), intent.y(), intent.z()))
+				: "I cannot see a beacon near me";
+	}
+
+	/** One item a beacon takes, from the game's own payment tag, or empty. */
+	private ItemStack beaconPayment() {
+		for (int i = 0; i < inventory.getContainerSize(); i++) {
+			ItemStack stack = inventory.getItem(i);
+			if (!stack.isEmpty() && stack.is(net.minecraft.tags.ItemTags.BEACON_PAYMENT_ITEMS)) return stack;
+		}
+		ItemStack hand = this.getMainHandItem();
+		return !hand.isEmpty() && hand.is(net.minecraft.tags.ItemTags.BEACON_PAYMENT_ITEMS)
+				? hand : ItemStack.EMPTY;
+	}
+
+	private static String noPaymentReason() {
+		java.util.List<String> names = new java.util.ArrayList<>();
+		for (net.minecraft.core.Holder<net.minecraft.world.item.Item> holder
+				: BuiltInRegistries.ITEM.getTagOrEmpty(net.minecraft.tags.ItemTags.BEACON_PAYMENT_ITEMS)) {
+			names.add(BuiltInRegistries.ITEM.getKey(holder.value()).getPath());
+		}
+		return "I have nothing a beacon takes as payment — it takes " + String.join(", ", names);
+	}
+
+	/** The work at the beacon, after any walk: pay, ask the game, and read the beacon back. */
+	private ActionOutcome beaconAt(BlockPos pos, ActionIntent intent) {
+		if (!(level() instanceof ServerLevel serverLevel)) {
+			return ActionOutcome.fail(ActionVocabulary.BEACON, "no server world");
+		}
+		if (!(level().getBlockEntity(pos) instanceof net.minecraft.world.level.block.entity.BeaconBlockEntity)) {
+			return ActionOutcome.fail(ActionVocabulary.BEACON,
+					"the beacon at " + describe(pos) + " is gone now");
+		}
+		ItemStack payment = beaconPayment();
+		if (payment.isEmpty()) return ActionOutcome.fail(ActionVocabulary.BEACON, noPaymentReason());
+		String paidId = itemId(payment);
+		if (!consumeItem(paidId, 1)) {
+			return ActionOutcome.fail(ActionVocabulary.BEACON, "I lost track of my " + paidId);
+		}
+		boolean secondary = intent.data() != null && intent.data().trim().equalsIgnoreCase("secondary");
+		com.rishi.cobbie.station.Beacons.Outcome outcome = com.rishi.cobbie.station.Beacons.set(
+				this, serverLevel, pos, intent.target(), secondary, payment.copyWithCount(1));
+		ItemStack leftover = outcome.leftover();
+		if (leftover != null && !leftover.isEmpty()) add(leftover.copy(), inventory);
+		if (!outcome.success()) {
+			return ActionOutcome.fail(ActionVocabulary.BEACON, outcome.reason());
+		}
+		int left = countItem(paidId);
+		String second = outcome.secondary() == null || "none".equals(outcome.secondary())
+				? "" : " with " + outcome.secondary() + " as its second effect";
+		return ActionOutcome.ok(ActionVocabulary.BEACON,
+				"set the beacon at " + describe(pos) + " to " + outcome.primary() + second
+						+ " on a " + outcome.levels() + "-level pyramid",
+				ActionEvidence.world("the beacon reads " + outcome.levels() + " level(s), primary "
+						+ outcome.primary() + ", secondary " + outcome.secondary() + ", and my " + paidId
+						+ " count is " + left + " now"));
+	}
+
+	/** The start gate for a beacon, asked of the same finder the run uses. */
+	private String beaconCannotStart(ActionIntent intent) {
+		if (!(level() instanceof ServerLevel serverLevel)) return null;
+		BlockPos pos = beaconFor(intent);
+		if (pos == null) return noBeaconReason(intent);
+		if (beaconPayment().isEmpty()) return noPaymentReason();
+		int levels = com.rishi.cobbie.station.Beacons.levels(serverLevel, pos);
+		if (levels < 0) return "the beacon at " + describe(pos) + " has no menu I can read";
+		if (levels == 0) {
+			return "the pyramid under that beacon is too small: the game reads 0 level(s)";
+		}
+		return null;
+	}
+
 	/** Perform the use, put back what came of it, and verify that something actually happened. */
 	private ActionOutcome useAt(BlockPos pos, boolean atBlock, ActionIntent intent) {
 		ItemStack before = this.getMainHandItem().copy();
@@ -8699,10 +8843,34 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		}
 		String what = before.isEmpty() ? "my hand" : itemId(before);
 		String afterName = after.isEmpty() ? "an empty hand" : itemId(after);
-		return ActionOutcome.ok("use", "used " + what + (atBlock ? " at " + describe(pos) : ""),
+		BlockState now = atBlock ? level().getBlockState(pos) : null;
+		// A lever that powers, a repeater whose delay moved, a note block whose note advanced: the
+		// block id alone cannot tell any of them from the same block untouched, so the report names
+		// the properties the click actually changed. The evidence carries both full states, which is
+		// also where a property that did not change — a note block's instrument — stays visible.
+		String changed = blockChanged ? changedProperties(stateBefore, now) : null;
+		String setting = changed == null ? "" : " — " + blockId(now) + " reads " + changed + " now";
+		return ActionOutcome.ok("use", "used " + what + (atBlock ? " at " + describe(pos) : "") + setting,
 				ActionEvidence.world(blockChanged
-						? "the block at " + describe(pos) + " is now " + blockId(level().getBlockState(pos))
+						? "the block at " + describe(pos) + " went from " + stateText(stateBefore)
+								+ " to " + stateText(now)
 						: "my hand went from " + what + " to " + afterName));
+	}
+
+	/** The properties a click changed, as "powered=true,delay=2"; null when the block itself changed. */
+	@SuppressWarnings({"unchecked", "rawtypes"})
+	private static String changedProperties(BlockState before, BlockState after) {
+		if (before.getBlock() != after.getBlock()) return null;
+		StringBuilder sb = new StringBuilder();
+		for (net.minecraft.world.level.block.state.properties.Property<?> property : after.getProperties()) {
+			if (!before.hasProperty(property)) continue;
+			Object was = before.getValue((net.minecraft.world.level.block.state.properties.Property) property);
+			Object now = after.getValue((net.minecraft.world.level.block.state.properties.Property) property);
+			if (java.util.Objects.equals(was, now)) continue;
+			if (sb.length() > 0) sb.append(',');
+			sb.append(property.getName()).append('=').append(now);
+		}
+		return sb.length() == 0 ? null : sb.toString();
 	}
 
 	/** How many items he is carrying in total, bag and raised hand together. */
@@ -9010,14 +9178,18 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	private boolean canPlace(String blockName, BlockPos pos, boolean supportComing) {
 		if (placementRefusal(blockName, pos, supportComing) != null) return false;
 		BlockState wanted = resolveState(blockName, pos);
-		return wanted != null
-				&& countItem(BuiltInRegistries.BLOCK.getKey(wanted.getBlock()).toString()) >= 1;
+		if (wanted == null) return false;
+		net.minecraft.world.item.Item carried = wanted.getBlock().asItem();
+		return carried != Items.AIR
+				&& countItem(BuiltInRegistries.ITEM.getKey(carried).toString()) >= 1;
 	}
 
 	/** How many of a block's item he is carrying, for a project that plans to spend them. */
 	public int countOf(String blockName) {
 		Block block = resolveBlock(blockName);
-		return block == null ? 0 : countItem(BuiltInRegistries.BLOCK.getKey(block).toString());
+		if (block == null) return 0;
+		net.minecraft.world.item.Item carried = block.asItem();
+		return carried == Items.AIR ? 0 : countItem(BuiltInRegistries.ITEM.getKey(carried).toString());
 	}
 
 	/**
@@ -9038,12 +9210,20 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		if (block == null) return ActionOutcome.fail("place", "I do not know a block called " + blockName);
 		if (!(level() instanceof ServerLevel serverLevel)) return ActionOutcome.fail("place", "no server world");
 
-		String itemId = BuiltInRegistries.BLOCK.getKey(block).toString();
+		// The item a block is carried as is not always the block's registry id: redstone dust is the
+		// block minecraft:redstone_wire and the item minecraft:redstone. Asking the block for its item
+		// is the game's own answer, and it is the only one that finds the stack in his bag.
+		net.minecraft.world.item.Item carried = block.asItem();
+		if (carried == Items.AIR) {
+			return ActionOutcome.fail("place", BuiltInRegistries.BLOCK.getKey(block)
+					+ " is not something I can carry and place");
+		}
+		String itemId = BuiltInRegistries.ITEM.getKey(carried).toString();
 		if (countItem(itemId) < 1) return ActionOutcome.fail("place", "I have no " + itemId + " with me");
 
 		BlockState before = serverLevel.getBlockState(pos);
 		com.rishi.cobbie.actor.FakeActor.Placed placed =
-				com.rishi.cobbie.actor.FakeActor.placeAt(this, serverLevel, pos, new ItemStack(block.asItem(), 1));
+				com.rishi.cobbie.actor.FakeActor.placeAt(this, serverLevel, pos, new ItemStack(carried, 1));
 		BlockState now = serverLevel.getBlockState(pos);
 		if (placed == null || !placed.placed() || now.isAir() || now.equals(before)) {
 			return ActionOutcome.fail("place", "the game would not put " + itemId + " at " + describe(pos)
@@ -9094,6 +9274,11 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	private Block resolveBlock(String blockName) {
 		if (blockName == null || blockName.isBlank()) return null;
 		String name = blockName.trim().toLowerCase(Locale.ROOT).replace(' ', '_');
+		// "redstone" is the item; the block is redstone_wire. A player says the dust, so the alias
+		// belongs on the block resolver rather than in every caller that builds a wire.
+		if (name.equals("redstone") || name.equals("redstone_dust") || name.equals("dust")) {
+			name = "redstone_wire";
+		}
 		String namespace = "minecraft";
 		if (name.contains(":")) {
 			String[] parts = name.split(":", 2);
