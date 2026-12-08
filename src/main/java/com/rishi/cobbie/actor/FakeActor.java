@@ -434,6 +434,14 @@ public final class FakeActor {
 			throw new IllegalStateException("the Cobbie actor is already in use");
 		}
 		actor.setPos(body.getX(), body.getY(), body.getZ());
+		// The actor stands where a player stands, not where a creative one does. A FakePlayer starts
+		// with creative-style abilities, and every item that asks `player.getAbilities().instabuild`
+		// (seeds, saplings, a fish for a cat, the durability of shears) would then spend nothing. The
+		// call is a player's own gesture in a survival world: what the game charges comes back in
+		// Outcome.remaining, and the caller writes it into Cobbie's bag.
+		actor.getAbilities().instabuild = false;
+		actor.getAbilities().mayfly = false;
+		actor.getAbilities().flying = false;
 		if (aimAt == null) {
 			actor.setYRot(body.getYRot());
 			actor.setXRot(body.getXRot());

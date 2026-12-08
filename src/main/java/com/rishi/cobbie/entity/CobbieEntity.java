@@ -388,6 +388,13 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	 * first tick they are there to hear it), and never said again.
 	 */
 	private boolean wakeLinePending = false;
+	/**
+	 * The animal he last had on a lead, watched so a lead that snaps is said once instead of the
+	 * companion walking on as if the animal were still attached. Cleared by tie and release, which
+	 * are the two ways a lead ends on purpose.
+	 */
+	private UUID watchedLead;
+	private boolean leadLineSaid;
 	/** His voice: one short line per step, at most one every chat cooldown. */
 	private final Narrator narrator = new Narrator();
 	private int lastObservationTick;
@@ -1294,6 +1301,13 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 			case ActionVocabulary.BREW -> brewCannotStart(intent);
 			case ActionVocabulary.FARM -> farmCannotStart(intent);
 			case ActionVocabulary.BREED -> breedCannotStart(intent);
+			case ActionVocabulary.PLANT -> plantCannotStart(intent);
+			case ActionVocabulary.BONEMEAL -> bonemealCannotStart(intent);
+			case ActionVocabulary.SHEAR -> shearCannotStart(intent);
+			case ActionVocabulary.LEAD -> leadCannotStart(intent);
+			case ActionVocabulary.TIE -> tieCannotStart(intent);
+			case ActionVocabulary.RELEASE -> releaseCannotStart(intent);
+			case ActionVocabulary.TAME -> tameCannotStart(intent);
 			case ActionVocabulary.TRADE -> tradeCannotStart();
 			case ActionVocabulary.BOARD -> boardCannotStart(intent);
 			default -> null;
@@ -1577,6 +1591,383 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	private String farmCannotStart(ActionIntent intent) {
 		return farmScan(intent).refusal();
 	}
+
+	// ==================================================================
+	// The garden: sow, feed, shear and lead.
+	// ==================================================================
+	//
+	// Each of these is one errand, and each has one finder that both the start gate and the run
+	// call. A gate with its own copy of the rule is how a plan starts on a stone square and then
+	// reports that it planted something; the question and the act share the answer by construction.
+
+	/** The longest row one call sows. A row is a shape, not the whole field. */
+	private static final int PLANT_ROW_MAX = 8;
+	/** One plant is not worth a whole stack of bone meal even when the game keeps saying yes. */
+	private static final int BONEMEAL_MAX = 16;
+	/** One taming errand offers this many fish or bones before it reports the game still said no. */
+	private static final int TAME_MAX = 6;
+
+	private String plantCannotStart(ActionIntent intent) {
+		String walk = walkRefusal(new BlockPos(intent.x(), intent.y(), intent.z()));
+		if (walk != null) return walk;
+		return plantScan(intent).refusal();
+	}
+
+	private String bonemealCannotStart(ActionIntent intent) {
+		Feed feed = feedScan(intent);
+		if (feed.refusal() != null) return feed.refusal();
+		if (countItem("minecraft:bone_meal") < 1) return "i have no bone meal";
+		return walkRefusal(feed.pos());
+	}
+
+	private String shearCannotStart(ActionIntent intent) {
+		Shear target = shearScan(intent);
+		if (target.refusal() != null) return target.refusal();
+		return walkRefusal(target.pos());
+	}
+
+	private String leadCannotStart(ActionIntent intent) {
+		String already = alreadyLeadingRefusal();
+		if (already != null) return already;
+		if (leadTarget(intent.target()) == null) {
+			return "i cannot see a " + wordsForAnimal(intent.target())
+					+ " close enough that is free to put a lead on";
+		}
+		return countItem("minecraft:lead") < 1 ? "i have no lead" : null;
+	}
+
+	private String tieCannotStart(ActionIntent intent) {
+		BlockPos fence = new BlockPos(intent.x(), intent.y(), intent.z());
+		String walk = walkRefusal(fence);
+		if (walk != null) return walk;
+		String place = tiePlaceRefusal(fence);
+		if (place != null) return place;
+		net.minecraft.world.entity.Mob led = ledAnimal();
+		if (led == null) return "i am not leading an animal to tie there — the lead came off, or i have none on";
+		return tieMobs(fence).isEmpty()
+				? "the " + animalWords(led) + " is not close enough to that fence to tie it"
+				: null;
+	}
+
+	private String releaseCannotStart(ActionIntent intent) {
+		return ledAnimal() == null ? "i am not leading an animal — there is no lead to let go of" : null;
+	}
+
+	private String tameCannotStart(ActionIntent intent) {
+		net.minecraft.world.entity.TamableAnimal animal = tameTarget(intent.target());
+		if (animal == null) {
+			return "i cannot see a " + wordsForAnimal(intent.target())
+					+ " close enough that is still wild";
+		}
+		return tameFoodFor(animal).isEmpty()
+				? "i have nothing a " + animalWords(animal) + " would take — " + tameFoodHint(animal)
+				: null;
+	}
+
+	/** Is the walk to this square possible? Reach is not a refusal; no place to stand is. */
+	private String walkRefusal(BlockPos at) {
+		if (at == null) return "there is nowhere to work";
+		if (!level().isLoaded(at)) return "i can't see that part of the world yet";
+		if (this.blockPosition().distSqr(at) <= reachSquared()) return null;
+		BlockPos stand = standingSpotNear(at);
+		if (stand == null) return "there's nowhere for me to stand by " + describe(at);
+		double navLimit = Math.max(8, CobbieConfig.getNavigationRange());
+		return this.blockPosition().distSqr(stand) > navLimit * navLimit ? "that's further than i'll walk" : null;
+	}
+
+	/** One square of a row to sow, and the ground the game is asked to put it on. */
+	private record PlantSpot(BlockPos ground, BlockPos plant) {}
+
+	/** The row he will sow: the item, its block, the squares along one axis, or the reason there is none. */
+	private record PlantScan(String itemId, Block itemBlock, Direction direction, List<PlantSpot> spots,
+			String refusal) {}
+
+	/**
+	 * The row the plant verb works on, found once for the gate and the run.
+	 *
+	 * <p>The shape is stated: <b>one row along the horizontal axis that has the most plantable ground
+	 * from the anchor, and the rows beside it are left alone.</b> Those empty rows are the walking
+	 * lanes; planting every square of a plot is a wall you cannot get into to harvest. Which squares
+	 * the game will take is the game's own answer — {@code canSurvive} on the block the item places,
+	 * which is the same rule {@code place} applies.
+	 */
+	private PlantScan plantScan(ActionIntent intent) {
+		if (!(level() instanceof ServerLevel)) {
+			return new PlantScan(null, null, Direction.SOUTH, List.of(), "no server world");
+		}
+		String words = intent.target() == null ? "" : intent.target().trim();
+		String itemId = resolveItemId(words);
+		if (itemId == null) return new PlantScan(null, null, Direction.SOUTH, List.of(),
+				"i don't know a sapling or seed called " + words);
+		Identifier id;
+		try {
+			id = Identifier.parse(itemId);
+		} catch (Exception e) {
+			return new PlantScan(itemId, null, Direction.SOUTH, List.of(), "i don't know a sapling or seed called " + words);
+		}
+		var item = BuiltInRegistries.ITEM.getOptional(id).orElse(null);
+		if (!(item instanceof net.minecraft.world.item.BlockItem blockItem)) {
+			return new PlantScan(itemId, null, Direction.SOUTH, List.of(),
+					"a " + plainWords(itemId, words) + " is not something i can put in the ground");
+		}
+		Block plantBlock = blockItem.getBlock();
+		if (!(plantBlock instanceof net.minecraft.world.level.block.SaplingBlock)
+				&& !(plantBlock instanceof net.minecraft.world.level.block.CropBlock)) {
+			return new PlantScan(itemId, plantBlock, Direction.SOUTH, List.of(),
+					"i sow saplings and crops — a " + plainWords(itemId, words) + " is neither");
+		}
+		if (countItem(itemId) < 1) {
+			return new PlantScan(itemId, plantBlock, Direction.SOUTH, List.of(),
+					"i have no " + plainWords(itemId, words) + " to plant");
+		}
+		BlockPos anchor = new BlockPos(intent.x(), intent.y(), intent.z());
+		if (!level().isLoaded(anchor)) {
+			return new PlantScan(itemId, plantBlock, Direction.SOUTH, List.of(), "i can't see that part of the world yet");
+		}
+		int want = Math.min(quantity(intent.data(), PLANT_ROW_MAX, PLANT_ROW_MAX), countItem(itemId));
+		List<PlantSpot> best = List.of();
+		Direction bestDirection = Direction.SOUTH;
+		String anchorReason = null;
+		for (Direction direction : List.of(Direction.SOUTH, Direction.EAST, Direction.NORTH, Direction.WEST)) {
+			List<PlantSpot> run = new ArrayList<>();
+			for (int i = 0; i < want; i++) {
+				BlockPos ground = anchor.relative(direction, i);
+				BlockPos plant = ground.above();
+				if (!level().isLoaded(ground) || !level().isLoaded(plant)) break;
+				String why = plantingRefusal(plantBlock, plant);
+				if (i == 0 && why != null) anchorReason = why;
+				if (why != null) break;
+				run.add(new PlantSpot(ground, plant));
+			}
+			if (run.size() > best.size()) {
+				best = run;
+				bestDirection = direction;
+			}
+		}
+		if (best.isEmpty()) {
+			return new PlantScan(itemId, plantBlock, bestDirection, List.of(), anchorReason == null
+					? "there is nowhere to plant at " + describe(anchor) : anchorReason);
+		}
+		return new PlantScan(itemId, plantBlock, bestDirection, best, null);
+	}
+
+	/**
+	 * Would the game put this plant on this square? The block's own {@code canSurvive} is the rule —
+	 * a sapling's soil and light, a crop's farmland and light — and the square has to be free and
+	 * unwatched by a standing body, which is what {@code place}'s own refusal asks too.
+	 */
+	private String plantingRefusal(Block plantBlock, BlockPos plant) {
+		if (!level().isLoaded(plant)) return "that part of the world is not loaded";
+		BlockState there = level().getBlockState(plant);
+		if (!there.isAir() && !there.canBeReplaced()) {
+			return describe(plant) + " already holds " + blockId(there);
+		}
+		if (!plantBlock.defaultBlockState().canSurvive(level(), plant)) {
+			return "a " + blockPath(plantBlock).replace('_', ' ') + " will not grow on "
+					+ blockId(level().getBlockState(plant.below()));
+		}
+		return level().getEntitiesOfClass(LivingEntity.class, new AABB(plant),
+				e -> e != this && e.isAlive()).isEmpty() ? null : "something is standing at " + describe(plant);
+	}
+
+	/** A crop or sapling to feed, or the sentence saying why this one will not take bone meal. */
+	private record Feed(BlockPos pos, String refusal) {}
+
+	private Feed feedScan(ActionIntent intent) {
+		if (!(level() instanceof ServerLevel)) return new Feed(null, "no server world");
+		boolean named = intent.x() != 0 || intent.y() != 0 || intent.z() != 0;
+		if (named) return feedAt(new BlockPos(intent.x(), intent.y(), intent.z()));
+		BlockPos base = this.blockPosition();
+		Feed best = null;
+		double bestDistance = Double.MAX_VALUE;
+		for (BlockPos probe : BlockPos.betweenClosed(base.offset(-FARM_RADIUS, -2, -FARM_RADIUS),
+				base.offset(FARM_RADIUS, 2, FARM_RADIUS))) {
+			Feed feed = feedAt(probe.immutable());
+			if (feed.refusal() != null) continue;
+			double distance = probe.distSqr(base);
+			if (distance < bestDistance) {
+				bestDistance = distance;
+				best = feed;
+			}
+		}
+		return best == null
+				? new Feed(null, "there is nothing near me that bone meal would grow")
+				: best;
+	}
+
+	/**
+	 * The game's own answer to "would bone meal do anything here?". {@code BoneMealItem.growCrop}
+	 * asks exactly this before it spends one, so the gate cannot promise a feeding the item refuses,
+	 * and a fully grown crop is named as fully grown rather than as a wasted click.
+	 */
+	private Feed feedAt(BlockPos pos) {
+		if (level() == null || !level().isLoaded(pos)) return new Feed(pos, "i can't see that part of the world yet");
+		BlockState state = level().getBlockState(pos);
+		if (!(state.getBlock() instanceof net.minecraft.world.level.block.BonemealableBlock growable)) {
+			return new Feed(pos, "there is no crop or sapling at " + describe(pos) + " — it is " + blockId(state));
+		}
+		boolean takes = growable.isValidBonemealTarget(level(), pos, state,
+				net.minecraft.world.level.block.BonemealSource.INTERACTION);
+		if (takes) return new Feed(pos, null);
+		if (state.getBlock() instanceof net.minecraft.world.level.block.CropBlock crop && crop.isMaxAge(state)) {
+			return new Feed(pos, "that " + blockPath(crop) + " is fully grown — bone meal would be wasted on it");
+		}
+		return new Feed(pos, "the " + blockPath(state.getBlock()) + " at " + describe(pos) + " will not take bone meal");
+	}
+
+	/** Leaves or vines to take with shears, or why there is nothing to shear. */
+	private record Shear(BlockPos pos, String refusal) {}
+
+	private Shear shearScan(ActionIntent intent) {
+		if (!(level() instanceof ServerLevel)) return new Shear(null, "no server world");
+		if (countItem("minecraft:shears") < 1) return new Shear(null, "i have no shears");
+		boolean named = intent.x() != 0 || intent.y() != 0 || intent.z() != 0;
+		if (named) {
+			BlockPos pos = new BlockPos(intent.x(), intent.y(), intent.z());
+			if (!level().isLoaded(pos)) return new Shear(pos, "i can't see that part of the world yet");
+			return shearable(level().getBlockState(pos))
+					? new Shear(pos, null)
+					: new Shear(pos, "there are no leaves or vines at " + describe(pos) + " — it is "
+							+ blockId(level().getBlockState(pos)));
+		}
+		BlockPos base = this.blockPosition();
+		BlockPos best = null;
+		double bestDistance = Double.MAX_VALUE;
+		for (BlockPos probe : BlockPos.betweenClosed(base.offset(-FARM_RADIUS, -2, -FARM_RADIUS),
+				base.offset(FARM_RADIUS, 2, FARM_RADIUS))) {
+			if (!shearable(level().getBlockState(probe))) continue;
+			double distance = probe.distSqr(base);
+			if (distance < bestDistance) {
+				bestDistance = distance;
+				best = probe.immutable();
+			}
+		}
+		return best == null
+				? new Shear(null, "there are no leaves or vines near me to shear")
+				: new Shear(best, null);
+	}
+
+	/** The two kinds the shears verb handles, by the game's own tags. */
+	private static boolean shearable(BlockState state) {
+		return state.is(net.minecraft.tags.BlockTags.LEAVES)
+				|| state.is(net.minecraft.world.level.block.Blocks.VINE)
+				|| state.is(net.minecraft.tags.BlockTags.CAVE_VINES);
+	}
+
+	/**
+	 * The nearest animal of the named kind that a lead would actually take: not already leashed, and
+	 * not one the game refuses to leash. The nearest cow being somebody's pet must not hide the free
+	 * cow beside it — the gate and the run both ask this finder, so the answer cannot differ.
+	 */
+	private net.minecraft.world.entity.Mob leadTarget(String raw) {
+		if (level() == null) return null;
+		Identifier id = entityId(raw);
+		if (id == null) return null;
+		EntityType<?> type = BuiltInRegistries.ENTITY_TYPE.getOptional(id).orElse(null);
+		if (type == null) return null;
+		net.minecraft.world.entity.Mob best = null;
+		double bestDistance = Double.MAX_VALUE;
+		for (net.minecraft.world.entity.Mob mob : level().getEntitiesOfClass(net.minecraft.world.entity.Mob.class,
+				this.getBoundingBox().inflate(ENTITY_USE_REACH))) {
+			if (mob == this || mob.getType() != type || !mob.isAlive()) continue;
+			if (mob.isLeashed() || !mob.canBeLeashed()) continue;
+			double distance = mob.distanceToSqr(this);
+			if (distance < bestDistance) {
+				bestDistance = distance;
+				best = mob;
+			}
+		}
+		return best;
+	}
+
+	/** The sentence for the one-at-a-time rule, or null when his hands are free. */
+	private String alreadyLeadingRefusal() {
+		net.minecraft.world.entity.Mob already = ledAnimal();
+		return already == null ? null
+				: "i am already leading the " + animalWords(already) + " — one at a time";
+	}
+
+	/** The animal he is leading, or null. One at a time is the rule, and this is the one place it is read. */
+	private net.minecraft.world.entity.Mob ledAnimal() {
+		if (level() == null) return null;
+		for (net.minecraft.world.entity.Mob mob : level().getEntitiesOfClass(net.minecraft.world.entity.Mob.class,
+				this.getBoundingBox().inflate(48.0))) {
+			if (mob != this && mob.isAlive() && mob.getLeashHolder() == this) return mob;
+		}
+		return null;
+	}
+
+	/** Animals leashed to him that are close enough to the fence for the game's own knot rule. */
+	private List<net.minecraft.world.entity.Leashable> tieMobs(BlockPos fence) {
+		if (!(level() instanceof ServerLevel serverLevel)) return List.of();
+		return net.minecraft.world.entity.Leashable.leashableInArea(serverLevel,
+				net.minecraft.world.phys.Vec3.atCenterOf(fence),
+				leashable -> leashable.getLeashHolder() == this);
+	}
+
+	/** Is that square a fence a player could knot a lead to? The item's own tag, not a block name list. */
+	private String tiePlaceRefusal(BlockPos fence) {
+		if (!(level() instanceof ServerLevel)) return "no server world";
+		if (!level().isLoaded(fence)) return "i can't see that part of the world yet";
+		BlockState state = level().getBlockState(fence);
+		return state.is(net.minecraft.tags.BlockTags.FENCES) ? null
+				: "a lead ties to a fence — " + describe(fence) + " is " + blockId(state);
+	}
+
+	/**
+	 * The nearest wild tamable animal of the named kind. A tamed one of the same kind must not hide
+	 * a wild one beside it: the gate and the run both read this finder.
+	 */
+	private net.minecraft.world.entity.TamableAnimal tameTarget(String raw) {
+		if (level() == null) return null;
+		Identifier id = entityId(raw);
+		if (id == null) return null;
+		EntityType<?> type = BuiltInRegistries.ENTITY_TYPE.getOptional(id).orElse(null);
+		if (type == null) return null;
+		net.minecraft.world.entity.TamableAnimal best = null;
+		double bestDistance = Double.MAX_VALUE;
+		for (net.minecraft.world.entity.LivingEntity other : level().getEntitiesOfClass(
+				net.minecraft.world.entity.LivingEntity.class, this.getBoundingBox().inflate(ENTITY_USE_REACH))) {
+			if (!(other instanceof net.minecraft.world.entity.TamableAnimal animal)) continue;
+			if (other == this || other.getType() != type || !animal.isAlive() || animal.isTame()) continue;
+			double distance = animal.distanceToSqr(this);
+			if (distance < bestDistance) {
+				bestDistance = distance;
+				best = animal;
+			}
+		}
+		return best;
+	}
+
+	/** The food stack a tamable animal will take, or empty. */
+	private ItemStack tameFoodFor(net.minecraft.world.entity.TamableAnimal animal) {
+		ItemStack held = this.getMainHandItem();
+		if (!held.isEmpty() && animal.isFood(held)) return held;
+		for (int i = 0; i < inventory.getContainerSize(); i++) {
+			ItemStack stack = inventory.getItem(i);
+			if (!stack.isEmpty() && animal.isFood(stack)) return stack;
+		}
+		return ItemStack.EMPTY;
+	}
+
+	private static String tameFoodHint(net.minecraft.world.entity.TamableAnimal animal) {
+		if (animal instanceof net.minecraft.world.entity.animal.feline.Cat) return "cats take raw fish";
+		if (animal instanceof net.minecraft.world.entity.animal.wolf.Wolf) return "wolves take bones";
+		return "it takes its own kind of food";
+	}
+
+	/** "cow", "a cat": the animal's name as a person says it. */
+	private static String animalWords(net.minecraft.world.entity.Entity animal) {
+		return BuiltInRegistries.ENTITY_TYPE.getKey(animal.getType()).getPath().replace('_', ' ');
+	}
+
+	/** The animal's name from what the owner called it, for a refusal that names the right thing. */
+	private static String wordsForAnimal(String raw) {
+		if (raw == null || raw.isBlank()) return "animal";
+		Identifier id = entityId(raw);
+		return id == null ? raw.trim() : id.getPath().replace('_', ' ');
+	}
+
 
 	/**
 	 * Are there two grown animals of this kind close enough? The question is age, not willingness:
@@ -1924,6 +2315,7 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		RangedCombat.tickInFlight(this);
 		updateNameplate();
 		followOwnerTick();
+		leadWatchTick();
 		threatWatchTick();
 		sampleDistance();
 		breatheTick();
@@ -2329,6 +2721,39 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	/** One stack onto the ground, explicitly: the dying-entity helpers drop nothing useful here. */
 
 	/** The one and only following mechanism. */
+	/**
+	 * One line when a lead comes off on its own.
+	 *
+	 * <p>The leash is vanilla's, so it can snap, the animal can die, or another player can take it.
+	 * While an animal is on his lead this remembers it; once none is, it looks the old one up and
+	 * says the sentence a person would say — but only if the animal is still alive and loose, so a
+	 * cow that died is not reported as a lead that came off. A tie or a release clears the marker,
+	 * because those are the two ways a lead ends on purpose.
+	 */
+	private void leadWatchTick() {
+		if (watchedLead == null || leadLineSaid) return;
+		if (!(level() instanceof ServerLevel serverLevel)) return;
+		net.minecraft.world.entity.Entity watched = serverLevel.getEntity(watchedLead);
+		if (watched == null) return; // unloaded, not lost: the lead may still be on
+		if (!(watched instanceof net.minecraft.world.entity.Mob mob) || mob.isRemoved()) {
+			watchedLead = null;
+			return;
+		}
+		if (mob.isLeashed() && mob.getLeashHolder() == this) return; // still on his lead
+		if (mob.isLeashed()) {
+			// Someone holds it now — the knot he tied, another player, a fence. The lead did not snap.
+			watchedLead = null;
+			return;
+		}
+		if (!mob.isAlive()) {
+			watchedLead = null;
+			return;
+		}
+		leadLineSaid = true;
+		String line = "the lead came off — the " + animalWords(mob) + " is not on it any more";
+		if (!sayToOwner(line)) speakNearby(line);
+	}
+
 	private void followOwnerTick() {
 		if (!following || ownerUuid == null) return;
 		ServerPlayer owner = owner();
@@ -3175,6 +3600,13 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 			case ActionVocabulary.MAP -> mapFromBag(intent);
 			case ActionVocabulary.FARM -> farmAround(intent);
 			case ActionVocabulary.BREED -> breedNearby(intent);
+			case ActionVocabulary.PLANT -> plantRow(intent);
+			case ActionVocabulary.BONEMEAL -> bonemealAround(intent);
+			case ActionVocabulary.SHEAR -> shearLeaves(intent);
+			case ActionVocabulary.LEAD -> leadAnimal(intent);
+			case ActionVocabulary.TIE -> tieLead(intent);
+			case ActionVocabulary.RELEASE -> releaseLead(intent);
+			case ActionVocabulary.TAME -> tameAnimal(intent);
 			case ActionVocabulary.TRADE -> tradeWithVillager(intent);
 			case ActionVocabulary.REMEMBER -> rememberWhatOwnerSaid(intent);
 			case ActionVocabulary.MINE -> startMine(intent);
@@ -3362,6 +3794,29 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 			}
 			case ActionVocabulary.USE -> {
 				ActionOutcome outcome = useAt(work, true, active);
+				clearActive();
+				yield outcome;
+			}
+			// The five garden verbs walk to their work like use does, and only then do it. A verb that
+			// has no case here would answer "i got there but do not know how to plant", which is the
+			// truthful answer for a gap in this table and the reason the default is loud.
+			case ActionVocabulary.PLANT -> {
+				ActionOutcome outcome = plantRow(active);
+				clearActive();
+				yield outcome;
+			}
+			case ActionVocabulary.BONEMEAL -> {
+				ActionOutcome outcome = bonemealAround(active);
+				clearActive();
+				yield outcome;
+			}
+			case ActionVocabulary.SHEAR -> {
+				ActionOutcome outcome = shearLeaves(active);
+				clearActive();
+				yield outcome;
+			}
+			case ActionVocabulary.TIE -> {
+				ActionOutcome outcome = tieLead(active);
 				clearActive();
 				yield outcome;
 			}
@@ -7104,6 +7559,413 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 						+ " are cut, and " + replanted + " of those squares are planted again"));
 	}
 
+	// ==================================================================
+	// The garden, as errands
+	// ==================================================================
+
+	/**
+	 * Sow one row of a sapling or a crop through the item's own use.
+	 *
+	 * <p>Each square is a player's click on the ground: the item is raised, the click goes through
+	 * {@code ServerPlayerGameMode.useItemOn}, and what the game spent is what comes back in his hand.
+	 * The row is the finder's ({@link #plantScan}), so a square this refuses is a square the gate
+	 * refused too. The evidence is the row itself, read back, and the lane beside it.
+	 */
+	private ActionOutcome plantRow(ActionIntent intent) {
+		if (!CobbieConfig.permits(ActionVocabulary.PLANT)) {
+			return ActionOutcome.fail("plant", "my owner has not allowed building — /cobbie permit building on");
+		}
+		if (!(level() instanceof ServerLevel serverLevel)) return ActionOutcome.fail("plant", "no server world");
+		PlantScan scan = plantScan(intent);
+		if (scan.refusal() != null) return ActionOutcome.fail("plant", scan.refusal());
+		BlockPos anchor = new BlockPos(intent.x(), intent.y(), intent.z());
+		if (this.blockPosition().distSqr(anchor) > reachSquared()) {
+			BlockPos stand = standingSpotNear(anchor);
+			if (stand == null) return ActionOutcome.fail("plant", "nowhere for me to stand by " + describe(anchor));
+			beginWalking(intent, stand, anchor);
+			return null;
+		}
+		int planted = 0;
+		int missed = 0;
+		String firstMiss = null;
+		for (PlantSpot spot : scan.spots()) {
+			if (this.blockPosition().distSqr(spot.plant()) > reachSquared()) break;
+			String why = plantingRefusal(scan.itemBlock(), spot.plant());
+			if (why != null) {
+				missed++;
+				if (firstMiss == null) firstMiss = why;
+				continue;
+			}
+			ItemStack held = useItemFor(scan.itemId());
+			if (held.isEmpty()) break;
+			com.rishi.cobbie.actor.FakeActor.Outcome outcome =
+					com.rishi.cobbie.actor.FakeActor.useOnBlock(this, spot.ground(), Direction.UP, held.copy());
+			if (outcome == null) return ActionOutcome.fail("plant", "no server world");
+			ItemStack after = outcome.remaining();
+			this.setItemInHand(InteractionHand.MAIN_HAND, after.isEmpty() ? ItemStack.EMPTY : after);
+			if (level().getBlockState(spot.plant()).getBlock() == scan.itemBlock()) {
+				planted++;
+			} else {
+				missed++;
+				if (firstMiss == null) {
+					firstMiss = "the game would not set a " + blockPath(scan.itemBlock()).replace('_', ' ')
+							+ " at " + describe(spot.plant());
+				}
+			}
+		}
+		if (planted == 0) {
+			return ActionOutcome.fail("plant", firstMiss == null ? "nothing went into the ground" : firstMiss);
+		}
+		BlockPos first = null;
+		BlockPos last = null;
+		for (PlantSpot spot : scan.spots()) {
+			if (level().getBlockState(spot.plant()).getBlock() == scan.itemBlock()) {
+				if (first == null) first = spot.plant();
+				last = spot.plant();
+			}
+		}
+		BlockPos lane = first.relative(scan.direction().getClockWise());
+		String what = blockPath(scan.itemBlock()).replace('_', ' ');
+		String left = countItem(scan.itemId()) + " " + what + " left in my bag";
+		return ActionOutcome.ok("plant", "sowed " + planted + " in one row from " + describe(first)
+						+ " to " + describe(last)
+						+ (missed > 0 ? ", " + missed + " square(s) the game would not take" : ""),
+				ActionEvidence.world(planted + " squares along that row read "
+						+ stateText(level().getBlockState(first)) + ", the lane beside it at " + describe(lane)
+						+ " reads " + blockId(level().getBlockState(lane)) + ", and there are " + left));
+	}
+
+	/**
+	 * Feed one crop, sapling or grass block the bone meal it will take.
+	 *
+	 * <p>The loop stops when the game stops accepting the target — a fully grown crop answers "no" to
+	 * {@code isValidBonemealTarget} and is never fed again — or when the handful is spent. One
+	 * feeding is a click through {@code BoneMealItem.useOn}, which is also the call that spends the
+	 * item, so the count and the growth are the game's, not two guesses that can disagree.
+	 */
+	private ActionOutcome bonemealAround(ActionIntent intent) {
+		if (!CobbieConfig.permits(ActionVocabulary.BONEMEAL)) {
+			return ActionOutcome.fail("bonemeal", "my owner has not allowed building — /cobbie permit building on");
+		}
+		if (!(level() instanceof ServerLevel serverLevel)) return ActionOutcome.fail("bonemeal", "no server world");
+		Feed feed = feedScan(intent);
+		if (feed.refusal() != null) return ActionOutcome.fail("bonemeal", feed.refusal());
+		if (countItem("minecraft:bone_meal") < 1) return ActionOutcome.fail("bonemeal", "i have no bone meal");
+		BlockPos pos = feed.pos();
+		if (this.blockPosition().distSqr(pos) > reachSquared()) {
+			BlockPos stand = standingSpotNear(pos);
+			if (stand == null) return ActionOutcome.fail("bonemeal", "nowhere for me to stand by " + describe(pos));
+			beginWalking(intent, stand, pos);
+			return null;
+		}
+		BlockState before = level().getBlockState(pos);
+		int ageBefore = before.getBlock() instanceof net.minecraft.world.level.block.CropBlock crop
+				? crop.getAge(before) : -1;
+		int nearbyBefore = plantsAround(serverLevel, pos);
+		int used = 0;
+		while (used < BONEMEAL_MAX) {
+			if (feedAt(pos).refusal() != null) break;
+			ItemStack held = useItemFor("minecraft:bone_meal");
+			if (held.isEmpty()) break;
+			int carried = held.getCount();
+			com.rishi.cobbie.actor.FakeActor.Outcome outcome =
+					com.rishi.cobbie.actor.FakeActor.useOnBlock(this, pos, Direction.UP, held.copy());
+			if (outcome == null) break;
+			ItemStack after = outcome.remaining();
+			this.setItemInHand(InteractionHand.MAIN_HAND, after.isEmpty() ? ItemStack.EMPTY : after);
+			int spent = carried - (after.isEmpty() ? 0 : after.getCount());
+			if (spent <= 0) break;
+			used += spent;
+		}
+		BlockState after = level().getBlockState(pos);
+		int ageAfter = after.getBlock() instanceof net.minecraft.world.level.block.CropBlock crop
+				? crop.getAge(after) : -1;
+		int nearbyAfter = plantsAround(serverLevel, pos);
+		boolean changed = !after.equals(before);
+		if (!changed && nearbyAfter <= nearbyBefore) {
+			return ActionOutcome.fail("bonemeal", used == 0
+					? "the bone meal was refused — nothing here would take it"
+					: "i fed it " + used + " bone meal and nothing grew; the game's own roll said no each time");
+		}
+		String what = blockPath(before.getBlock()).replace('_', ' ');
+		if (ageBefore >= 0 && ageAfter > ageBefore) {
+			boolean ripe = after.getBlock() instanceof net.minecraft.world.level.block.CropBlock crop
+					&& crop.isMaxAge(after);
+			return ActionOutcome.ok("bonemeal", "fed the " + what + " " + used + " bone meal; its age went from "
+							+ ageBefore + " to " + ageAfter + (ripe ? " and it is ready to harvest" : ""),
+					ActionEvidence.world("the " + what + " at " + describe(pos) + " reads " + stateText(after)
+							+ " after " + used + " bone meal, and i have " + countItem("minecraft:bone_meal") + " left"));
+		}
+		if (changed) {
+			return ActionOutcome.ok("bonemeal", "fed the " + what + " " + used + " bone meal and it changed",
+					ActionEvidence.world("the block at " + describe(pos) + " went from " + blockId(before)
+							+ " to " + stateText(after) + " after " + used + " bone meal"));
+		}
+		return ActionOutcome.ok("bonemeal", "fed the " + what + " " + used + " bone meal; plants came up around it",
+				ActionEvidence.world((nearbyAfter - nearbyBefore) + " plants grew around " + describe(pos)
+						+ " and " + used + " bone meal is gone from my bag"));
+	}
+
+	/** How many flowers and tufts stand in the game's own grass-spread box around a block. */
+	private static int plantsAround(net.minecraft.world.level.LevelReader level, BlockPos centre) {
+		int width = net.minecraft.world.item.BoneMealItem.GRASS_SPREAD_WIDTH;
+		int height = net.minecraft.world.item.BoneMealItem.GRASS_SPREAD_HEIGHT;
+		int half = width / 2;
+		int count = 0;
+		for (BlockPos probe : BlockPos.betweenClosed(centre.offset(-half, 0, -half),
+				centre.offset(half, height - 1, half))) {
+			BlockState state = level.getBlockState(probe);
+			if (state.is(net.minecraft.tags.BlockTags.SMALL_FLOWERS)
+					|| state.is(net.minecraft.world.level.block.Blocks.SHORT_GRASS)
+					|| state.is(net.minecraft.world.level.block.Blocks.TALL_GRASS)) {
+				count++;
+			}
+		}
+		return count;
+	}
+
+	/**
+	 * Take one leaves or vines block with shears.
+	 *
+	 * <p>The break is the game's ladder: the drops are computed with the shears actually in hand, the
+	 * durability is {@code ShearsItem.mineBlock} — the item's own figure for the block, through the
+	 * tool component the game ships — and the square is read back before the outcome claims it. A
+	 * shear that yielded saplings because the shears were never raised would be a lie with a truthful
+	 * summary, which is exactly the shape this file exists to avoid.
+	 */
+	private ActionOutcome shearLeaves(ActionIntent intent) {
+		if (!CobbieConfig.permits(ActionVocabulary.SHEAR)) {
+			return ActionOutcome.fail("shear", "my owner has not allowed building — /cobbie permit building on");
+		}
+		if (!(level() instanceof ServerLevel serverLevel)) return ActionOutcome.fail("shear", "no server world");
+		Shear target = shearScan(intent);
+		if (target.refusal() != null) return ActionOutcome.fail("shear", target.refusal());
+		BlockPos pos = target.pos();
+		if (this.blockPosition().distSqr(pos) > reachSquared()) {
+			BlockPos stand = standingSpotNear(pos);
+			if (stand == null) return ActionOutcome.fail("shear", "nowhere for me to stand by " + describe(pos));
+			beginWalking(intent, stand, pos);
+			return null;
+		}
+		BlockState state = level().getBlockState(pos);
+		if (!shearable(state)) {
+			return ActionOutcome.fail("shear", "there is nothing left to shear at " + describe(pos));
+		}
+		ItemStack shears = useItemFor("minecraft:shears");
+		if (shears.isEmpty()) return ActionOutcome.fail("shear", "i have no shears");
+		int wearBefore = shears.getDamageValue();
+		List<ItemStack> drops = Block.getDrops(state, serverLevel, pos, null, this, shears);
+		boolean fits = fitsInInventory(drops);
+		shears.getItem().mineBlock(shears, serverLevel, state, pos, this);
+		boolean gaveOut = shears.isEmpty();
+		if (gaveOut) this.setItemInHand(InteractionHand.MAIN_HAND, ItemStack.EMPTY);
+		int wearAfter = gaveOut ? -1 : shears.getDamageValue();
+		if (!serverLevel.destroyBlock(pos, false, this, 3)) {
+			return ActionOutcome.fail("shear", "the " + blockPath(state.getBlock()) + " would not come off");
+		}
+		if (!level().getBlockState(pos).isAir()) {
+			return ActionOutcome.fail("shear", "the " + blockPath(state.getBlock()) + " is still standing at "
+					+ describe(pos));
+		}
+		hunger.mined();
+		int gained = 0;
+		String got = "";
+		if (fits) {
+			for (ItemStack drop : drops) {
+				if (drop.isEmpty()) continue;
+				gained += drop.getCount();
+				got += (got.isEmpty() ? "" : ", ") + drop.getCount() + " "
+						+ itemId(drop).replace("minecraft:", "");
+				add(drop.copy(), inventory);
+			}
+		} else {
+			for (ItemStack drop : drops) {
+				if (!drop.isEmpty()) Block.popResource(serverLevel, pos, drop.copy());
+			}
+			collectWithinReach();
+		}
+		String wear = gaveOut ? "the shears gave out"
+				: "the shears went from damage " + wearBefore + " to " + wearAfter;
+		return ActionOutcome.ok("shear", "took the " + blockPath(state.getBlock()) + " at " + describe(pos)
+						+ (fits ? " and kept " + (got.isEmpty() ? "nothing" : got) : " and left its drops on the ground")
+						+ "; " + wear,
+				ActionEvidence.world(describe(pos) + " is air now, " + wear
+						+ (fits ? ", and " + gained + " item(s) went into my bag"
+								: ", and its drops are on the ground beside it")));
+	}
+
+	/**
+	 * Put a lead on one animal and no more.
+	 *
+	 * <p>A lead is tied to Cobbie himself, not to the ghost actor — {@code CobbieInteractTest} found
+	 * the cow held by a player who was never in the world. The one-at-a-time rule is his, and it is
+	 * read from the same place the tie and release verbs read it: {@link #ledAnimal}.
+	 */
+	private ActionOutcome leadAnimal(ActionIntent intent) {
+		if (!CobbieConfig.permits(ActionVocabulary.LEAD)) {
+			return ActionOutcome.fail("lead", "my owner has not allowed building — /cobbie permit building on");
+		}
+		String already = alreadyLeadingRefusal();
+		if (already != null) return ActionOutcome.fail("lead", already);
+		net.minecraft.world.entity.Mob mob = leadTarget(intent.target());
+		if (mob == null) {
+			return ActionOutcome.fail("lead", "i cannot see a " + wordsForAnimal(intent.target())
+					+ " close enough that is free to put a lead on");
+		}
+		String what = animalWords(mob);
+		if (countItem("minecraft:lead") < 1) return ActionOutcome.fail("lead", "i have no lead");
+		return attachLead(mob, what, "lead");
+	}
+
+	/**
+	 * Tie the animal he is leading to a fence, with the game's own knot.
+	 *
+	 * <p>{@code LeadItem.bindPlayerMobs} owns this rule but takes a {@code Player}: it finds the
+	 * mobs whose leash holder is that player, makes a {@code LeashFenceKnotEntity} at the fence and
+	 * reattaches them. The holder here is Cobbie, so the same pieces are used with the holder
+	 * changed — the fence tag, the knot entity, and {@code setLeashedTo} — rather than a second
+	 * notion of what a fence is.
+	 */
+	private ActionOutcome tieLead(ActionIntent intent) {
+		if (!CobbieConfig.permits(ActionVocabulary.TIE)) {
+			return ActionOutcome.fail("tie", "my owner has not allowed building — /cobbie permit building on");
+		}
+		if (!(level() instanceof ServerLevel serverLevel)) return ActionOutcome.fail("tie", "no server world");
+		BlockPos fence = new BlockPos(intent.x(), intent.y(), intent.z());
+		String place = tiePlaceRefusal(fence);
+		if (place != null) return ActionOutcome.fail("tie", place);
+		if (this.blockPosition().distSqr(fence) > reachSquared()) {
+			BlockPos stand = standingSpotNear(fence);
+			if (stand == null) return ActionOutcome.fail("tie", "nowhere for me to stand by " + describe(fence));
+			beginWalking(intent, stand, fence);
+			return null;
+		}
+		List<net.minecraft.world.entity.Leashable> mobs = tieMobs(fence);
+		if (mobs.isEmpty()) {
+			return ActionOutcome.fail("tie", "there is no animal on my lead close enough to that fence");
+		}
+		boolean hadKnot = net.minecraft.world.entity.decoration.LeashFenceKnotEntity.getKnot(level(), fence).isPresent();
+		net.minecraft.world.entity.decoration.LeashFenceKnotEntity knot =
+				net.minecraft.world.entity.decoration.LeashFenceKnotEntity.getKnot(level(), fence)
+						.orElseGet(() -> net.minecraft.world.entity.decoration.LeashFenceKnotEntity
+								.createKnot(level(), fence));
+		int tied = 0;
+		net.minecraft.world.entity.Mob first = null;
+		for (net.minecraft.world.entity.Leashable leashable : mobs) {
+			if (!leashable.canHaveALeashAttachedTo(knot)) continue;
+			leashable.setLeashedTo(knot, true);
+			if (leashable.getLeashHolder() != knot) continue;
+			tied++;
+			if (first == null && leashable instanceof net.minecraft.world.entity.Mob mob) first = mob;
+		}
+		if (tied == 0) {
+			if (!hadKnot) knot.discard();
+			return ActionOutcome.fail("tie", "the lead would not knot to that fence");
+		}
+		knot.playPlacementSound();
+		level().gameEvent(net.minecraft.world.level.gameevent.GameEvent.BLOCK_ATTACH, fence,
+				net.minecraft.world.level.gameevent.GameEvent.Context.of(this));
+		// A tie is not a lost lead: the animal is where he put it, and the watcher must not tell the
+		// owner the lead came off.
+		watchedLead = null;
+		leadLineSaid = false;
+		String what = first == null ? "the animal" : animalWords(first);
+		boolean knotThere = net.minecraft.world.entity.decoration.LeashFenceKnotEntity.getKnot(level(), fence).isPresent();
+		return ActionOutcome.ok("tie", "tied the " + what + " to the fence at " + describe(fence),
+				ActionEvidence.world("the " + what + "'s leash holder is the knot at " + describe(fence)
+						+ ", and the knot is " + (knotThere ? "there" : "gone")));
+	}
+
+	/**
+	 * Let the animal he is leading go, with the game's own release.
+	 *
+	 * <p>{@code dropLeash()} is the call a player makes when they let go: the animal is no longer
+	 * held and the lead item falls where it stood. If the lead was already lost, nothing here
+	 * pretends otherwise — {@code ledAnimal} answers nothing and the refusal says so.
+	 */
+	private ActionOutcome releaseLead(ActionIntent intent) {
+		if (!CobbieConfig.permits(ActionVocabulary.RELEASE)) {
+			return ActionOutcome.fail("release", "my owner has not allowed building — /cobbie permit building on");
+		}
+		net.minecraft.world.entity.Mob led = ledAnimal();
+		if (led == null) {
+			return ActionOutcome.fail("release", "i am not leading an animal — there is no lead to let go of");
+		}
+		String what = animalWords(led);
+		int leadsBefore = countItem("minecraft:lead");
+		led.dropLeash();
+		if (led.isLeashed()) return ActionOutcome.fail("release", "the lead would not come off the " + what);
+		watchedLead = null;
+		leadLineSaid = false;
+		collectWithinReach();
+		int leadsAfter = countItem("minecraft:lead");
+		String lead = leadsAfter > leadsBefore ? "the lead came back to my bag" : "the lead is on the ground beside it";
+		return ActionOutcome.ok("release", "let the " + what + " go",
+				ActionEvidence.world("the " + what + " is no longer leashed to anything, and " + lead));
+	}
+
+	/**
+	 * Tame a cat or a wolf by offering the food the game says it takes.
+	 *
+	 * <p>The chance is the game's — {@code Cat.mobInteract} → {@code tryToTame} rolls it per fish —
+	 * so this verb offers one at a time and reports how many the roll took. The owner is the one
+	 * thing that cannot stay the actor's: the roll runs through a player who is not in the world, so
+	 * a cat that tamed to the actor would wait for a ghost. The animal is re-homed to Cobbie after
+	 * the game has already decided it is tame, and the evidence is the animal's own flags.
+	 */
+	private ActionOutcome tameAnimal(ActionIntent intent) {
+		if (!CobbieConfig.permits(ActionVocabulary.TAME)) {
+			return ActionOutcome.fail("tame", "my owner has not allowed building — /cobbie permit building on");
+		}
+		net.minecraft.world.entity.TamableAnimal animal = tameTarget(intent.target());
+		if (animal == null) {
+			return ActionOutcome.fail("tame", "i cannot see a " + wordsForAnimal(intent.target())
+					+ " close enough that is still wild");
+		}
+		String what = animalWords(animal);
+		ItemStack food = foodFor(animal);
+		if (food.isEmpty()) {
+			return ActionOutcome.fail("tame", "i have nothing a " + what + " would take — " + tameFoodHint(animal));
+		}
+		String foodId = itemId(food);
+		String foodName = foodId.replace("minecraft:", "");
+		int available = countItem(foodId);
+		int limit = quantity(intent.data(), 16, TAME_MAX);
+		int tries = 0;
+		boolean tamed = false;
+		while (tries < limit) {
+			ItemStack held = useItemFor(foodId);
+			if (held.isEmpty()) break;
+			tries++;
+			int carried = held.getCount();
+			com.rishi.cobbie.actor.FakeActor.Outcome outcome =
+					com.rishi.cobbie.actor.FakeActor.useOnEntity(this, animal, held.copy());
+			if (outcome == null) break;
+			ItemStack after = outcome.remaining();
+			this.setItemInHand(InteractionHand.MAIN_HAND, after.isEmpty() ? ItemStack.EMPTY : after);
+			if (animal.isTame()) {
+				tamed = true;
+				break;
+			}
+			// In a survival world the game takes one fish per try; in a creative one it charges
+			// nothing, and offering the same stack forever is not a tame, it is a loop.
+			if (carried == (after.isEmpty() ? 0 : after.getCount())) break;
+		}
+		if (!tamed) {
+			return ActionOutcome.fail("tame", "i offered the food " + tries + " time(s) and the " + what
+					+ " is still wild — the game rolls its own chance on each one and it kept saying no");
+		}
+		if (animal.getOwner() != this) animal.setOwner(this);
+		if (!animal.isOwnedBy(this)) {
+			return ActionOutcome.fail("tame", "the " + what + " tamed, but it would not take me as its owner");
+		}
+		return ActionOutcome.ok("tame", "the " + what + " is mine — the game said yes after " + tries
+						+ (tries == 1 ? " try" : " tries") + ", and " + (available - countItem(foodId))
+						+ " " + foodName + " is gone",
+				ActionEvidence.world("the " + what + " reads isTame=true and isOwnedBy me, and i have "
+						+ countItem(foodId) + " " + foodName + " left"));
+	}
+
 	/**
 	 * The item that sows this crop, or null when nothing does.
 	 *
@@ -7444,16 +8306,32 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 
 	/** Tie an animal to himself, with vanilla leash physics, instead of to a player who is not there. */
 	private ActionOutcome leashToSelf(LivingEntity other, String what) {
+		String already = alreadyLeadingRefusal();
+		if (already != null) return ActionOutcome.fail("use", already);
 		if (!(other instanceof Mob mob)) {
 			return ActionOutcome.fail("use", "a lead will not go on a " + what);
 		}
 		if (!mob.canBeLeashed()) return ActionOutcome.fail("use", "the " + what + " will not take a lead");
 		if (mob.isLeashed()) return ActionOutcome.fail("use", "the " + what + " is already on a lead");
+		if (countItem("minecraft:lead") < 1) return ActionOutcome.fail("use", "i have no lead");
+		return attachLead(mob, what, "use");
+	}
+
+	/** The one place a lead goes on: the game's leash, then the item it took, then the watch. */
+	private ActionOutcome attachLead(net.minecraft.world.entity.Mob mob, String what, String verb) {
 		mob.setLeashedTo(this, true);
-		if (!mob.isLeashed()) return ActionOutcome.fail("use", "the lead would not hold the " + what);
-		consumeItem("minecraft:lead", 1);
-		return ActionOutcome.ok("use", "put a lead on the " + what + " so it follows me",
-				ActionEvidence.world("the " + what + " is on my lead now"));
+		if (mob.getLeashHolder() != this) {
+			return ActionOutcome.fail(verb, "the lead would not hold the " + what);
+		}
+		if (!consumeItem("minecraft:lead", 1)) {
+			mob.dropLeash();
+			return ActionOutcome.fail(verb, "i could not find the lead i just put on it");
+		}
+		watchedLead = mob.getUUID();
+		leadLineSaid = false;
+		return ActionOutcome.ok(verb, "put a lead on the " + what + " so it walks with me",
+				ActionEvidence.world("the " + what + " is leashed to me now, and i have "
+						+ countItem("minecraft:lead") + " lead(s) left"));
 	}
 
 	/**

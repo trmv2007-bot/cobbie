@@ -65,16 +65,30 @@ public final class ActionVocabulary {
 	public static final String FARM = "farm";
 	public static final String BREED = "breed";
 	public static final String TRADE = "trade";
+	/** Put saplings or seeds in the ground through the item's own use, as one row with walking lanes. */
+	public static final String PLANT = "plant";
+	/** Feed a growing crop, sapling or grass block bone meal until the game says it is done. */
+	public static final String BONEMEAL = "bonemeal";
+	/** Take leaves or vines with shears and keep what the game drops. */
+	public static final String SHEAR = "shear";
+	/** Put a lead on one animal, so it follows him. */
+	public static final String LEAD = "lead";
+	/** Tie the animal he is leading to a fence, the way a player knots a lead. */
+	public static final String TIE = "tie";
+	/** Let the animal he is leading go, and take the lead back. */
+	public static final String RELEASE = "release";
+	/** Offer a cat or wolf the food it takes until the game's own roll makes it his. */
+	public static final String TAME = "tame";
 	/** Write down what the owner just told him. Claims nothing about the world; his own notebook. */
 	public static final String REMEMBER = "remember";
 	public static final String LOOKUP = "lookup";
 	public static final String WAIT = "wait";
 
 	private static final Set<String> ALLOWED = new LinkedHashSet<>(List.of(
-			ANSWER, CHAT, FOLLOW, STAY, WAVE, WALK_TO, MINE, PLACE, WRITE, ATTACK, COLLECT, EAT, EXPLORE, LIGHT, GIVE, DROP, EQUIP, CRAFT, SMELT, TAKE, FETCH, PUT, USE, REPAIR, DYE, ENCHANT, ANVIL, RENAME, BOARD, DRIVE, STOP_VEHICLE, DISMOUNT, BREW, SMITH, GRIND, WEAVE, MAP, FARM, BREED, TRADE, REMEMBER, LOOKUP, WAIT));
+			ANSWER, CHAT, FOLLOW, STAY, WAVE, WALK_TO, MINE, PLACE, WRITE, ATTACK, COLLECT, EAT, EXPLORE, LIGHT, GIVE, DROP, EQUIP, CRAFT, SMELT, TAKE, FETCH, PUT, USE, REPAIR, DYE, ENCHANT, ANVIL, RENAME, BOARD, DRIVE, STOP_VEHICLE, DISMOUNT, BREW, SMITH, GRIND, WEAVE, MAP, FARM, BREED, TRADE, PLANT, BONEMEAL, SHEAR, LEAD, TIE, RELEASE, TAME, REMEMBER, LOOKUP, WAIT));
 
 	/** Actions that are meaningless without an explicit target position. */
-	private static final Set<String> NEEDS_POSITION = Set.of(WALK_TO, MINE, PLACE, WRITE, LIGHT, TAKE, PUT, SMELT, DRIVE);
+	private static final Set<String> NEEDS_POSITION = Set.of(WALK_TO, MINE, PLACE, WRITE, LIGHT, TAKE, PUT, SMELT, DRIVE, PLANT, TIE);
 
 	/** Verbs the brain answers itself (it owns the network and the chat line, not the entity). */
 	private static final Set<String> BRAIN_SIDE = Set.of(LOOKUP);
@@ -90,7 +104,8 @@ public final class ActionVocabulary {
 	 */
 	private static final Set<String> WORLD_CHANGING =
 			Set.of(MINE, PLACE, WRITE, ATTACK, COLLECT, EAT, LIGHT, GIVE, DROP, EQUIP, CRAFT, SMELT, TAKE, FETCH, PUT, USE,
-					REPAIR, DYE, ENCHANT, ANVIL, RENAME, DRIVE, STOP_VEHICLE, DISMOUNT, BREW, SMITH, GRIND, WEAVE, MAP, FARM, BREED, TRADE, BOARD);
+					REPAIR, DYE, ENCHANT, ANVIL, RENAME, DRIVE, STOP_VEHICLE, DISMOUNT, BREW, SMITH, GRIND, WEAVE, MAP, FARM, BREED, TRADE, BOARD,
+					PLANT, BONEMEAL, SHEAR, LEAD, TIE, RELEASE, TAME);
 
 	/**
 	 * The verbs that claim nothing about the world: he spoke, waved, is following, is waiting, or the brain
@@ -156,8 +171,16 @@ public final class ActionVocabulary {
 			// "fetch" was an alias of take; it is its own errand now — take and then bring it to you.
 			case "fetch", "fetch-me", "bring", "bring-me", "get-me", "get-for-me", "fetch-for-me" -> FETCH;
 			case "store", "deposit", "stow", "put-in", "put-away", "box" -> PUT;
-			case "right-click", "rightclick", "interact", "use-item", "plant", "sow", "bonemeal", "till",
-					"activate" -> USE;
+			case "right-click", "rightclick", "interact", "use-item", "till", "activate" -> USE;
+			// Planting and feeding have their own finders: one square is a click, a row and a whole
+			// crop are errands, and an errand that starts must already know where it will work.
+			case "plant", "sow", "seed", "sow-seeds", "plant-saplings", "put-in-the-ground" -> PLANT;
+			case "bonemeal", "bone-meal", "fertilise", "fertilize", "feed-crops", "grow-crops" -> BONEMEAL;
+			case "shear", "shears", "trim-leaves", "clip-leaves" -> SHEAR;
+			case "lead", "leash", "put-a-lead-on", "lead-animal" -> LEAD;
+			case "tie", "tether", "hitch", "tie-up", "tie-lead", "tie-to-fence" -> TIE;
+			case "release", "let-go", "unleash", "untie", "loose", "set-free" -> RELEASE;
+			case "tame", "tame-animal", "tame-cat", "tame-wolf" -> TAME;
 			case "mend", "fix", "repair-item" -> REPAIR;
 			case "enchant-item", "enchanting", "imbue" -> ENCHANT;
 			case "apply-book", "anvil-use", "book-on" -> ANVIL;
@@ -172,7 +195,7 @@ public final class ActionVocabulary {
 			case "loom", "banner", "banner-pattern", "pattern-on", "weave-banner" -> WEAVE;
 			case "cartography", "cartography-table", "map-making", "zoom-map", "make-map" -> MAP;
 			case "harvest-crops", "replant", "tend-crops", "tend", "farm-crops", "harvest-and-replant" -> FARM;
-			case "mate", "breed-animals", "raise-animals", "make-a-baby", "tame" -> BREED;
+			case "mate", "breed-animals", "raise-animals", "make-a-baby" -> BREED;
 			case "buy", "villager", "trade-with", "purchase", "sell" -> TRADE;
 			case "colour", "color", "dye-item", "paint" -> DYE;
 			case "remember", "memorise", "memorize", "note", "note-down", "write-down", "keep-in-mind",
@@ -227,6 +250,19 @@ public final class ActionVocabulary {
 			else if (FARM.equals(verb)) sb.append(" (harvests every ripe crop near me and replants it; target = the crop, e.g. wheat, or blank for all)");
 			else if (BREED.equals(verb)) sb.append(" (feeds two adults of a kind and lets them breed; target = the animal, e.g. cow)");
 			else if (TRADE.equals(verb)) sb.append(" (buys from a villager; target = what to buy, e.g. bread; data = how many)");
+			else if (PLANT.equals(verb)) sb.append(" (target = the sapling or seed, e.g. oak_sapling; needs x,y,z of the"
+					+ " ground to plant on; sows one row of them and leaves the rows beside it to walk in)");
+			else if (BONEMEAL.equals(verb)) sb.append(" (feeds bone meal from my bag to a growing crop, sapling or grass"
+					+ " block until the game says it is as grown as it will get; x,y,z of the plant, or 0,0,0 for the nearest)");
+			else if (SHEAR.equals(verb)) sb.append(" (target = shears; takes the leaves or vines at x,y,z, or the nearest"
+					+ " one when x,y,z are 0,0,0, and keeps the drops)");
+			else if (LEAD.equals(verb)) sb.append(" (target = the animal, e.g. cow; puts a lead on it so it follows me —"
+					+ " one animal at a time)");
+			else if (TIE.equals(verb)) sb.append(" (needs x,y,z of a fence; ties the animal I am leading to it)");
+			else if (RELEASE.equals(verb)) sb.append(" (target = the animal, or blank for the one I am leading; lets it"
+					+ " go and takes the lead back)");
+			else if (TAME.equals(verb)) sb.append(" (target = the animal, e.g. cat; offers it the food it takes, e.g. fish,"
+					+ " until the game's own roll tames it)");
 			else if (REMEMBER.equals(verb)) sb.append(" (writes down what the owner told you; target = what it is about,"
 					+ " data = what they said, x,y,z if it is a place)");
 		}
