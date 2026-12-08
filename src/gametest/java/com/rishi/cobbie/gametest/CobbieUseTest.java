@@ -225,8 +225,12 @@ public final class CobbieUseTest implements FabricClientGameTest {
             }
 
             // 7. A second bare-handed block: a button. Pressing it is a momentary state, so the test
-            // watches for it during the press rather than after.
-            BlockPos button = new BlockPos(start.getX() - 3, start.getY(), start.getZ());
+            // watches for it during the press rather than after. It sits one block above the floor:
+            // the water the bucket chain places two blocks to his south is a real source now that the
+            // actor aims from its own eye, and it floods the floor this button used to stand on — the
+            // case then read `minecraft:water` where it had set a button. A block up is out of the
+            // flow's reach without weakening the assertion.
+            BlockPos button = new BlockPos(start.getX() - 3, start.getY() + 1, start.getZ());
             server.computeOnServer(s -> {
                 CobbieTestSupport.command(s, "setblock " + button.getX() + " " + (button.getY() - 1) + " "
                         + button.getZ() + " minecraft:stone");

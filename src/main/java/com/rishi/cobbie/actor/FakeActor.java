@@ -170,7 +170,7 @@ public final class FakeActor {
 	 */
 	public static Placed placeAt(CobbieEntity body, ServerLevel level, BlockPos pos, ItemStack held) {
 		if (level == null || pos == null || held == null || held.isEmpty()) return null;
-		FakePlayer actor = place(body, level, held, pos);
+		FakePlayer actor = place(body, level, held, Vec3.atCenterOf(pos));
 		try {
 			BlockState before = level.getBlockState(pos);
 			for (BlockHitResult where : clicksFor(level, pos, body, held)) {
@@ -242,7 +242,7 @@ public final class FakeActor {
 	/** Right-click a block: seeds on farmland, bone meal on a crop, a lever, a button. */
 	public static Outcome useOnBlock(CobbieEntity body, BlockPos pos, Direction face, ItemStack held) {
 		if (!(body.level() instanceof ServerLevel level)) return null;
-		FakePlayer actor = place(body, level, held, pos);
+		FakePlayer actor = place(body, level, held, Vec3.atCenterOf(pos));
 		try {
 			Vec3 hit = Vec3.atCenterOf(pos).relative(face, 0.5);
 			BlockHitResult where = new BlockHitResult(hit, face, pos, false);
@@ -263,6 +263,20 @@ public final class FakeActor {
 	 * @param aimAt the block to look at, or null to keep the body's own facing
 	 */
 	public static Outcome useInAir(CobbieEntity body, ItemStack held, BlockPos aimAt) {
+		return useInAirAt(body, held, aimAt == null ? null : Vec3.atCenterOf(aimAt));
+	}
+
+	/**
+	 * The same click when the caller has already decided which face of a block to look at.
+	 *
+	 * <p>A bucket does not use the block it is clicked on: it raycasts the fluid (or the block, with
+	 * its own full bucket) from the eye, and the face it lands on is the face a player's mouse is on.
+	 * Aiming at the centre of the block makes the face an accident of the eye height — the first
+	 * version of this, aimed from Cobbie's eye, hit the top of a stone block; the same code aimed from
+	 * the actor's own eye hit its side and put the water beside the block. The caller's
+	 * {@code useFace} already answers the question, so the fallback aims just outside that face.
+	 */
+	public static Outcome useInAirAt(CobbieEntity body, ItemStack held, Vec3 aimAt) {
 		if (!(body.level() instanceof ServerLevel level)) return null;
 		FakePlayer actor = place(body, level, held, aimAt);
 		try {
@@ -397,7 +411,7 @@ public final class FakeActor {
 	public static Outcome useOnHanging(CobbieEntity body, net.minecraft.world.entity.Entity target,
 			ItemStack held) {
 		if (!(body.level() instanceof ServerLevel level)) return null;
-		FakePlayer actor = place(body, level, held, target.blockPosition());
+		FakePlayer actor = place(body, level, held, Vec3.atCenterOf(target.blockPosition()));
 		try {
 			net.minecraft.world.phys.Vec3 at = target.position();
 			InteractionResult result = actor.interactOn(target, InteractionHand.MAIN_HAND, at);
@@ -410,7 +424,7 @@ public final class FakeActor {
 	public static Outcome useOnEntity(CobbieEntity body, net.minecraft.world.entity.LivingEntity target,
 			ItemStack held) {
 		if (!(body.level() instanceof ServerLevel level)) return null;
-		FakePlayer actor = place(body, level, held, target.blockPosition());
+		FakePlayer actor = place(body, level, held, Vec3.atCenterOf(target.blockPosition()));
 		try {
 			Vec3 at = target.position().add(0.0, target.getBbHeight() * 0.5, 0.0);
 			InteractionResult result = actor.interactOn(target, InteractionHand.MAIN_HAND, at);
@@ -427,7 +441,7 @@ public final class FakeActor {
 	 * one actor per level: a stale position would run a block interaction from wherever the previous
 	 * call left him, which reads as Cobbie acting at a distance.
 	 */
-	private static FakePlayer place(CobbieEntity body, ServerLevel level, ItemStack held, BlockPos aimAt) {
+	private static FakePlayer place(CobbieEntity body, ServerLevel level, ItemStack held, Vec3 aimAt) {
 		if (level == null) return null;
 		FakePlayer actor = FakePlayer.get(level, PROFILE);
 		if (ACTIVE_LEASES.contains(actor) || actor.isUsingItem()) {
@@ -447,11 +461,15 @@ public final class FakeActor {
 			actor.setXRot(body.getXRot());
 		} else {
 			// Aim, because an item that raycasts from the eye (a bucket, most obviously) finds nothing
-			// unless it is actually looking at the block.
-			Vec3 eye = body.getEyePosition();
-			double dx = aimAt.getX() + 0.5 - eye.x;
-			double dy = aimAt.getY() + 0.5 - eye.y;
-			double dz = aimAt.getZ() + 0.5 - eye.z;
+			// unless it is actually looking at the block. The origin has to be the actor's own eye, not
+			// Cobbie's: the actor stands at his feet and a player's eye is 1.62 above them where his is
+			// 1.02, so aiming from the shorter body points the ray six tenths of a block too high. That
+			// was enough to miss a water source three blocks away on flat ground, which is why the
+			// bucket pickup read "nothing happened".
+			Vec3 eye = actor.getEyePosition();
+			double dx = aimAt.x - eye.x;
+			double dy = aimAt.y - eye.y;
+			double dz = aimAt.z - eye.z;
 			double flat = Math.sqrt(dx * dx + dz * dz);
 			actor.setYRot((float) (Math.atan2(dz, dx) * 180.0 / Math.PI) - 90.0f);
 			actor.setXRot((float) (-(Math.atan2(dy, flat) * 180.0 / Math.PI)));
