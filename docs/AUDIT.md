@@ -1075,3 +1075,47 @@ assertion and no production code changed. Five consecutive runs passed. It is th
 sibling: there the harness measured a blow the game had not allowed yet; here it measured a block the game
 had not been given the geometry to allow. When a combat test disagrees with itself across runs, check the
 body's orientation and the tick it was set on before suspecting the mechanic.
+
+# Water is a rule, not a buoyancy — 0.114.0
+
+`swimTick` had one vertical answer for every case: more upward. That is why the water was listed as
+untested in the capability map for so long without anything looking broken — the crossing test passed,
+because a crossing only needs a body that rises. Three behaviours were impossible by construction, not
+unimplemented: a destination under water, a lid over the water, and the difference between the two.
+
+The finding that shrank the slice was that **oxygen was already the game's**. `LivingEntity.baseTick`
+charges any living body one air a tick with its eye in water, refills four a tick to 300, and applies
+`damageSources().drown()` for 2.0 every twenty ticks past -20. A mob drowns with a player's numbers. So
+the work was a reader and a decider, not plumbing, and the numbers the decider is priced in are the ones
+the world already charges — `CobbieOxygenTest` reads all four off the world instead of trusting them.
+
+The second finding is the one a comment had been hiding. The old assist rebuilt `setDeltaMovement` every
+tick with `min(vy + 0.06, 0.16)`, and the game's bubble column sets `min(0.7, vy + 0.06)`. The assist was
+not "applying its thrust on top"; it was capping the game's lift at under a quarter. A comment that says
+"the game moves him and we only add to it" is a claim about arithmetic, and this one was false. The fix
+is one early return, and the evidence is a vanilla `ArmorStand` in the identical column beside him — the
+game's own body, in the same water, measured instead of asserted.
+
+## The rule
+
+`survival/Breath.plan(body, goal)` is one function with the questions in policy order: not in water →
+out of air (≤140 ticks) → no air above this column → is there a goal below the surface → can he breathe
+under water → does one lung pay for the round trip (2 × depth × 8 ticks + 140 + 40) → is he already deep
+enough that only the climb matters. The refusal and the ascent come out of the same arithmetic, which is
+why "how deep can I go" does not depend on whether the reason is following, fetching or fleeing.
+
+## What it cost to be honest
+
+- `Breath.MAX_DIVE` is 7 blocks, not "a lake". The eight ticks a block is the conservative side of the
+  0.16-blocks-a-tick cap the old code enforced on itself; `CobbieAscentTest` prints the measured climb
+  beside it, so the next person can see whether the figure is still right rather than trusting the note.
+- The flat preset has three blocks between the grass and bedrock, so every pool deeper than three in a
+  game test is a walled tank standing on the grass (`CobbieTestSupport.waterTank`). The first draft dug
+  twelve blocks into a world whose floor is at -64, which would have failed as "setup failed" and looked
+  like the rule.
+- The eye goes into the lid before the body does, and the eye is what the game charges. A body pressed up
+  under a lid has its eye inside the lid block, where `isEyeInFluid(WATER)` is false, so the game's air
+  tick reads air and refills instead of draining. The honest refusal case is therefore a column whose top
+  water block has a solid block directly above it with the body held deep enough that its eye is still in
+  water; a test that let him float to the lid would have measured zero drown and proved nothing about the
+  rule.
