@@ -230,7 +230,8 @@ convention" at the end of this file, which lists which read each one gained.
 | `repair` | two became one | the grid's own result, computed before the inputs are spent | C |
 | `dye` | the thing took the colour | the dye grid's own result | C |
 | `enchant` | it is enchanted and he was charged | the menu's `EnchantOutcome` (level after, progress, remaining) | C |
-| `anvil` | the book went on | the result slot after a real click on it | C |
+| `anvil` | the book went on, or the repair left the tool less damaged, or the rename is on the item | read off what he carries after the take (rewritten at 0.117.0; the old claim was the result slot's offer) | W |
+| `rename` | the item he carries reads the new name | `CUSTOM_NAME` read off the bag after the take | W |
 | `brew` | N potions came out | `Containers.extract` returned N | C |
 | `smith` | the upgrade happened | the smithing table's result slot | C |
 | `grind` | the enchantments are off | the grindstone's result, checked to be unenchanted | C |
@@ -238,6 +239,9 @@ convention" at the end of this file, which lists which read each one gained.
 | `map` | the map was worked | the cartography table's result slot | C |
 | `trade` | N results were bought | the trade loop counted its own results | C |
 | `chat` `answer` `wave` `follow` `stay` `explore` `wait` `lookup` | he spoke / waved / is following / stayed / is wandering / is waiting / the brain answered | the flag or the line he just emitted | N |
+
+`rename` and the rewritten `anvil` row are 0.117.0 additions to a table that otherwise records 0.80.0;
+they are here because the rule has to be visible where the table is, not in a release note.
 
 ## The two defects the table found
 
@@ -1119,3 +1123,49 @@ why "how deep can I go" does not depend on whether the reason is following, fetc
   water block has a solid block directly above it with the body held deep enough that its eye is still in
   water; a test that let him float to the lid would have measured zero drown and proved nothing about the
   rule.
+
+## 0.117.0 — the menu decides where a stack goes
+
+`put` and `take` moved named things between his bag and a container with a loop that read the slot rules
+itself: top up a matching stack, then the first empty slot. For a chest that is the same answer a player's
+shift-click gives. For a furnace it is not, and the two answers had been diverging since the furnace
+shipped. `AbstractFurnaceBlockEntity.canPlaceItem(0, stack)` accepts anything, so a cobblestone went into
+the *input* slot and would have sat there for ever, and coal went to the input rather than the fuel slot.
+No test compared the two, so nothing said so.
+
+`station/QuickMove.java` is the fix and the shape of the answer: build the menu the game builds at that
+station — `ChestMenu` for a chest's rows, `FurnaceMenu` for a furnace's three typed slots, `AnvilMenu` for
+an anvil's two inputs and its result — wrap his bag in an `Inventory` subclass so the menu has a player
+side, and click it with `AbstractContainerMenu.quickMoveStack`. Which slot a stack reaches is then the
+menu's answer, and what a transfer claims is read back off the container rather than off the call.
+
+**A menu's slot order is not the bag's.** Every menu adds the player side with
+`addStandardInventorySlots`, which creates the 27 main slots first and the nine hotbar slots last. The
+first build of this class assumed container order, so bag slot 0 was looked for at menu slot 27 — which
+is bag slot 9 — and every shift-click in the mod moved nothing. Seven in-game classes said so in one run,
+each with a normal-looking refusal ("I am not carrying anything that fits") and no exception anywhere.
+The lesson is the same one 0.115.0 recorded: an intermediate answer that looks like an answer is the
+defect, and the only thing that found it was a test that compared layouts instead of counts.
+
+**The bag is 45 slots and a menu's player side is 36.** `FurnaceMenu` hard-codes its player range as slots
+3..39 and `ItemCombinerMenu` derives it as `slots.size() - 36`, so only `ChestMenu` would tolerate extra
+slots — and a menu that behaves differently per station is worse than one rule. The first 36 bag slots are
+the part a menu can see. A stack in the other nine is moved into view before it is clicked, which is the
+one thing a player has no equivalent for and is written down in the class, the capability map and the
+release note rather than hidden.
+
+The anvil is why this mattered beyond the chest. All three of its jobs now go through the same menu: a
+book, both forms of repair (a material when `ItemStack.isValidRepairItem` accepts it, a second damaged
+tool otherwise) and a rename via `setItemName`. The inputs reach it by shift-click, the price is
+`getCost()`, the take is a click on the result slot, and a refusal names the price. The start gate and the
+verb share one finder (`anvilWork`), so a rename with no anvil is refused where it is read, one sentence
+and no plan. Inputs still in the menu are drained back into his bag on every ending — including the
+refusals that happen after they were put in — because the menu's own removal hands leftovers to the actor,
+whose inventory the lease puts back.
+
+**What the tests now compare.** `CobbieShiftClickTest` compares whole layouts in both directions against
+the owner's own shift-click on an identical chest — every slot, item and count — and the furnace's three
+slots slot for slot. `CobbieAnvilRenameTest` charges what the owner's own `AnvilMenu.getCost()` asks.
+`CobbieAnvilRepairTest` measures the durability, the material eaten and the price against the owner's own
+anvil, and a refused repair leaves the tool and the material exactly where they were — the case a "nothing
+happened" no-op could not distinguish from success.

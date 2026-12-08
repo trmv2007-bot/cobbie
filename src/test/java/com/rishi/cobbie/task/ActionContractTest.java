@@ -101,9 +101,9 @@ class ActionContractTest {
 				ActionVocabulary.EXPLORE, ActionVocabulary.REMEMBER, ActionVocabulary.LOOKUP,
 				ActionVocabulary.WAIT);
 
-		// 42 at 0.115.0; the garden slice adds plant, bonemeal, shear, lead, tie, release and tame,
-		// and every one of them changes the world and owes an observation.
-		assertEquals(49, ActionVocabulary.allowed().size(), "the verb list is the thing this table is over");
+		// 42 at 0.115.0, 43 after rename at 0.117.0; the garden slice adds plant, bonemeal, shear,
+		// lead, tie, release and tame, and every one of them changes the world and owes an observation.
+		assertEquals(50, ActionVocabulary.allowed().size(), "the verb list is the thing this table is over");
 
 		int worldVerbs = 0;
 		for (String verb : ActionVocabulary.allowed()) {
@@ -112,7 +112,7 @@ class ActionContractTest {
 			assertEquals(!owesNothing.contains(verb), owes,
 					verb + " is classified on the wrong side of the world line");
 		}
-		assertEquals(40, worldVerbs, "40 verbs change or read the world; the other 9 claim nothing about it");
+		assertEquals(41, worldVerbs, "41 verbs change or read the world; the other 9 claim nothing about it");
 		assertEquals(9, owesNothing.size());
 	}
 

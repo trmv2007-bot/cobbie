@@ -542,7 +542,7 @@ public final class CobbieConfig {
 			// permission they switched off, not a verb they never named.
 			case "fetch" -> true;
 			// Mending and dyeing are crafting: they are a grid of his own things, not a station.
-			case "repair", "dye", "enchant", "anvil", "smith", "grind", "weave", "map" -> craftingAllowed;
+			case "repair", "dye", "enchant", "anvil", "rename", "smith", "grind", "weave", "map" -> craftingAllowed;
 			// Brewing is a station job like smelting: a stand in the world he puts things into.
 			case "brew" -> containersAllowed;
 			// Riding is how he comes along; it changes nothing he carries and nothing in the world.
