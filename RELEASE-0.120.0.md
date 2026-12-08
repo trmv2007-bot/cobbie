@@ -54,7 +54,7 @@ level II.
 
 ## Evidence
 
-- Unit tier: **61 classes, 531 tests, 0 failed, 6 skipped**.
+- Unit tier on the merged head: **64 classes, 549 tests, 0 failed, 6 skipped**.
 - In game, `--no-build-cache --rerun-tasks`, the classes this change can affect:
   **5 passed of 5** — `CobbieRedstoneSwitchTest`, `CobbieRedstoneSettingTest`,
   `CobbieRedstoneWireTest`, `CobbieRedstoneNoteTest`, `CobbieRedstoneBeaconTest`.
