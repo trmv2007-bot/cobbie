@@ -534,4 +534,75 @@ final class CobbieTestSupport {
             return null;
         });
     }
+
+    /**
+     * Walk him at a square the way the navigator does, one tick at a time.
+     *
+     * <p>The game's {@code MoveControl} is a one-shot: {@code setWantedPosition} arms it for the tick it
+     * is called on, the control drops back to waiting, and the navigator re-arms it every tick from
+     * {@code followThePath}. A test that aims him once and then waits is a test of a body that takes one
+     * step and then stands there, which is exactly what it looks like.
+     *
+     * @return what the walk saw, so a caller can assert about the path rather than only the ending
+     */
+    static Walk walkAt(TestServerContext server, double x, double y, double z, int ticks) {
+        Walk walk = new Walk(
+                server.computeOnServer(s -> cobbie(s).map(CobbieEntity::getY).orElse(0.0)),
+                server.computeOnServer(s -> cobbie(s).map(CobbieEntity::getX).orElse(0.0)));
+        int start = server.computeOnServer(MinecraftServer::getTickCount);
+        try {
+            server.waitFor(s -> {
+                CobbieEntity cobbie = cobbie(s).orElse(null);
+                if (cobbie == null) return false;
+                cobbie.getMoveControl().setWantedPosition(x, y, z, 1.0);
+                walk.observe(cobbie);
+                return s.getTickCount() - start >= ticks;
+            }, ticks + 200);
+        } catch (Throwable ignored) {
+            // The window is the point; the predicate only says when it is over.
+        }
+        return walk;
+    }
+
+    /** What a walk saw while it was happening: the lowest point, how far, and what the body did. */
+    static final class Walk {
+        private double lowest;
+        private double farthest;
+        private boolean airborne;
+        private boolean crawling;
+        private boolean sneaked;
+
+        Walk(double startY, double startX) {
+            this.lowest = startY;
+            this.farthest = startX;
+        }
+
+        void observe(CobbieEntity cobbie) {
+            lowest = Math.min(lowest, cobbie.getY());
+            farthest = Math.max(farthest, cobbie.getX());
+            if (!cobbie.onGround()) airborne = true;
+            if (cobbie.isCrawling()) crawling = true;
+            if (cobbie.isShiftKeyDown()) sneaked = true;
+        }
+
+        double lowest() {
+            return lowest;
+        }
+
+        double farthest() {
+            return farthest;
+        }
+
+        boolean airborne() {
+            return airborne;
+        }
+
+        boolean crawling() {
+            return crawling;
+        }
+
+        boolean sneaked() {
+            return sneaked;
+        }
+    }
 }

@@ -51,6 +51,12 @@ public final class CobbieCommands {
 						.then(Commands.literal("status").executes(CobbieCommands::status))
 						.then(Commands.literal("follow").executes(CobbieCommands::follow))
 						.then(Commands.literal("stay").executes(CobbieCommands::stay))
+						.then(Commands.literal("sneak")
+								.then(Commands.argument("value", StringArgumentType.word())
+										.executes(CobbieCommands::sneak)))
+						.then(Commands.literal("autojump")
+								.then(Commands.argument("value", StringArgumentType.word())
+										.executes(CobbieCommands::autojump)))
 						.then(Commands.literal("cancel").executes(CobbieCommands::cancel))
 						.then(Commands.literal("inventory").executes(CobbieCommands::inventory))
 						.then(Commands.literal("name")
@@ -240,6 +246,52 @@ public final class CobbieCommands {
 		if (cobbie == null) return 0;
 		cobbie.stopFollowing();
 		reply(ctx, "§fCobbie will stay where he is.");
+		return 1;
+	}
+
+	/**
+	 * Stay low on the owner's word.
+	 *
+	 * <p>The third of the three reasons he sneaks, and the only one a person can give: the other two are
+	 * read off the world. It is an instruction rather than a setting, so it lives on the body and not in
+	 * {@code cobbie.json} — {@code off} hands him back to the automatic rule instead of pinning him tall.
+	 */
+	private static int sneak(CommandContext<CommandSourceStack> ctx) {
+		CobbieEntity cobbie = requireCompanion(ctx);
+		if (cobbie == null) return 0;
+		String value = StringArgumentType.getString(ctx, "value").trim().toLowerCase(Locale.ROOT);
+		if (value.equals("on") || value.equals("true")) {
+			cobbie.sneakWhenAsked(true);
+			reply(ctx, "§fStaying low. /cobbie sneak off hands me back to my own judgement.");
+			return 1;
+		}
+		if (value.equals("off") || value.equals("false")) {
+			cobbie.sneakWhenAsked(false);
+			reply(ctx, "§fWalking tall again — I will still crouch at a lethal edge or beside fire.");
+			return 1;
+		}
+		reply(ctx, "§cTry /cobbie sneak on|off");
+		return 0;
+	}
+
+	/**
+	 * The step-up, on or off, kept in {@code cobbie.json} so it survives a reload.
+	 *
+	 * <p>Off by default because auto-jump also jumps when a walk would have done. The reply says which
+	 * way it ended up rather than what was asked for, so a value that did not stick is visible.
+	 */
+	private static int autojump(CommandContext<CommandSourceStack> ctx) {
+		String value = StringArgumentType.getString(ctx, "value").trim().toLowerCase(Locale.ROOT);
+		Boolean on = value.equals("on") || value.equals("true") ? Boolean.TRUE
+				: value.equals("off") || value.equals("false") ? Boolean.FALSE : null;
+		if (on == null) {
+			reply(ctx, "§cTry /cobbie autojump on|off");
+			return 0;
+		}
+		boolean now = CobbieConfig.setAutoJump(on);
+		reply(ctx, now
+				? "§fAuto-jump is on — I will jump a one-block step instead of walking up it."
+				: "§fAuto-jump is off — my feet take the step.");
 		return 1;
 	}
 

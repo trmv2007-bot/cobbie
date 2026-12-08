@@ -141,6 +141,12 @@ public final class CobbieConfig {
 	 * stood his ground.
 	 */
 	private static double retreatHealthFraction = 0.35;
+	/**
+	 * Off by default, and the reason is the behaviour itself: auto-jump also jumps when a walk would have
+	 * done, which is exactly what people dislike about a player's auto-jump. A companion who hops at every
+	 * step looks broken next to one who walks up it.
+	 */
+	private static boolean autoJump = false;
 
 	// ---- Permissions (re-checked at execution time, never only at parse time) ----
 	private static boolean miningAllowed = false;
@@ -260,6 +266,7 @@ public final class CobbieConfig {
 		separationLimitBlocks = separationLimitFrom(root);
 		recallDistance = integer(root, "recall_distance", recallDistance, 0, 4096);
 		retreatHealthFraction = dbl(root, "retreat_health_fraction", retreatHealthFraction, 0.0, 1.0);
+		autoJump = bool(root, "auto_jump", autoJump);
 
 		miningAllowed = bool(root, "mining_allowed", miningAllowed);
 		buildingAllowed = bool(root, "building_allowed", buildingAllowed);
@@ -454,6 +461,21 @@ public final class CobbieConfig {
 	/** Below this fraction of his health, a hostile engaging him makes him fall back. 0 disables it. */
 	public static double getRetreatHealthFraction() { ensureLoaded(); return retreatHealthFraction; }
 
+	/** Whether he jumps a one-block step instead of walking up it. Off unless the owner turns it on. */
+	public static boolean isAutoJumpEnabled() { ensureLoaded(); return autoJump; }
+
+	/**
+	 * Switch the step-up on or off and keep it, for {@code /cobbie autojump}. Returns the value now in
+	 * force, so a caller reports what happened rather than what it asked for.
+	 */
+	public static boolean setAutoJump(boolean on) {
+		ensureLoaded();
+		autoJump = on;
+		save();
+		Cobbie.LOGGER.info("Cobbie auto-jump set to {}", autoJump);
+		return autoJump;
+	}
+
 	public static boolean isMiningAllowed() { ensureLoaded(); return miningAllowed; }
 	public static boolean isBuildingAllowed() { ensureLoaded(); return buildingAllowed; }
 	public static boolean isCombatAllowed() { ensureLoaded(); return combatAllowed; }
@@ -596,6 +618,7 @@ public final class CobbieConfig {
 			root.addProperty("separation_limit_blocks", separationLimitBlocks);
 			root.addProperty("recall_distance", recallDistance);
 			root.addProperty("retreat_health_fraction", retreatHealthFraction);
+			root.addProperty("auto_jump", autoJump);
 
 			root.addProperty("mining_allowed", miningAllowed);
 			root.addProperty("building_allowed", buildingAllowed);
