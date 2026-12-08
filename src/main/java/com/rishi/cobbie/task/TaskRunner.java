@@ -472,7 +472,16 @@ public final class TaskRunner {
 			// The same verb at the same place, failing, again: this is the loop the cadence floors and the
 			// retry budget cannot see, because every attempt is individually legal. Checked before the
 			// attempt rather than after it, so the stop costs the step nothing.
-			RepeatWatch.Streak streak = repeats.start(RepeatWatch.key(next.intent()), clock.getAsLong());
+			//
+			// Only a step's first start counts. A retry is the runner finishing the decision it already
+			// made, and the budget already bounds it (a budget of 2 is three attempts on one step); counting
+			// those would make every retried step trip the guard on its own allowance, which is a stop for
+			// following instructions rather than for a loop. The repeat this exists for is the same step
+			// being decided again — by the next step in a plan, or by the next plan.
+			RepeatWatch.Streak streak = null;
+			if (next.attempts() == 0) {
+				streak = repeats.start(RepeatWatch.key(next.intent()), clock.getAsLong());
+			}
 			if (streak != null) {
 				stuck(next, streak);
 				return;

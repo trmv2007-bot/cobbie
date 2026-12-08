@@ -194,8 +194,8 @@ class RepeatWatchTest {
 				"the abort reason is the line the body says: " + runner.plan().abortReason());
 		assertTrue(runner.plan().abortReason().contains("minecraft:stone"));
 		assertEquals(1, stuck.size(), "the listener hears it once per stop");
-		assertEquals(2, exec.begun.size(),
-				"the third start is refused rather than spent: attempted " + exec.begun.size());
+		assertEquals(4, exec.begun.size(),
+				"the third step is refused rather than spent: attempted " + exec.begun.size());
 	}
 
 	@Test

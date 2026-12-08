@@ -11,7 +11,8 @@ import java.util.Map;
  *
  * <h2>What it counts</h2>
  * A <b>start</b> of one verb at one target, where the previous start of that same verb and target did
- * not succeed. The identity is the verb, the noun and, when the intent carries one, the place: mining
+ * not succeed. A start is a decision, not a retry: the runner's own retry of a step it already began is
+ * left to the retry budget, so a budget of two is three attempts and still one start here. The identity is the verb, the noun and, when the intent carries one, the place: mining
  * stone at 10 64 3 and mining stone at 11 64 3 are different targets, because the second is a different
  * block and a companion is allowed to try somewhere else.
  *
@@ -32,7 +33,9 @@ import java.util.Map;
  *
  * <h2>The third start is the one that does not happen</h2>
  * He stops when he is about to start it, not after it fails: letting it run and stopping the fourth
- * spends an attempt on something the count has already decided. On a trip the streak is cleared, so the
+ * spends an attempt on something the count has already decided. Three is measured in decisions — the
+ * next step in a plan, or the next plan — because a single step's retries are already bounded by its
+ * own budget. On a trip the streak is cleared, so the
  * guard stops one decision's runaway rather than banning the action — the owner's next instruction, or
  * the model's next plan, gets a fresh count and the same honest three tries.
  *

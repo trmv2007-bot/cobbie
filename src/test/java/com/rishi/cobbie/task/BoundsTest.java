@@ -133,8 +133,13 @@ class BoundsTest {
 	void everyStepInALongPlanGetsItsOwnBudgetAndNoMore() {
 		Counting exec = new Counting();
 		TaskRunner runner = new TaskRunner(exec, 6, 2, 60_000);
+		// Three different squares, not three copies of one intent. Identical repeated failing steps are a
+		// loop now, and RepeatWatch stops the third one — this test is about the budget arithmetic, so it
+		// asks for three distinct places and leaves the loop to its own class.
 		assertNull(runner.start("clear three squares", List.of(
-				intent(ActionVocabulary.MINE), intent(ActionVocabulary.MINE), intent(ActionVocabulary.MINE))));
+				new ActionIntent(ActionVocabulary.MINE, "", 1, 2, 3, ""),
+				new ActionIntent(ActionVocabulary.MINE, "", 2, 2, 3, ""),
+				new ActionIntent(ActionVocabulary.MINE, "", 3, 2, 3, ""))));
 
 		runUntilFinished(runner);
 
