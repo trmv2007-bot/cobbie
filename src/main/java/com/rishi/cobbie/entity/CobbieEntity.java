@@ -13,6 +13,9 @@ import com.rishi.cobbie.combat.RangedCombat;
 import com.rishi.cobbie.config.CobbieConfig;
 import com.rishi.cobbie.craft.CraftChain;
 import com.rishi.cobbie.craft.CraftRecipes;
+import com.rishi.cobbie.movement.AutoJump;
+import com.rishi.cobbie.movement.Crawling;
+import com.rishi.cobbie.movement.Sneaking;
 import com.rishi.cobbie.movement.VehicleController;
 import com.rishi.cobbie.station.Brewing;
 import com.rishi.cobbie.station.Containers;
@@ -51,13 +54,16 @@ import net.minecraft.world.Container;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.SimpleContainer;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EntityDimensions;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.MobCategory;
-import net.minecraft.world.entity.PathfinderMob;
+import net.minecraft.world.entity.MoverType;
 import net.minecraft.world.entity.OwnableEntity;
+import net.minecraft.world.entity.PathfinderMob;
+import net.minecraft.world.entity.Pose;
 import net.minecraft.world.entity.ai.attributes.AttributeInstance;
 import net.minecraft.world.entity.ai.attributes.AttributeModifier;
 import net.minecraft.world.entity.ai.attributes.AttributeSupplier;
@@ -542,13 +548,13 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	}
 
 	/**
-	 * His own navigation, so that a closed fence gate is a way through rather than a wall. Everything
-	 * else about how he walks — water, doors, one-block rises, targets below the surface — is the
-	 * ground navigator he had, unchanged.
+	 * His own navigation, so that a closed fence gate is a way through rather than a wall and a one-block
+	 * gap is a route rather than "no path". Everything else about how he walks — water, doors, targets
+	 * below the surface — is the ground navigator he had, unchanged.
 	 */
 	@Override
 	protected PathNavigation createNavigation(Level level) {
-		return new GateAwareNavigation(this, level);
+		return new CrawlAwareNavigation(this, level);
 	}
 
 	public static AttributeSupplier.Builder createAttributes() {
@@ -3501,6 +3507,283 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		ServerPlayer owner = owner();
 		if (following && owner != null) return owner.blockPosition();
 		return null;
+	}
+
+	// ==================================================================
+	// The body: sneak, crawl and the step-up
+	// ==================================================================
+
+	/**
+	 * How far the edge rule walks a movement back at a time: the game's own step in
+	 * {@code Player.maybeBackOffFromEdge}, and the reason a sneak stops at the lip instead of a block
+	 * short of it.
+	 */
+	private static final double EDGE_BACKOFF = 0.05;
+
+	/** Whether the owner asked him to stay low, from {@code /cobbie sneak on}. */
+	private boolean sneakAsked;
+
+	/** Whether he is wearing the crawling body right now. */
+	private boolean crawling;
+
+	/** Why he is sneaking this tick, for the panel and for a test that has to name the reason. */
+	private Sneaking.Why sneakWhy;
+
+	/**
+	 * The body's own tick, decided before anything moves him.
+	 *
+	 * <p>It runs at the top of {@link #aiStep()} because the game reads all three answers later in that
+	 * same step: the sneak flag in {@code Entity.move}, the pose in {@code getDimensions}, and the jump
+	 * flag in {@code LivingEntity.aiStep}'s own jump. Deciding them anywhere else is deciding them for
+	 * the next tick.
+	 */
+	@Override
+	public void aiStep() {
+		movementTick();
+		super.aiStep();
+	}
+
+	private void movementTick() {
+		if (level() == null || level().isClientSide() || isDeadOrDying()) return;
+		sneakTick();
+		crawlTick();
+		autoJumpTick();
+	}
+
+	/**
+	 * Take or drop the sneaking body.
+	 *
+	 * <p>{@link #setShiftKeyDown} is the game's own flag — the one {@code Player.isStayingOnGroundSurface}
+	 * reads to decide whether the edge rule applies — so setting it is what arms the reproduced rule
+	 * below, and the pose is what makes {@code isCrouching} and the renderer agree with it.
+	 */
+	private void sneakTick() {
+		Sneaking.Decision decision = Sneaking.decide(
+				new Sneaking.Situation(sneakAsked, lethalDropAhead(), hazardBeside()));
+		sneakWhy = decision.why();
+		setShiftKeyDown(decision.sneak());
+		applyPose();
+	}
+
+	/**
+	 * The one place his pose is decided.
+	 *
+	 * <p>Sneaking and crawling both want a pose and only one of them can have it, so the pose is derived
+	 * from the two flags instead of being written by either of them — otherwise whichever ran second
+	 * would undo the first.
+	 */
+	private void applyPose() {
+		Pose wanted = crawling ? Pose.SWIMMING : (isShiftKeyDown() ? Pose.CROUCHING : Pose.STANDING);
+		if (getPose() == wanted) return;
+		setPose(wanted);
+		refreshDimensions();
+	}
+
+	/**
+	 * Put on the crawling body, if it fits where he stands.
+	 *
+	 * <p>Called by {@link CrawlAwareNavigation} when the standing search found no route: the pathfinder
+	 * sizes its grid from the body it is asked about, so the second search only means anything once the
+	 * body has actually changed.
+	 *
+	 * @return whether he is crawling, so the caller knows a second search is worth making
+	 */
+	public boolean crawl() {
+		if (crawling) return true;
+		if (level() == null || level().isClientSide()) return false;
+		if (!level().noCollision(this, getDimensions(Pose.SWIMMING).makeBoundingBox(position()))) return false;
+		crawling = true;
+		applyPose();
+		return true;
+	}
+
+	/** Stand back up. Safe to call when he is already standing. */
+	public void standUp() {
+		if (!crawling) return;
+		crawling = false;
+		applyPose();
+	}
+
+	/** Is he wearing the crawling body? */
+	public boolean isCrawling() {
+		return crawling;
+	}
+
+	/** Why he is sneaking, or null when he is not. */
+	public Sneaking.Why sneakReason() {
+		return sneakWhy;
+	}
+
+	/** The owner's instruction, from {@code /cobbie sneak on|off}. */
+	public void sneakWhenAsked(boolean on) {
+		this.sneakAsked = on;
+		if (!on) sneakWhy = null;
+	}
+
+	/**
+	 * Stand up when the crawl is over: no route left, and the standing box fits where he is.
+	 *
+	 * <p>The route check comes first on purpose. A route cut for a 0.6-tall body can pass under blocks
+	 * the standing body cannot, so standing up in the middle of one is how he would end up inside a
+	 * tunnel he had half walked.
+	 */
+	private void crawlTick() {
+		if (!crawling) return;
+		if (!getNavigation().isDone()) return;
+		if (!canStand()) return;
+		standUp();
+	}
+
+	/** Would the standing body fit where he is now? */
+	private boolean canStand() {
+		return level().noCollision(this, getDimensions(Pose.STANDING).makeBoundingBox(position()));
+	}
+
+	/**
+	 * The step-up, when the owner has switched it on.
+	 *
+	 * <p>{@link net.minecraft.world.entity.ai.control.JumpControl#jump()} is the mob's own way of asking
+	 * for a jump — the same call the game's {@code MoveControl} makes when a wanted position is more than
+	 * {@code maxUpStep} above it — and {@code LivingEntity.aiStep} consumes the flag later in this same
+	 * step.
+	 */
+	private void autoJumpTick() {
+		if (!CobbieConfig.isAutoJumpEnabled()) return;
+		boolean wanted = AutoJump.wanted(new AutoJump.State(true, isShiftKeyDown(), onGround(),
+				isPassenger(), isInWater() || isInLava(), Math.abs(this.zza) > 0.01f,
+				oneBlockRiseAhead()));
+		if (!wanted) return;
+		getJumpControl().jump();
+	}
+
+	/**
+	 * Is the square he is walking into a one-block step: something to stand on, with room for a body on
+	 * top of it? A two-block wall is not a step, and jumping at one only looks like a mistake.
+	 */
+	private boolean oneBlockRiseAhead() {
+		BlockPos ahead = blockPosition().relative(facingDirection());
+		if (!level().isLoaded(ahead)) return false;
+		if (!solidAt(ahead.getX(), ahead.getY(), ahead.getZ())) return false;
+		return !solidAt(ahead.getX(), ahead.getY() + 1, ahead.getZ())
+				&& !solidAt(ahead.getX(), ahead.getY() + 2, ahead.getZ());
+	}
+
+	/** The way his body is turned, which is where the step he is walking into would be. */
+	private Direction facingDirection() {
+		return Direction.fromYRot(this.getYRot());
+	}
+
+	/**
+	 * Is the square in front of him the lip of a fall he would not survive?
+	 *
+	 * <p>Asked through {@link Falls}, the same arithmetic the dig refusal and the pathfinder's descent
+	 * limit use, so "lethal" is one answer in this body rather than a second opinion about a drop.
+	 */
+	private boolean lethalDropAhead() {
+		BlockPos ahead = blockPosition().relative(facingDirection());
+		if (!level().isLoaded(ahead)) return false;
+		int x = ahead.getX();
+		int z = ahead.getZ();
+		Falls.Below below = Falls.below(ahead.getY(), level().getMinY(), y -> floorAt(x, y, z));
+		return Falls.fatal(below, getHealth(), this::fallDamage);
+	}
+
+	/**
+	 * Is lava, fire, a campfire or hot ground one square away — the square he would step into if the lip
+	 * under his feet gave way? Read with {@link #hazardWord}, the same list the escape uses, so a square
+	 * that would hurt him is one answer and not two.
+	 */
+	private boolean hazardBeside() {
+		BlockPos feet = blockPosition();
+		for (Direction side : Direction.Plane.HORIZONTAL) {
+			BlockPos next = feet.relative(side);
+			if (hurts(next) || hurts(next.below())) return true;
+		}
+		return false;
+	}
+
+	private boolean hurts(BlockPos pos) {
+		if (!level().isLoaded(pos)) return false;
+		return hazardWord(level().getBlockState(pos)) != null;
+	}
+
+	/**
+	 * The game's own edge rule for a sneaking body, on a body the game does not give it to.
+	 *
+	 * <p>{@code Player.maybeBackOffFromEdge} is where a sneaking player stops at a lip instead of walking
+	 * off it. It is {@code protected} on {@link Player}, and {@code Entity.maybeBackOffFromEdge} — which
+	 * {@code Entity.move} calls virtually on every move — is the no-op it overrides, so a
+	 * {@link PathfinderMob} never sees the rule at all. This is that method reproduced from 26.3, with
+	 * the one thing it asks of the body, "am I staying on the ground surface", answered by the sneak flag
+	 * exactly as {@code Player.isStayingOnGroundSurface} answers it, and with the player-only flight
+	 * check dropped because a mob has no abilities to fly with.
+	 *
+	 * <p>The two helpers it needs are private in {@code Player}, so {@link #canFallAtLeast} and
+	 * {@link #isAboveGround} are reproduced beside them under their original names.
+	 */
+	@Override
+	protected Vec3 maybeBackOffFromEdge(Vec3 movement, MoverType moverType) {
+		if (!isShiftKeyDown()) return movement;
+		float step = maxUpStep();
+		if (movement.y > 0.0
+				|| (moverType != MoverType.SELF && moverType != MoverType.PLAYER)
+				|| !isAboveGround(step)) {
+			return movement;
+		}
+		double dx = movement.x;
+		double dz = movement.z;
+		double stepX = Math.signum(dx) * EDGE_BACKOFF;
+		double stepZ = Math.signum(dz) * EDGE_BACKOFF;
+		while (dx != 0.0 && canFallAtLeast(dx, 0.0, step)) {
+			dx = Math.abs(dx) <= EDGE_BACKOFF ? 0.0 : dx - stepX;
+		}
+		while (dz != 0.0 && canFallAtLeast(0.0, dz, step)) {
+			dz = Math.abs(dz) <= EDGE_BACKOFF ? 0.0 : dz - stepZ;
+		}
+		while (dx != 0.0 && dz != 0.0 && canFallAtLeast(dx, dz, step)) {
+			dx = Math.abs(dx) <= EDGE_BACKOFF ? 0.0 : dx - stepX;
+			dz = Math.abs(dz) <= EDGE_BACKOFF ? 0.0 : dz - stepZ;
+		}
+		return new Vec3(dx, movement.y, dz);
+	}
+
+	/**
+	 * Is there nothing to stand on at this offset, between his feet and a step below them?
+	 *
+	 * <p>{@code Player.canFallAtLeast}, reproduced: the slab is a hair inside his own footprint and one
+	 * step tall, so a square with no floor within a step of him is a square he would fall into.
+	 */
+	private boolean canFallAtLeast(double xOffset, double zOffset, double yOffset) {
+		AABB box = getBoundingBox();
+		return level().noCollision(this, new AABB(
+				box.minX + 1.0E-7 + xOffset,
+				box.minY - yOffset - 1.0E-7,
+				box.minZ + 1.0E-7 + zOffset,
+				box.maxX - 1.0E-7 + xOffset,
+				box.minY,
+				box.maxZ - 1.0E-7 + zOffset));
+	}
+
+	/**
+	 * Is he on the ground, or within a step of it while falling? {@code Player.isAboveGround}, reproduced:
+	 * the edge rule only applies to a body that is walking, not to one already in the air.
+	 */
+	private boolean isAboveGround(float yOffset) {
+		return onGround()
+				|| (fallDistance < yOffset && !canFallAtLeast(0.0, 0.0, yOffset - fallDistance));
+	}
+
+	/**
+	 * The body a pose needs — the one seam a mob has for it.
+	 *
+	 * <p>{@code LivingEntity.getDimensions(Pose)} is final and asks this; a mob's answer is the entity
+	 * type's standing box whatever the pose says, which is why a mob cannot crawl. The crawling box is the
+	 * game's own: {@link Crawling#box} takes its height from {@code Avatar.SWIMMING_BB_HEIGHT}.
+	 */
+	@Override
+	protected EntityDimensions getDefaultDimensions(Pose pose) {
+		EntityDimensions standing = super.getDefaultDimensions(pose);
+		return pose == Pose.SWIMMING ? Crawling.box(standing) : standing;
 	}
 
 	// ==================================================================

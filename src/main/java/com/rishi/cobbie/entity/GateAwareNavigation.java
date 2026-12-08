@@ -32,7 +32,7 @@ import net.minecraft.world.level.pathfinder.WalkNodeEvaluator;
  * which a subclass can override; the {@code static} helper that computes the vanilla answer cannot be
  * overridden, which is why the check is done here rather than there.
  */
-final class GateAwareNavigation extends GroundPathNavigation {
+class GateAwareNavigation extends GroundPathNavigation {
 
 	GateAwareNavigation(Mob mob, Level level) {
 		super(mob, level);
