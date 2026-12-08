@@ -175,6 +175,23 @@ public final class Containers {
 	}
 
 	/**
+	 * Everything the container holds, every slot counted.
+	 *
+	 * <p>The read-back a transfer rests on: a shift-click either put items in or it did not, and the
+	 * difference between the container before and after is the only answer that is not the menu's own
+	 * opinion of itself.
+	 */
+	public static int total(Container container) {
+		if (container == null) return 0;
+		int total = 0;
+		for (int i = 0; i < container.getContainerSize(); i++) {
+			ItemStack stack = container.getItem(i);
+			if (!stack.isEmpty()) total += stack.getCount();
+		}
+		return total;
+	}
+
+	/**
 	 * Registry-id match tolerant of how the model writes item names: "cobblestone",
 	 * "minecraft:cobblestone" and "mine craft:cobble stone" all have to land on the same item.
 	 */

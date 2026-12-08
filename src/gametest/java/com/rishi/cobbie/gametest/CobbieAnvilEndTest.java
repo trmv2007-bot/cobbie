@@ -87,34 +87,35 @@ public final class CobbieAnvilEndTest implements FabricClientGameTest {
                     + result + " — " + report);
 
             // --- A book that cannot go on the item is refused with both names, not chosen and then rejected. ---
-            server.computeOnServer(s -> {
+            // Since 0.117.0 the start gate asks the same finder the verb runs, so a book nothing will
+            // take is refused before a plan exists — the sentence comes back from offerPlan instead of
+            // from a failed step. Both places are read here because the claim is about the words, not
+            // about which tick they arrive on.
+            String refused = server.computeOnServer(s -> {
                 CobbieEntity cobbie = CobbieTestSupport.cobbie(s).orElseThrow();
                 cobbie.addItem(new ItemStack(Items.BOW, 1));
                 cobbie.addItem(book(s, net.minecraft.world.item.enchantment.Enchantments.FIRE_PROTECTION, 2));
-                cobbie.offerPlan("put the fire protection book on the bow",
+                return cobbie.offerPlan("put the fire protection book on the bow",
                         List.of(new ActionIntent(ActionVocabulary.ANVIL, "bow", 0, 0, 0, "")));
-                return null;
             });
             CobbieTestSupport.awaitPlanSettled(server, 900);
-            String mismatch = lastFailure(server);
+            String mismatch = refused != null ? refused : lastFailure(server);
             if (mismatch == null || !mismatch.contains("will not go on") && !mismatch.contains("none of my books")) {
                 throw new AssertionError("A book the item cannot take was not refused by name: "
                         + lastReport(server));
             }
 
             // --- Two books that both fit are a question, never a silent pick. ---
-            server.computeOnServer(s -> {
+            String asked = server.computeOnServer(s -> {
                 CobbieEntity cobbie = CobbieTestSupport.cobbie(s).orElseThrow();
-                BlockPos feet = cobbie.blockPosition();
                 cobbie.addItem(new ItemStack(Items.IRON_SWORD, 1));
                 cobbie.addItem(book(s, net.minecraft.world.item.enchantment.Enchantments.SHARPNESS, 1));
                 cobbie.addItem(book(s, net.minecraft.world.item.enchantment.Enchantments.SHARPNESS, 1));
-                cobbie.offerPlan("put a sharpness book on that sword",
+                return cobbie.offerPlan("put a sharpness book on that sword",
                         List.of(new ActionIntent(ActionVocabulary.ANVIL, "iron_sword", 0, 0, 0, "")));
-                return null;
             });
             CobbieTestSupport.awaitPlanSettled(server, 900);
-            String question = lastFailure(server);
+            String question = asked != null ? asked : lastFailure(server);
             if (question == null || !question.contains("which one")) {
                 throw new AssertionError("Two equal books were not put to the owner as a question: "
                         + lastReport(server));
