@@ -77,7 +77,7 @@ gate"), `-Pcobbie.session.separation` (requested distance) and `-Pcobbie.session
 
 ## Evidence
 
-- Unit tier (`cleanTest test`): see the section below after the final tree run.
+- Unit tier on the final tree (`cleanTest test --no-build-cache --rerun-tasks`): **64 classes, 549 tests, 0 failed, 0 errors, 6 skipped** (the six opt-in live-provider checks).
 - In game, one class: `CobbieUnscriptedSessionTest`, 24,000 ticks, `--no-build-cache --rerun-tasks`.
   Three runs are on the page, none of them re-run or replaced:
   - **run 1**, the brief's day at half a kilometre: **not met** — the body stopped ticking at 500 blocks,
