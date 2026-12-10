@@ -145,6 +145,12 @@ tasks.matching { it.name == "runClientGameTest" }.configureEach { t ->
 	if (gate) {
 		t.jvmArgs "-Dcobbie.gate=${gate}"
 	}
+	// The unscripted session's own knobs: a shortened day for a probe, and how far the owner goes for
+	// the separation step. Both are measurement settings, never behaviour settings.
+	['cobbie.session.ticks', 'cobbie.session.separation', 'cobbie.session.model'].each { key ->
+		def value = findProperty(key)
+		if (value != null && !value.isBlank()) t.jvmArgs "-D${key}=${value}"
+	}
 	// 0.17.0: the suite talks to a real model. Let the surrounding environment supply one without any
 	// key reaching a file: the same COBBIE_* variables the mod reads at runtime.
 	if (t instanceof JavaExec) {
