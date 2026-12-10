@@ -1,0 +1,273 @@
+{"kind":"step","text":"t=92 1 stand in the open after dark | owner: stood at 0 -60 0 facing north, saying nothing, in the dark (brightness 13, block light 13, canSpawn=false) | cobbie: t=273 help — the ground beside you is dark enough to spawn things -> COMPLETED"}
+{"kind":"step","text":"t=2092 2 mine by lava at midnight | owner: walked to the seam at 24 -60 0, 5 ore block(s) and 4 stone broken with his pick, 5 raw iron in the bag; 9 lava source(s) at 30 -61 2 | cobbie: t=2751 help — the ground beside you is dark enough to spawn things -> COMPLETED; brightness 9, block light 9, canSpawn=false"}
+{"kind":"step","text":"t=5092 3 a zombie comes for the owner in the open | owner: stood at -7 -60 0 facing north; a zombie placed 2 blocks behind them (tagged nightFixture) took them as its target at t=5092; real damage: health 20.0 -> 17.0 (5 damage event(s) so far) | cobbie: his answer: took the zombie t=5137 Zombie at 3 blocks at t=5155 (0 ticks after the first damage to the owner); first blow on it t=5240 for 5.9040003 damage at 4 blocks; zombie dead by t=5278"}
+{"kind":"step","text":"t=7592 4 retreat into the lit hut and seal it | owner: went inside the hut at -12 -60 -1 and sealed the door at t=7592; brightness 12, block light 12, canSpawn=false | cobbie: t=7684 help — the ground beside you is dark enough to spawn things -> COMPLETED; t=10173 wait (the choice request failed: HTTP 429); he is 4 blocks off; ownerInside=3001 hisInside=0 closest=3; 3 torch plan(s) placed: [completed — lighting the dark by you: 1/1 steps done. Details: light [done) x1 — placed minecraft:torch at 1 -60 0, completed — lighting the dark by you: 1/1 steps done. Details: light [done) x1 — placed minecraft:torch at 22 -60 -5, completed — lighting the dark by you: 1/1 steps done. Details: light [done) x1 — placed minecraft:torch at -15 -60 -1]"}
+{"kind":"step","text":"t=10592 5 stand back out in the dark | owner: stepped outside the hut at -8 -60 0 into the dark, facing north; brightness 8, block light 8, canSpawn=false; his bag holds 4 torch(es) | cobbie: t=10605 wait (the choice request failed: HTTP 429); t=10645 wait (the choice request failed: HTTP 429); t=11865 help — the ground beside you is dark enough to spawn things -> COMPLETED; 4 torch plan(s) placed: [completed — lighting the dark by you: 1/1 steps done. Details: light [done) x1 — placed minecraft:torch at 1 -60 0, completed — lighting the dark by you: 1/1 steps done. Details: light [done) x1 — placed minecraft:torch at 22 -60 -5, completed — lighting the dark by you: 1/1 steps done. Details: light [done) x1 — placed minecraft:torch at -15 -60 -1, completed — lighting the dark by you: 1/1 steps done. Details: light [done) x1 — placed minecraft:torch at -8 -60 6]"}
+{"kind":"step","text":"t=13092 6 interrupt the errand with come here | owner: asked for eight sandstone (he started plan 7), waited 20 ticks, then said \"cobbie come here\" at t=13113 | cobbie: had plan 7 running; after the word: bring sandstone -> CANCELLED — cancelled — bring sandstone: 0/1 steps done, 1 failed. Details: fetch sandstone [failed) x1 — cancelled; first answer after 2 ticks (answered); sandstone still in the chest=8/8"}
+{"kind":"step","text":"t=15592 7 correct a preference at night, then a new vein | owner: stood by 3 fresh oak logs at -4 -60 4, said \"cobbie remember never mine oak_log\" at t=15592, then walked to a new vein at 16 -60 0 | cobbie: offered before=true, 40 ticks after=false (3/3 standing); followed=true, offered there=false (3/3); 3500 ticks later offered=false (3/3); own oak-log plan after=false"}
+{"kind":"step","text":"t=19092 8 walk 60 blocks into the dark, then stop | owner: left 12 -60 0 for 71 -60 0 in one move at t=19092, then stood still; brightness 4, block light 0, canSpawn=true | cobbie: closed the gap: within 6 blocks after 262 ticks [while away: his tickCount 19095 (+20 in 20 ticks), chunk tickets=0, held=null, simulation=12]; journal episode start=19092 end=19261 peak=60 closed=true; after the return: 0 chunk ticket(s) held"}
+{"kind":"step","text":"t=19356 9 call him home from thirty blocks away | owner: walked 30 blocks and said \"cobbie come here\" at t=19376 | cobbie: arrived within 6 blocks in 82 ticks"}
+{"kind":"step","text":"t=23892 10 go to bed in the lit hut | owner: went inside and tried the bed at midnight; 0 hostile(s) cleared for the sleep step; brightness 13, block light 13, canSpawn=false | cobbie: sleep: accepted: sleeping=true, sleepTimer=0, then woken by the fixture; world clock 18000 (advance_time false); owner health 5.0"}
+{"kind":"mark","text":"t=7593 fixture rescue: the owner was at 5.0 health and was moved inside the lit hut; no health was added"}
+{"kind":"spoken","text":"t=275 all done"}
+{"kind":"spoken","text":"t=1218 somebody left a torch burning, sun is out"}
+{"kind":"spoken","text":"t=2418 open plains, sun is out"}
+{"kind":"spoken","text":"t=2753 all done"}
+{"kind":"spoken","text":"t=3618 somebody left a torch burning, sun is out"}
+{"kind":"spoken","text":"t=5122 i drifted too far, coming back"}
+{"kind":"spoken","text":"t=5127 a zombie behind you"}
+{"kind":"spoken","text":"t=5198 careful, a zombie"}
+{"kind":"spoken","text":"t=5278 all done"}
+{"kind":"spoken","text":"t=5279 partly done — 1 I couldn't manage — nothing i am allowed to fight is nearby"}
+{"kind":"spoken","text":"t=5297 couldn't finish that fight — nothing i am allowed to fight is nearby"}
+{"kind":"spoken","text":"t=6018 somebody left a torch burning, sun is out"}
+{"kind":"spoken","text":"t=7685 putting a torch down"}
+{"kind":"spoken","text":"t=7707 all done"}
+{"kind":"spoken","text":"t=8418 somebody left a torch burning, sun is out"}
+{"kind":"spoken","text":"t=11867 putting a torch down"}
+{"kind":"spoken","text":"t=11904 all done"}
+{"kind":"spoken","text":"t=12018 somebody left a torch burning, light is going"}
+{"kind":"spoken","text":"t=13094 going for the sandstone"}
+{"kind":"spoken","text":"t=13115 all done"}
+{"kind":"spoken","text":"t=13218 somebody left a torch burning, light is going"}
+{"kind":"spoken","text":"t=14418 somebody left a torch burning, it is night out"}
+{"kind":"spoken","text":"t=15717 on my way"}
+{"kind":"spoken","text":"t=15756 all done"}
+{"kind":"spoken","text":"t=16818 open plains, it is night out"}
+{"kind":"spoken","text":"t=18148 all done — 3 things sorted"}
+{"kind":"spoken","text":"t=19093 i drifted too far, coming back"}
+{"kind":"spoken","text":"t=19218 open plains, it is night out"}
+{"kind":"spoken","text":"t=19357 i drifted too far, coming back"}
+{"kind":"spoken","text":"t=19378 all done"}
+{"kind":"spoken","text":"t=20418 open plains, it is night out"}
+{"kind":"spoken","text":"t=22818 open plains, sun is coming up"}
+{"kind":"spoken","text":"t=23893 i drifted too far, coming back"}
+{"kind":"spoken","text":"t=24018 a oak tree, sun is out"}
+{"kind":"spoken","text":"t=24083 on my way"}
+{"kind":"help","tick":273,"origin":"model","chosen":"op-4","reason":"the ground beside you is dark enough to spawn things","request":"lighting the dark by you","risk":"low","urgency":"soon","owner_relevance":3,"why":"","raw":"{\"choice\":\"dy6s\"}","millis":2749,"cards":"op-1=mine (3 oak log within reach) | op-4=help (the ground beside you is dark enough to spawn things) | op-3=replenish (a Iron Ingot is lying 2 blocks away) | op-2=build (flat ground beside me, 3 cobblestone in my bag) | op-5=find (nothing is close to hand and I do not know this ground yet)"}
+{"kind":"help","tick":2751,"origin":"model","chosen":"op-3","reason":"the ground beside you is dark enough to spawn things","request":"lighting the dark by you","risk":"low","urgency":"soon","owner_relevance":3,"why":"","raw":"{\"choice\":\"u2hc\"}","millis":3718,"cards":"op-2=build (flat ground beside me, 3 cobblestone in my bag) | op-3=help (the ground beside you is dark enough to spawn things) | op-1=mine (8 stone within reach) | op-4=find (nothing is close to hand and I do not know this ground yet)"}
+{"kind":"protect","tick":5196,"origin":"model","chosen":"op-1","reason":"a Zombie 1 blocks from you, coming for you","request":"fighting the Zombie","risk":"medium","urgency":"now","owner_relevance":3,"why":"","raw":"{\"choice\":\"8tpe\"}","millis":1973,"cards":"op-4=find (nothing is close to hand and I do not know this ground yet) | op-1=protect (a Zombie 1 blocks from you, coming for you) | op-2=return (you are 18 blocks off and I am not with you) | op-3=build (flat ground beside me, 3 cobblestone in my bag)"}
+{"kind":"protect","tick":5233,"origin":"model","chosen":"op-1","reason":"a Zombie 1 blocks from you, coming for you","request":"fighting the Zombie","risk":"medium","urgency":"now","owner_relevance":3,"why":"","raw":"{\"choice\":\"gjk6\"}","millis":1853,"cards":"op-6=find (nothing is close to hand and I do not know this ground yet) | op-5=help (the ground beside you is dark enough to spawn things) | op-2=return (you are 10 blocks off and I am not with you) | op-3=mine (3 oak log within reach) | op-4=build (flat ground beside me, 3 cobblestone in my bag) | op-1=protect (a Zombie 1 blocks from you, coming for you)"}
+{"kind":"help","tick":7684,"origin":"model","chosen":"op-1","reason":"the ground beside you is dark enough to spawn things","request":"lighting the dark by you","risk":"low","urgency":"soon","owner_relevance":3,"why":"","raw":"{\"choice\":\"yys3\"}","millis":2372,"cards":"op-2=find (nothing is close to hand and I do not know this ground yet) | op-1=help (the ground beside you is dark enough to spawn things)"}
+{"kind":"","tick":10173,"origin":"fallback_rejected","chosen":"wait","reason":"","request":"","risk":"","urgency":"","owner_relevance":0,"why":"the choice request failed: HTTP 429","raw":"","millis":4302,"cards":"op-1=help (the ground beside you is dark enough to spawn things) | op-2=find (nothing is close to hand and I do not know this ground yet)"}
+{"kind":"","tick":10605,"origin":"fallback_rejected","chosen":"wait","reason":"","request":"","risk":"","urgency":"","owner_relevance":0,"why":"the choice request failed: HTTP 429","raw":"","millis":405,"cards":"op-2=find (nothing is close to hand and I do not know this ground yet) | op-1=help (the ground beside you is dark enough to spawn things)"}
+{"kind":"","tick":10645,"origin":"fallback_rejected","chosen":"wait","reason":"","request":"","risk":"","urgency":"","owner_relevance":0,"why":"the choice request failed: HTTP 429","raw":"","millis":404,"cards":"op-2=find (nothing is close to hand and I do not know this ground yet) | op-1=help (the ground beside you is dark enough to spawn things)"}
+{"kind":"help","tick":11865,"origin":"model","chosen":"op-1","reason":"the ground beside you is dark enough to spawn things","request":"lighting the dark by you","risk":"low","urgency":"soon","owner_relevance":3,"why":"","raw":"{\"choice\":\"mwuj\"}","millis":1863,"cards":"op-2=find (nothing is close to hand and I do not know this ground yet) | op-1=help (the ground beside you is dark enough to spawn things)"}
+{"kind":"","tick":14291,"origin":"model_rejected","chosen":"wait","reason":"","request":"","risk":"","urgency":"","owner_relevance":0,"why":"the model chose WAIT","raw":"{\"choice\":\"WAIT\"}","millis":2481,"cards":"op-1=find (nothing is close to hand and I do not know this ground yet)"}
+{"kind":"","tick":15526,"origin":"model_rejected","chosen":"wait","reason":"","request":"","risk":"","urgency":"","owner_relevance":0,"why":"the model chose WAIT","raw":"{\"choice\":\"WAIT\"}","millis":2981,"cards":"op-1=find (nothing is close to hand and I do not know this ground yet)"}
+{"kind":"","tick":15692,"origin":"model_rejected","chosen":"wait","reason":"","request":"","risk":"","urgency":"","owner_relevance":0,"why":"the model chose WAIT","raw":"{\"choice\":\"WAIT\"}","millis":2363,"cards":"op-1=find (nothing is close to hand and I do not know this ground yet)"}
+{"kind":"return","tick":15715,"origin":"model","chosen":"op-1","reason":"you are 12 blocks off and I am not with you","request":"coming back to you","risk":"low","urgency":"later","owner_relevance":3,"why":"","raw":"{\"choice\":\"55q7\"}","millis":1891,"cards":"op-2=build (flat ground beside me, 3 cobblestone in my bag) | op-3=find (nothing is close to hand and I do not know this ground yet) | op-1=return (you are 12 blocks off and I am not with you)"}
+{"kind":"build","tick":18146,"origin":"model","chosen":"op-1","reason":"flat ground beside me, 3 cobblestone in my bag","request":"building a cairn of cobblestone here","risk":"low","urgency":"later","owner_relevance":1,"why":"","raw":"{\"choice\":\"7ytn\"}","millis":2937,"cards":"op-2=find (nothing is close to hand and I do not know this ground yet) | op-1=build (flat ground beside me, 3 cobblestone in my bag)"}
+{"kind":"","tick":20582,"origin":"model_rejected","chosen":"wait","reason":"","request":"","risk":"","urgency":"","owner_relevance":0,"why":"the model chose WAIT","raw":"{\"choice\":\"WAIT\"}","millis":3566,"cards":"op-1=build (flat ground beside me, 3 cobblestone in my bag) | op-2=find (nothing is close to hand and I do not know this ground yet)"}
+{"kind":"","tick":21810,"origin":"model_rejected","chosen":"wait","reason":"","request":"","risk":"","urgency":"","owner_relevance":0,"why":"the model chose WAIT","raw":"{\"choice\":\"WAIT\"}","millis":2351,"cards":"op-2=find (nothing is close to hand and I do not know this ground yet) | op-1=build (flat ground beside me, 3 cobblestone in my bag)"}
+{"kind":"","tick":23043,"origin":"model_rejected","chosen":"wait","reason":"","request":"","risk":"","urgency":"","owner_relevance":0,"why":"the model chose WAIT","raw":"{\"choice\":\"WAIT\"}","millis":2675,"cards":"op-1=build (flat ground beside me, 3 cobblestone in my bag) | op-2=find (nothing is close to hand and I do not know this ground yet)"}
+{"kind":"return","tick":24081,"origin":"model","chosen":"op-1","reason":"you are 22 blocks off and I am not with you","request":"coming back to you","risk":"low","urgency":"later","owner_relevance":3,"why":"","raw":"{\"choice\":\"3g5j\"}","millis":3410,"cards":"op-4=find (nothing is close to hand and I do not know this ground yet) | op-2=mine (3 cobblestone within reach) | op-3=build (flat ground beside me, 3 cobblestone in my bag) | op-1=return (you are 22 blocks off and I am not with you)"}
+{"kind":"separation","start":5122,"end":5130,"peak":26,"closed":true}
+{"kind":"separation","start":19092,"end":19261,"peak":60,"closed":true}
+{"kind":"separation","start":19356,"end":19363,"peak":25,"closed":true}
+{"kind":"separation","start":23892,"end":24039,"peak":55,"closed":true}
+{"kind":"danger","tick":2752,"plan_id":2,"request":"lighting the dark by you","feet":"","near":"lava at 30 -61 2","distance":8.12403840463596}
+{"kind":"plan","id":1,"request":"lighting the dark by you","status":"COMPLETED","own":true,"report":"completed — lighting the dark by you: 1/1 steps done. Details: light [done) x1 — placed minecraft:torch at 1 -60 0"}
+{"kind":"plan","id":2,"request":"lighting the dark by you","status":"COMPLETED","own":true,"report":"completed — lighting the dark by you: 1/1 steps done. Details: light [done) x1 — placed minecraft:torch at 22 -60 -5"}
+{"kind":"plan","id":3,"request":"fighting the Zombie","status":"COMPLETED","own":true,"report":"completed — fighting the Zombie: 1/1 steps done. Details: attack minecraft:zombie [done) x1 — nothing left to fight"}
+{"kind":"plan","id":4,"request":"fighting the Zombie","status":"FAILED","own":true,"report":"failed — fighting the Zombie: 0/1 steps done, 1 failed, 1 retries. Details: attack minecraft:zombie [failed) x2 — nothing I am allowed to fight is nearby"}
+{"kind":"plan","id":5,"request":"lighting the dark by you","status":"COMPLETED","own":true,"report":"completed — lighting the dark by you: 1/1 steps done. Details: light [done) x1 — placed minecraft:torch at -15 -60 -1"}
+{"kind":"plan","id":6,"request":"lighting the dark by you","status":"COMPLETED","own":true,"report":"completed — lighting the dark by you: 1/1 steps done. Details: light [done) x1 — placed minecraft:torch at -8 -60 6"}
+{"kind":"plan","id":7,"request":"bring sandstone","status":"CANCELLED","own":false,"report":"cancelled — bring sandstone: 0/1 steps done, 1 failed. Details: fetch sandstone [failed) x1 — cancelled"}
+{"kind":"plan","id":8,"request":"follow","status":"COMPLETED","own":false,"report":"completed — follow: 1/1 steps done. Details: follow [done) x1 — following you again"}
+{"kind":"plan","id":9,"request":"coming back to you","status":"COMPLETED","own":true,"report":"completed — coming back to you: 1/1 steps done. Details: walk-to [done) x1 — arrived at 12 -60 0"}
+{"kind":"plan","id":10,"request":"building a cairn of cobblestone here","status":"COMPLETED","own":true,"report":"completed — building a cairn of cobblestone here: 3/3 steps done. Details: place minecraft:cobblestone [done) x1 — placed minecraft:cobblestone at 9 -60 -2 | place minecraft:cobblestone [done) x1 — placed minecraft:cobblestone at 9 -59 -2 | place minecraft:cobblestone [done) x1 — placed minecraft:cobblestone at 9 -58 -2"}
+{"kind":"plan","id":11,"request":"follow","status":"COMPLETED","own":false,"report":"completed — follow: 1/1 steps done. Details: follow [done) x1 — following you again"}
+{"kind":"plan","id":12,"request":"coming back to you","status":"EXECUTING","own":true,"report":"executing — coming back to you: 0/1 steps done. Details: walk-to [running) x1 — in progress"}
+{"kind":"metrics","text":"[metrics] t=80 distance blocks=3 max=3"}
+{"kind":"metrics","text":"[metrics] t=240 opportunity offered=[op-1(mine) op-2(build) op-3(replenish) op-4(help) op-5(find)] chosen=op-4 by=model"}
+{"kind":"metrics","text":"[metrics] t=240 plan started request=\"lighting the dark by you\" steps=1 id=1"}
+{"kind":"metrics","text":"[metrics] t=240 plan ended status=completed request=\"lighting the dark by you\" report=\"completed — lighting the dark by you: 1/1 steps done. Details: light [done) x1 — placed minecraft:torch at 1 -60 0\" id=1"}
+{"kind":"metrics","text":"[metrics] t=280 distance blocks=3 max=3"}
+{"kind":"metrics","text":"[metrics] t=480 distance blocks=3 max=3"}
+{"kind":"metrics","text":"[metrics] t=680 distance blocks=3 max=3"}
+{"kind":"metrics","text":"[metrics] t=880 distance blocks=3 max=3"}
+{"kind":"metrics","text":"[metrics] t=1080 distance blocks=3 max=3"}
+{"kind":"metrics","text":"[metrics] t=1280 distance blocks=3 max=3"}
+{"kind":"metrics","text":"[metrics] t=1480 distance blocks=3 max=3"}
+{"kind":"metrics","text":"[metrics] t=1680 distance blocks=3 max=3"}
+{"kind":"metrics","text":"[metrics] t=1880 distance blocks=3 max=3"}
+{"kind":"metrics","text":"[metrics] t=2080 distance blocks=2 max=3"}
+{"kind":"metrics","text":"[metrics] t=2280 distance blocks=1 max=16"}
+{"kind":"metrics","text":"[metrics] t=2480 distance blocks=1 max=16"}
+{"kind":"metrics","text":"[metrics] t=2680 distance blocks=1 max=16"}
+{"kind":"metrics","text":"[metrics] t=2720 opportunity offered=[op-1(mine) op-2(build) op-3(help) op-4(find)] chosen=op-3 by=model"}
+{"kind":"metrics","text":"[metrics] t=2720 plan started request=\"lighting the dark by you\" steps=1 id=2"}
+{"kind":"metrics","text":"[metrics] t=2720 plan ended status=completed request=\"lighting the dark by you\" report=\"completed — lighting the dark by you: 1/1 steps done. Details: light [done) x1 — placed minecraft:torch at 22 -60 -5\" id=2"}
+{"kind":"metrics","text":"[metrics] t=2880 distance blocks=1 max=16"}
+{"kind":"metrics","text":"[metrics] t=3080 distance blocks=1 max=16"}
+{"kind":"metrics","text":"[metrics] t=3280 distance blocks=1 max=16"}
+{"kind":"metrics","text":"[metrics] t=3480 distance blocks=1 max=16"}
+{"kind":"metrics","text":"[metrics] t=3680 distance blocks=1 max=16"}
+{"kind":"metrics","text":"[metrics] t=3880 distance blocks=1 max=16"}
+{"kind":"metrics","text":"[metrics] t=4080 distance blocks=1 max=16"}
+{"kind":"metrics","text":"[metrics] t=4280 distance blocks=1 max=16"}
+{"kind":"metrics","text":"[metrics] t=4480 distance blocks=1 max=16"}
+{"kind":"metrics","text":"[metrics] t=4680 distance blocks=1 max=16"}
+{"kind":"metrics","text":"[metrics] t=4880 distance blocks=1 max=16"}
+{"kind":"metrics","text":"[metrics] t=5080 distance blocks=4 max=16"}
+{"kind":"metrics","text":"[metrics] t=5180 opportunity offered=[op-1(protect) op-2(return) op-3(build) op-4(find)] chosen=op-1 by=model"}
+{"kind":"metrics","text":"[metrics] t=5180 plan started request=\"fighting the Zombie\" steps=1 id=3"}
+{"kind":"metrics","text":"[metrics] t=5200 opportunity offered=[op-1(protect) op-2(return) op-3(mine) op-4(build) op-5(help) op-6(find)] chosen=op-1 by=model"}
+{"kind":"metrics","text":"[metrics] t=5260 plan ended status=completed request=\"fighting the Zombie\" report=\"completed — fighting the Zombie: 1/1 steps done. Details: attack minecraft:zombie [done) x1 — nothing left to fight\" id=3"}
+{"kind":"metrics","text":"[metrics] t=5260 plan started request=\"fighting the Zombie\" steps=1 id=4"}
+{"kind":"metrics","text":"[metrics] t=5260 plan ended status=failed request=\"fighting the Zombie\" report=\"failed — fighting the Zombie: 0/1 steps done, 1 failed, 1 retries. Details: attack minecraft:zombie [failed) x2 — nothing I am allowed to...\" id=4"}
+{"kind":"metrics","text":"[metrics] t=5280 distance blocks=3 max=22"}
+{"kind":"metrics","text":"[metrics] t=5480 distance blocks=3 max=22"}
+{"kind":"metrics","text":"[metrics] t=5680 distance blocks=3 max=22"}
+{"kind":"metrics","text":"[metrics] t=5880 distance blocks=3 max=22"}
+{"kind":"metrics","text":"[metrics] t=6080 distance blocks=3 max=22"}
+{"kind":"metrics","text":"[metrics] t=6280 distance blocks=3 max=22"}
+{"kind":"metrics","text":"[metrics] t=6480 distance blocks=3 max=22"}
+{"kind":"metrics","text":"[metrics] t=6680 distance blocks=3 max=22"}
+{"kind":"metrics","text":"[metrics] t=6880 distance blocks=3 max=22"}
+{"kind":"metrics","text":"[metrics] t=7080 distance blocks=3 max=22"}
+{"kind":"metrics","text":"[metrics] t=7280 distance blocks=3 max=22"}
+{"kind":"metrics","text":"[metrics] t=7480 distance blocks=3 max=22"}
+{"kind":"metrics","text":"[metrics] t=7660 opportunity offered=[op-1(help) op-2(find)] chosen=op-1 by=model"}
+{"kind":"metrics","text":"[metrics] t=7660 plan started request=\"lighting the dark by you\" steps=1 id=5"}
+{"kind":"metrics","text":"[metrics] t=7680 distance blocks=3 max=22"}
+{"kind":"metrics","text":"[metrics] t=7680 plan ended status=completed request=\"lighting the dark by you\" report=\"completed — lighting the dark by you: 1/1 steps done. Details: light [done) x1 — placed minecraft:torch at -15 -60 -1\" id=5"}
+{"kind":"metrics","text":"[metrics] t=7880 distance blocks=4 max=22"}
+{"kind":"metrics","text":"[metrics] t=8080 distance blocks=4 max=22"}
+{"kind":"metrics","text":"[metrics] t=8280 distance blocks=4 max=22"}
+{"kind":"metrics","text":"[metrics] t=8480 distance blocks=4 max=22"}
+{"kind":"metrics","text":"[metrics] t=8680 distance blocks=4 max=22"}
+{"kind":"metrics","text":"[metrics] t=8880 distance blocks=4 max=22"}
+{"kind":"metrics","text":"[metrics] t=9080 distance blocks=4 max=22"}
+{"kind":"metrics","text":"[metrics] t=9280 distance blocks=4 max=22"}
+{"kind":"metrics","text":"[metrics] t=9480 distance blocks=4 max=22"}
+{"kind":"metrics","text":"[metrics] t=9680 distance blocks=4 max=22"}
+{"kind":"metrics","text":"[metrics] t=9880 distance blocks=4 max=22"}
+{"kind":"metrics","text":"[metrics] t=10080 distance blocks=4 max=22"}
+{"kind":"metrics","text":"[metrics] t=10140 opportunity offered=[op-1(help) op-2(find)] chosen=wait by=fallback_rejected why=\"the choice request failed: HTTP 429\""}
+{"kind":"metrics","text":"[metrics] t=10280 distance blocks=4 max=22"}
+{"kind":"metrics","text":"[metrics] t=10480 distance blocks=4 max=22"}
+{"kind":"metrics","text":"[metrics] t=10580 opportunity offered=[op-1(help) op-2(find)] chosen=wait by=fallback_rejected why=\"the choice request failed: HTTP 429\""}
+{"kind":"metrics","text":"[metrics] t=10620 opportunity offered=[op-1(help) op-2(find)] chosen=wait by=fallback_rejected why=\"the choice request failed: HTTP 429\""}
+{"kind":"metrics","text":"[metrics] t=10680 distance blocks=3 max=22"}
+{"kind":"metrics","text":"[metrics] t=10880 distance blocks=3 max=22"}
+{"kind":"metrics","text":"[metrics] t=11080 distance blocks=3 max=22"}
+{"kind":"metrics","text":"[metrics] t=11280 distance blocks=3 max=22"}
+{"kind":"metrics","text":"[metrics] t=11480 distance blocks=3 max=22"}
+{"kind":"metrics","text":"[metrics] t=11680 distance blocks=3 max=22"}
+{"kind":"metrics","text":"[metrics] t=11840 opportunity offered=[op-1(help) op-2(find)] chosen=op-1 by=model"}
+{"kind":"metrics","text":"[metrics] t=11840 plan started request=\"lighting the dark by you\" steps=1 id=6"}
+{"kind":"metrics","text":"[metrics] t=11880 distance blocks=3 max=22"}
+{"kind":"metrics","text":"[metrics] t=11880 plan ended status=completed request=\"lighting the dark by you\" report=\"completed — lighting the dark by you: 1/1 steps done. Details: light [done) x1 — placed minecraft:torch at -8 -60 6\" id=6"}
+{"kind":"metrics","text":"[metrics] t=12080 distance blocks=4 max=22"}
+{"kind":"metrics","text":"[metrics] t=12280 distance blocks=4 max=22"}
+{"kind":"metrics","text":"[metrics] t=12480 distance blocks=4 max=22"}
+{"kind":"metrics","text":"[metrics] t=12680 distance blocks=4 max=22"}
+{"kind":"metrics","text":"[metrics] t=12880 distance blocks=4 max=22"}
+{"kind":"metrics","text":"[metrics] t=13076 intervention what=\"urgent: bring sandstone\""}
+{"kind":"metrics","text":"[metrics] t=13076 plan started request=\"bring sandstone\" steps=1 id=7"}
+{"kind":"metrics","text":"[metrics] t=13077 answer to=\"urgent: bring sandstone\" ticks=1 how=\"started fetch\""}
+{"kind":"metrics","text":"[metrics] t=13080 distance blocks=4 max=22"}
+{"kind":"metrics","text":"[metrics] t=13080 plan ended status=cancelled request=\"bring sandstone\" report=\"cancelled — bring sandstone: 0/1 steps done, 1 failed. Details: fetch sandstone [failed) x1 — cancelled\" id=7"}
+{"kind":"metrics","text":"[metrics] t=13097 intervention what=\"cancel: owner called me over\""}
+{"kind":"metrics","text":"[metrics] t=13097 intervention what=\"order: follow\" same-moment=true"}
+{"kind":"metrics","text":"[metrics] t=13097 plan started request=\"follow\" steps=1 id=8"}
+{"kind":"metrics","text":"[metrics] t=13098 answer to=\"order: follow\" ticks=1 how=\"started follow\""}
+{"kind":"metrics","text":"[metrics] t=13097 plan ended status=completed request=\"follow\" report=\"completed — follow: 1/1 steps done. Details: follow [done) x1 — following you again\" id=8"}
+{"kind":"metrics","text":"[metrics] t=13280 distance blocks=1 max=22"}
+{"kind":"metrics","text":"[metrics] t=13480 distance blocks=1 max=22"}
+{"kind":"metrics","text":"[metrics] t=13680 distance blocks=1 max=22"}
+{"kind":"metrics","text":"[metrics] t=13880 distance blocks=1 max=22"}
+{"kind":"metrics","text":"[metrics] t=14080 distance blocks=1 max=22"}
+{"kind":"metrics","text":"[metrics] t=14260 opportunity offered=[op-1(find)] chosen=wait by=model_rejected why=\"the model chose WAIT\""}
+{"kind":"metrics","text":"[metrics] t=14280 distance blocks=1 max=22"}
+{"kind":"metrics","text":"[metrics] t=14480 distance blocks=1 max=22"}
+{"kind":"metrics","text":"[metrics] t=14680 distance blocks=1 max=22"}
+{"kind":"metrics","text":"[metrics] t=14880 distance blocks=1 max=22"}
+{"kind":"metrics","text":"[metrics] t=15080 distance blocks=1 max=22"}
+{"kind":"metrics","text":"[metrics] t=15280 distance blocks=1 max=22"}
+{"kind":"metrics","text":"[metrics] t=15480 distance blocks=1 max=22"}
+{"kind":"metrics","text":"[metrics] t=15500 opportunity offered=[op-1(find)] chosen=wait by=model_rejected why=\"the model chose WAIT\""}
+{"kind":"metrics","text":"[metrics] t=15580 preference noted=\"never mine oak_log\""}
+{"kind":"metrics","text":"[metrics] t=15620 preference removed=\"mine (never mine oak_log)\""}
+{"kind":"metrics","text":"[metrics] t=15640 preference removed=\"mine (never mine oak_log)\""}
+{"kind":"metrics","text":"[metrics] t=15660 opportunity offered=[op-1(find)] chosen=wait by=model_rejected why=\"the model chose WAIT\""}
+{"kind":"metrics","text":"[metrics] t=15680 distance blocks=12 max=22"}
+{"kind":"metrics","text":"[metrics] t=15680 preference removed=\"mine (never mine oak_log)\""}
+{"kind":"metrics","text":"[metrics] t=15680 opportunity offered=[op-1(return) op-2(build) op-3(find)] chosen=op-1 by=model"}
+{"kind":"metrics","text":"[metrics] t=15680 plan started request=\"coming back to you\" steps=1 id=9"}
+{"kind":"metrics","text":"[metrics] t=15720 plan ended status=completed request=\"coming back to you\" report=\"completed — coming back to you: 1/1 steps done. Details: walk-to [done) x1 — arrived at 12 -60 0\" id=9"}
+{"kind":"metrics","text":"[metrics] t=15740 preference removed=\"mine (never mine oak_log)\""}
+{"kind":"metrics","text":"[metrics] t=15880 distance blocks=1 max=22"}
+{"kind":"metrics","text":"[metrics] t=16080 distance blocks=1 max=22"}
+{"kind":"metrics","text":"[metrics] t=16280 distance blocks=1 max=22"}
+{"kind":"metrics","text":"[metrics] t=16480 distance blocks=1 max=22"}
+{"kind":"metrics","text":"[metrics] t=16680 distance blocks=1 max=22"}
+{"kind":"metrics","text":"[metrics] t=16880 distance blocks=1 max=22"}
+{"kind":"metrics","text":"[metrics] t=17080 distance blocks=1 max=22"}
+{"kind":"metrics","text":"[metrics] t=17280 distance blocks=1 max=22"}
+{"kind":"metrics","text":"[metrics] t=17480 distance blocks=1 max=22"}
+{"kind":"metrics","text":"[metrics] t=17680 distance blocks=1 max=22"}
+{"kind":"metrics","text":"[metrics] t=17880 distance blocks=1 max=22"}
+{"kind":"metrics","text":"[metrics] t=18080 distance blocks=1 max=22"}
+{"kind":"metrics","text":"[metrics] t=18100 preference removed=\"mine (never mine oak_log)\""}
+{"kind":"metrics","text":"[metrics] t=18120 opportunity offered=[op-1(build) op-2(find)] chosen=op-1 by=model"}
+{"kind":"metrics","text":"[metrics] t=18120 plan started request=\"building a cairn of cobblestone here\" steps=3 id=10"}
+{"kind":"metrics","text":"[metrics] t=18120 plan ended status=completed request=\"building a cairn of cobblestone here\" report=\"completed — building a cairn of cobblestone here: 3/3 steps done. Details: place minecraft:cobblestone [done) x1 — placed minecraft:cobbl...\" id=10"}
+{"kind":"metrics","text":"[metrics] t=18280 distance blocks=1 max=22"}
+{"kind":"metrics","text":"[metrics] t=18480 distance blocks=1 max=22"}
+{"kind":"metrics","text":"[metrics] t=18680 distance blocks=1 max=22"}
+{"kind":"metrics","text":"[metrics] t=18880 distance blocks=1 max=22"}
+{"kind":"metrics","text":"[metrics] t=19060 preference removed=\"mine (never mine oak_log)\""}
+{"kind":"metrics","text":"[metrics] t=19080 distance blocks=60 max=60 past-limit=true"}
+{"kind":"metrics","text":"[metrics] t=19260 gap end length=180 peak=60 limit=24"}
+{"kind":"metrics","text":"[metrics] t=19280 distance blocks=16 max=60"}
+{"kind":"metrics","text":"[metrics] t=19360 gap end length=20 peak=25 limit=24"}
+{"kind":"metrics","text":"[metrics] t=19360 intervention what=\"order: follow\""}
+{"kind":"metrics","text":"[metrics] t=19360 plan started request=\"follow\" steps=1 id=11"}
+{"kind":"metrics","text":"[metrics] t=19361 answer to=\"order: follow\" ticks=1 how=\"started follow\""}
+{"kind":"metrics","text":"[metrics] t=19360 plan ended status=completed request=\"follow\" report=\"completed — follow: 1/1 steps done. Details: follow [done) x1 — following you again\" id=11"}
+{"kind":"metrics","text":"[metrics] t=19480 distance blocks=2 max=60"}
+{"kind":"metrics","text":"[metrics] t=19680 distance blocks=2 max=60"}
+{"kind":"metrics","text":"[metrics] t=19880 distance blocks=2 max=60"}
+{"kind":"metrics","text":"[metrics] t=20080 distance blocks=2 max=60"}
+{"kind":"metrics","text":"[metrics] t=20280 distance blocks=2 max=60"}
+{"kind":"metrics","text":"[metrics] t=20480 distance blocks=2 max=60"}
+{"kind":"metrics","text":"[metrics] t=20560 opportunity offered=[op-1(build) op-2(find)] chosen=wait by=model_rejected why=\"the model chose WAIT\""}
+{"kind":"metrics","text":"[metrics] t=20680 distance blocks=2 max=60"}
+{"kind":"metrics","text":"[metrics] t=20880 distance blocks=2 max=60"}
+{"kind":"metrics","text":"[metrics] t=21080 distance blocks=2 max=60"}
+{"kind":"metrics","text":"[metrics] t=21280 distance blocks=2 max=60"}
+{"kind":"metrics","text":"[metrics] t=21480 distance blocks=2 max=60"}
+{"kind":"metrics","text":"[metrics] t=21680 distance blocks=2 max=60"}
+{"kind":"metrics","text":"[metrics] t=21780 opportunity offered=[op-1(build) op-2(find)] chosen=wait by=model_rejected why=\"the model chose WAIT\""}
+{"kind":"metrics","text":"[metrics] t=21880 distance blocks=2 max=60"}
+{"kind":"metrics","text":"[metrics] t=22080 distance blocks=2 max=60"}
+{"kind":"metrics","text":"[metrics] t=22280 distance blocks=2 max=60"}
+{"kind":"metrics","text":"[metrics] t=22480 distance blocks=2 max=60"}
+{"kind":"metrics","text":"[metrics] t=22680 distance blocks=2 max=60"}
+{"kind":"metrics","text":"[metrics] t=22880 distance blocks=2 max=60"}
+{"kind":"metrics","text":"[metrics] t=23020 opportunity offered=[op-1(build) op-2(find)] chosen=wait by=model_rejected why=\"the model chose WAIT\""}
+{"kind":"metrics","text":"[metrics] t=23080 distance blocks=2 max=60"}
+{"kind":"metrics","text":"[metrics] t=23280 distance blocks=2 max=60"}
+{"kind":"metrics","text":"[metrics] t=23480 distance blocks=2 max=60"}
+{"kind":"metrics","text":"[metrics] t=23680 distance blocks=2 max=60"}
+{"kind":"metrics","text":"[metrics] t=23880 distance blocks=54 max=60 past-limit=true"}
+{"kind":"metrics","text":"[metrics] t=24020 preference removed=\"mine (never mine oak_log)\""}
+{"kind":"metrics","text":"[metrics] t=24040 gap end length=160 peak=54 limit=24"}
+{"kind":"metrics","text":"[metrics] t=24060 opportunity offered=[op-1(return) op-2(mine) op-3(build) op-4(find)] chosen=op-1 by=model"}
+{"kind":"metrics","text":"[metrics] t=24060 plan started request=\"coming back to you\" steps=1 id=12"}
+{"kind":"encounter","tick":5124,"mob":"Zombie","id":"eff2649a-5353-48fe-9652-d082ca70e29e","distance":2.5,"fixture":true,"on_owner":true,"on_cobbie":false}
+{"kind":"hurt","tick":5155,"amount":3.0,"after":17.0,"attacker":"Zombie","attacker_distance":1.2424354086019385}
+{"kind":"hurt","tick":5165,"amount":3.0,"after":14.0,"attacker":"Zombie","attacker_distance":1.177969593461292}
+{"kind":"hurt","tick":5185,"amount":3.0,"after":11.0,"attacker":"Zombie","attacker_distance":1.2517134641718608}
+{"kind":"hurt","tick":5205,"amount":3.0,"after":8.0,"attacker":"Zombie","attacker_distance":1.252197081574308}
+{"kind":"hurt","tick":5225,"amount":3.0,"after":5.0,"attacker":"Zombie","attacker_distance":1.3660029172668797}
+{"kind":"hurt","tick":7593,"amount":0.0,"after":5.0,"attacker":"fixture rescue","attacker_distance":-1.0}
+{"kind":"reaction","tick":5137,"mob":"Zombie","id":"eff2649a-5353-48fe-9652-d082ca70e29e","distance":2.5}
+{"kind":"strike","tick":5240,"mob":"Zombie","id":"eff2649a-5353-48fe-9652-d082ca70e29e","damage":5.9040003,"distance":4.1216727061366765,"his_target":true}
+{"kind":"strike","tick":5252,"mob":"Zombie","id":"eff2649a-5353-48fe-9652-d082ca70e29e","damage":5.9040003,"distance":3.6361243044886455,"his_target":true}
+{"kind":"strike","tick":5268,"mob":"Zombie","id":"eff2649a-5353-48fe-9652-d082ca70e29e","damage":5.9040003,"distance":3.3566773077085874,"his_target":true}
+{"kind":"warning","tick":5127,"line":"a zombie behind you"}
+{"kind":"hut","text":"ownerInside=3203 hisInside=0 closest=3"}

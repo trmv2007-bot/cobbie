@@ -9470,9 +9470,12 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		if (level() instanceof ServerLevel sl && !sl.getWorldBorder().isWithinBounds(pos)) {
 			return "that is outside the world border";
 		}
-		if (this.blockPosition().distSqr(pos) > reachSquared()) {
-			return null; // caller walks him closer first; reach is not a refusal
-		}
+		// Reach is not a refusal — the caller walks him closer — but it is also not a reason to skip the
+		// questions that do not depend on reach. This early return used to sit here and answer "yes" to
+		// every occupied square further than arm's length: the 0.125.0 night day offered three torches
+		// on grass blocks eight blocks out, walked to each, and refused each as "minecraft:grass_block
+		// now, where i was going to build". Occupancy and support are facts about the square, not about
+		// the distance to it.
 		if (this.blockPosition().equals(pos) || this.blockPosition().equals(pos.above())) {
 			return "I would be standing there";
 		}

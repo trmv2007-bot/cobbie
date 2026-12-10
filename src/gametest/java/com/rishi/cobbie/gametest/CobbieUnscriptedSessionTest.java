@@ -242,13 +242,14 @@ public final class CobbieUnscriptedSessionTest implements FabricClientGameTest {
     // ==================================================================
 
     private static void setup(TestServerContext server, CobbieEntity cobbie) {
-        CobbieTestSupport.command(server, "gamerule advanceTime false");
-        CobbieTestSupport.command(server, "gamerule doMobSpawning false");
-        CobbieTestSupport.command(server, "gamerule doFireTick false");
-        CobbieTestSupport.command(server, "gamerule randomTickSpeed 0");
-        CobbieTestSupport.command(server, "gamerule keepInventory true");
+        CobbieTestSupport.command(server, "gamerule advance_time false");
+        CobbieTestSupport.command(server, "gamerule spawn_monsters false");
+        CobbieTestSupport.command(server, "gamerule spawn_mobs false");
+        CobbieTestSupport.command(server, "gamerule fire_spread_radius_around_player 0");
+        CobbieTestSupport.command(server, "gamerule random_tick_speed 0");
+        CobbieTestSupport.command(server, "gamerule keep_inventory true");
         // The owner has to keep the health he loses: a few hearts that heal in a minute is not the scene.
-        CobbieTestSupport.command(server, "gamerule naturalRegeneration false");
+        CobbieTestSupport.command(server, "gamerule natural_health_regeneration false");
         CobbieTestSupport.command(server, "time set noon");
         CobbieTestSupport.command(server, "weather clear");
         for (String permit : List.of("mining", "building", "collection", "exploration", "combat",
