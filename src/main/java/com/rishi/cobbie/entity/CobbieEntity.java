@@ -745,6 +745,7 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 
 	public void setOwner(UUID uuid) {
 		this.ownerUuid = uuid;
+		CompanionLink.link(this);
 	}
 
 	public UUID getOwner() {
@@ -773,6 +774,9 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		// second line for the same instruction would count code paths instead of times the owner spoke.
 		if (!this.following) Metrics.intervention("follow", this.tickCount);
 		this.following = true;
+		// The server tick has to know him before he next ticks: a body far enough away to be inert
+		// cannot report itself, and "come here" is exactly a companion who is not ticking yet.
+		if (level() != null && !level().isClientSide()) CrossDimensionFollow.remember(this);
 	}
 
 	/** "Stay" — stop trailing, stay exactly where he is. */
@@ -2661,6 +2665,10 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	@Override
 	public void remove(Entity.RemovalReason reason) {
 		interrupt();
+		CompanionLink.unlink(this);
+		// Dying, being discarded, or changing dimension: release whatever chunk the server tick was
+		// holding for him and forget where he was, so nothing outlives the body.
+		CrossDimensionFollow.forget(getUUID(), level() == null ? null : level().getServer());
 		super.remove(reason);
 	}
 
@@ -10807,6 +10815,8 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		Optional<Long> least = in.getLong("CobbieOwnerLeast");
 		if (most.isPresent() && least.isPresent()) {
 			ownerUuid = new UUID(most.get(), least.get());
+			// Read off disk is the first time after a restart that anyone knows who his owner is.
+			CompanionLink.link(this);
 		}
 
 		try {

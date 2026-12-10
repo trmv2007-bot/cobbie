@@ -81,6 +81,8 @@ public class Cobbie implements ModInitializer {
 		ServerLifecycleEvents.SERVER_STOPPED.register(server -> {
 			THORNS_BEFORE.clear();
 			com.rishi.cobbie.lifecycle.RespawnController.stopSession(server);
+			// A ticket that outlives the server is a chunk that never unloads in the next session.
+			com.rishi.cobbie.entity.CrossDimensionFollow.releaseAll(server);
 		});
 		net.fabricmc.fabric.api.event.lifecycle.v1.ServerEntityEvents.ENTITY_LOAD.register(
 				com.rishi.cobbie.lifecycle.RespawnController::onEntityLoad);

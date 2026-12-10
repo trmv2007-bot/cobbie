@@ -127,6 +127,7 @@ public final class CobbieGameTests implements FabricClientGameTest {
             new CobbieFollowProbeTest(),
             new CobbieUnseenTest(),
             new CobbieSeparationTest(),
+            new CobbieFarCompanionTest(),
             new CobbiePresenceTest(),
             new CobbieAlreadyDoneTest(),
             new CobbieUnsatTest(),
@@ -149,7 +150,8 @@ public final class CobbieGameTests implements FabricClientGameTest {
             new CobbieStuckTest(),
             new CobbiePermissionTest(),
             new CobbieBornFailingTest(),
-            new CobbieMetricsGateTest());
+            new CobbieMetricsGateTest(),
+            new CobbiePortalTest());
 
     @Override
     public void runTest(ClientGameTestContext context) {

@@ -111,7 +111,7 @@ public final class CobbieCommands {
 		}
 		CobbieEntity cobbie = CobbieBrain.companionOf(player);
 		if (cobbie == null) {
-			reply(ctx, "§cNo companion nearby that you may command. Use /spawncobbie.");
+			reply(ctx, "§cNo companion that you may command. Use /spawncobbie.");
 		}
 		return cobbie;
 	}

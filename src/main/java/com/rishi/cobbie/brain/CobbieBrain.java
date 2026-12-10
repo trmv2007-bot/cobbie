@@ -959,8 +959,11 @@ public final class CobbieBrain {
 	}
 
 	private static boolean ownsNearby(ServerPlayer speaker) {
-		return !speaker.level().getEntitiesOfClass(CobbieEntity.class, nearbyBox(speaker.blockPosition()),
-				e -> e.isOwner(speaker)).isEmpty();
+		// Ownership is a fact about him, not about the box the owner happens to be standing in: a
+		// companion five hundred blocks away still belongs to the person talking to him.
+		return com.rishi.cobbie.entity.CompanionLink.has(speaker.getUUID())
+				|| !speaker.level().getEntitiesOfClass(CobbieEntity.class, nearbyBox(speaker.blockPosition()),
+						e -> e.isOwner(speaker)).isEmpty();
 	}
 
 	private static AABB nearbyBox(BlockPos at) {
@@ -971,7 +974,6 @@ public final class CobbieBrain {
 	public static CobbieEntity companionOf(ServerPlayer speaker) {
 		List<CobbieEntity> around = speaker.level().getEntitiesOfClass(CobbieEntity.class,
 				nearbyBox(speaker.blockPosition()), e -> !e.isRemoved());
-		if (around.isEmpty()) return null;
 
 		CobbieEntity mine = null;
 		CobbieEntity stray = null;
@@ -990,9 +992,25 @@ public final class CobbieBrain {
 			}
 		}
 		if (mine != null) return mine;
+		// A companion outside this box is not a companion who does not exist. He is found by the owner
+		// recorded on him, in any dimension, and if his chunk went away he is loaded again rather than
+		// answered for with a spawn hint.
+		MinecraftServer server = speaker.level().getServer();
+		if (server != null) {
+			com.rishi.cobbie.entity.CobbieEntity linked =
+					com.rishi.cobbie.entity.CompanionLink.findLoaded(server, speaker.getUUID());
+			if (linked != null) return linked;
+			java.util.UUID recorded = com.rishi.cobbie.entity.CompanionLink.companionOf(speaker.getUUID());
+			if (recorded != null) {
+				com.rishi.cobbie.entity.CobbieEntity woken =
+						com.rishi.cobbie.entity.CrossDimensionFollow.wake(server, recorded);
+				if (woken != null && woken.isOwner(speaker)) return woken;
+			}
+		}
 		if (stray != null) return stray;
 		// Someone else's companion: only the allow-list can reach it, never a random player.
-		return CobbieConfig.isAllowedPlayer(speaker.getGameProfile().name()) ? around.get(0) : null;
+		return !around.isEmpty() && CobbieConfig.isAllowedPlayer(speaker.getGameProfile().name())
+				? around.get(0) : null;
 	}
 
 	private static Component cobbieSays(String text) {

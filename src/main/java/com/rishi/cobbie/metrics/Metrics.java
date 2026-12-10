@@ -588,6 +588,13 @@ public final class Metrics {
         }
     }
 
+    /** How many distance samples the recorder took: zero means his tick was not running to take one. */
+    public static int distanceSamples() {
+        synchronized (LOCK) {
+            return distanceSamples;
+        }
+    }
+
     public static int fromModel() {
         synchronized (LOCK) {
             return fromModel;
