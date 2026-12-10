@@ -51,7 +51,11 @@ public final class ConnectionTest {
 					new Report(Outcome.SERVER_ERROR, "no AI client yet — press Save, then Test again", 0, 0));
 		}
 		long start = System.nanoTime();
-		return client.completeOnce(PROBE_SYSTEM, PROBE_USER).handle((result, thrown) -> {
+		// Prose, not the action contract's JSON shape. A one-word probe through completeOnce asks for
+		// response_format json_object, and a hosted provider that requires the word "json" in the prompt
+		// for that mode answers 400 — a healthy brain reported as broken (measured against the KeyPool
+		// gateway on DeepSeek, 2026-12-08). The probe tests whether the endpoint answers, not a shape.
+		return client.completeProse(PROBE_SYSTEM, PROBE_USER).handle((result, thrown) -> {
 			long millis = (System.nanoTime() - start) / 1_000_000L;
 			LlmClient.Result r = thrown != null
 					? LlmClient.Result.failure(thrown.getClass().getSimpleName() + ": " + thrown.getMessage())
