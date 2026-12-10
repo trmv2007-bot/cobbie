@@ -16,7 +16,7 @@ placed fixture zombie, and the page says so in every table.
 The run: **2026-12-10 14:31–15:04 IST (33 minutes)**, `CobbieNightSessionTest` on master `7972d501`
 (0.125.0) merged into this branch, one 24,000-tick night, the shipped brain through the local KeyPool
 gateway. The journal is [`metrics/autonomy-night-0.126.0.jsonl`](autonomy-night-0.126.0.jsonl), one event
-per line. The 24,000-tick night that found the placement bug ran on 0.125.0 before the fix; this page's
+per line. The 24,000-tick night that found the placement bug ran on the 0.124.0 branch before the fix; this page's
 numbers are a second full night, on the branch that carries the fix, and it completed all four lighting
 plans.
 

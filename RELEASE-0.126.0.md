@@ -56,7 +56,7 @@ fixture zombie. The bed was the game's own path: `sleeping=true, sleepTimer=0`, 
 - **A human owner.** The owner is a scripted fixture: teleports and chat lines in a flat world. A
   scripted owner is not Rishi playing.
 - **A pre-fix measurement on this page.** The 24,000-tick night that found the placement bug ran on
-  0.125.0 before the fix; the page's numbers come from a second full night on the branch that carries
+  the 0.124.0 branch before the fix; the page's numbers come from a second full night on the branch that carries
   it, and `CobbiePresenceTest` asserts the occupied square eight blocks out (`canPlace(torch)=false`).
 - **A natural encounter.** The spawner produced no hostile within forty blocks of the owner, so this
   page measures the defence and the support, not a spawn rate; the one hostile was placed and is marked.
