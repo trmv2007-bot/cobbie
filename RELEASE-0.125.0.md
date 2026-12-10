@@ -1,6 +1,6 @@
-# Cobbie 0.126.0 — the elytra
+# Cobbie 0.125.0 — the elytra
 
-Artifact: `cobbie-0.126.0.jar`.
+Artifact: `cobbie-0.125.0.jar`.
 
 `docs/PLAYER-CAPABILITIES.md` carried two `no` rows for elytra flight with a reason that was a memory:
 "`isFallFlying` is player state and there is no glide physics for a mob". The jar does not say that.
