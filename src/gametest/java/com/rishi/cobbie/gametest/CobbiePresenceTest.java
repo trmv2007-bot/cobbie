@@ -81,15 +81,45 @@ public final class CobbiePresenceTest implements FabricClientGameTest {
             CobbieTestSupport.command(server, "cobbie stay");
             CobbieTestSupport.permit(server, "building", true);
             CobbieTestSupport.permit(server, "combat", false);
-            CobbieTestSupport.command(server, "gamerule advanceTime false");
+            CobbieTestSupport.command(server, "gamerule advance_time false");
             // Night is the scene, not the supplier: a natural spawn would be a second hostile walking
             // into a warning count that is meant to be one.
-            CobbieTestSupport.command(server, "gamerule doMobSpawning false");
+            CobbieTestSupport.command(server, "gamerule spawn_monsters false");
+            CobbieTestSupport.command(server, "gamerule spawn_mobs false");
             CobbieTestSupport.command(server, "time set midnight");
 
             warningAboutWhatTheOwnerCannotSee(server);
             lightingWhatIsDark(server);
+            aSolidSquareBeyondReachIsNotFreeToBuildOn(server);
         }
+    }
+
+    /**
+     * The reach shortcut is not a licence to skip the facts that do not depend on reach.
+     *
+     * <p>0.125.0's night day offered three torches on grass blocks a few blocks out, walked to each,
+     * and failed each with "minecraft:grass_block now, where i was going to build": the companion was
+     * beyond arm's length when the assessor asked, and {@code placementRefusal} answered "yes" because
+     * reach is not a refusal. A square being occupied has nothing to do with how far it is.
+     */
+    private static void aSolidSquareBeyondReachIsNotFreeToBuildOn(TestServerContext server) {
+        String line = server.computeOnServer(s -> {
+            CobbieEntity cobbie = CobbieTestSupport.cobbie(s).orElseThrow();
+            BlockPos far = cobbie.blockPosition().offset(8, -1, 0);
+            var state = s.overworld().getBlockState(far);
+            return "eight blocks out at " + far.toShortString() + " is " + state
+                    + "; canPlace(torch)=" + cobbie.canPlace("minecraft:torch", far);
+        });
+        boolean free = server.computeOnServer(s -> {
+            CobbieEntity cobbie = CobbieTestSupport.cobbie(s).orElseThrow();
+            BlockPos far = cobbie.blockPosition().offset(8, -1, 0);
+            return !s.overworld().getBlockState(far).isAir() && cobbie.canPlace("minecraft:torch", far);
+        });
+        if (free) {
+            throw new AssertionError("an occupied square eight blocks away was reported free to build on,"
+                    + " which is the offer that walks him over and then refuses: " + line);
+        }
+        System.out.println("[presence] beyond reach: " + line);
     }
 
     // ------------------------------------------------------------------

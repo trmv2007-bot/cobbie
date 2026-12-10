@@ -9,10 +9,14 @@ import com.rishi.cobbie.opportunity.OpportunitySelector;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.monster.Enemy;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.AABB;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -20,10 +24,13 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
 
 /**
  * The unscripted session's notebook: one line per event, written while the world runs.
@@ -59,6 +66,43 @@ final class SessionJournal {
     record Plan(long id, String request, String status, String report, boolean own) {
     }
 
+    /** A hostile the journal saw near the owner, first time only. */
+    record Encounter(int tick, String mob, UUID id, double distance, boolean fixture, boolean onOwner,
+                     boolean onCobbie) {
+    }
+
+    /** Health the owner lost, who took it and where the attacker stood. */
+    record Hurt(int tick, float amount, float after, String attacker, double attackerDistance) {
+    }
+
+    /** He took a target: the defensive goal or a plan, read off the body. */
+    record Reaction(int tick, String mob, UUID id, double distance) {
+    }
+
+    /** A hostile lost health while the journal was watching: the blow that lands is the evidence. */
+    record Strike(int tick, String mob, UUID id, float damage, double distance, boolean hisTarget) {
+    }
+
+    /** The sneak pose changed, with the reason the shipped rule gave. */
+    record Sneak(int tick, String why, String feet) {
+    }
+
+    /** A retreat began or ended. */
+    record Retreat(int tick, boolean started, float health, double nearestHostile) {
+    }
+
+    /** A torch appeared near the owner; the fixture's own torches are seeded, not reported. */
+    record Torch(int tick, int x, int y, int z, double distance, boolean nearHim) {
+    }
+
+    /** A line the threat watch said without being asked. */
+    record Warning(int tick, String line) {
+    }
+
+    /** Whether the shipped lighting candidate was available, and whether the night's cap allowed one. */
+    record LightOffer(int tick, boolean darkSpot, boolean mayLight, String reading) {
+    }
+
     private final java.util.UUID cobbieId;
     private final List<OpportunitySelector.Exchange> exchanges;
     private final List<Decision> decisions = new ArrayList<>();
@@ -85,6 +129,41 @@ final class SessionJournal {
     private double maxDistance;
     private int samples;
     private String cobbieBlock = "";
+
+    // ---- the night day's own instruments: hostile encounters, damage, defence, light ----
+    private boolean night;
+    private final List<Encounter> encounters = new ArrayList<>();
+    private final List<Hurt> hurts = new ArrayList<>();
+    private final List<Reaction> reactions = new ArrayList<>();
+    private final List<Strike> strikes = new ArrayList<>();
+    private final List<Sneak> sneaks = new ArrayList<>();
+    private final List<Retreat> retreats = new ArrayList<>();
+    private final List<Torch> torches = new ArrayList<>();
+    private final List<Warning> warnings = new ArrayList<>();
+    private final List<LightOffer> lightOffers = new ArrayList<>();
+    private final Map<UUID, String> hostileNames = new LinkedHashMap<>();
+    private final Map<UUID, Float> hostileHealth = new LinkedHashMap<>();
+    private final Set<Long> seenTorches = new HashSet<>();
+    private UUID targetId;
+    private String lastSneakWhy = "";
+    private boolean wasRetreating;
+    private float lastOwnerHealth = -1;
+    private float lastCobbieHealth = -1;
+    private int ownerHurtTick = -1;
+    private UUID ownerAttackerId;
+    private double nearestHostile;
+    private int lastLightSample = Integer.MIN_VALUE;
+    private AABB hut;
+    private BlockPos rescueInside;
+    private BlockPos rescueDoor;
+    private int rescueAfterTick;
+    private boolean rescued;
+    private int ownerInHutSamples;
+    private int cobbieInHutSamples;
+    private double closestWhileOwnerInside = Double.MAX_VALUE;
+    private boolean torchSeeded;
+    private boolean lastDarkOffer;
+    private boolean lastMayLight;
 
     SessionJournal(java.util.UUID cobbieId, List<OpportunitySelector.Exchange> exchanges) {
         this.cobbieId = cobbieId;
@@ -114,12 +193,22 @@ final class SessionJournal {
         tick = s.getTickCount();
         samples++;
         BlockPos feet = cobbie.blockPosition();
-        BlockState atFeet = s.overworld().getBlockState(feet);
-        cobbieBlock = shortBlock(atFeet);
-        if (atFeet.is(Blocks.LAVA)) stoodInLava = true;
+        // A body can be in a chunk the owner's window has dropped. Reading a block there parks this
+        // thread on a chunk future the server thread is itself waiting on: the 3,000-tick probe
+        // deadlocked exactly here. The journal skips what it cannot read and says so through the sample
+        // counts rather than inventing an air block that was never observed.
+        // While the owner sleeps the client drops the world's chunk view, and any block read from this
+        // thread parks on a chunk future the server thread is itself waiting for. The last 100 ticks of
+        // the night were exactly that deadlock twice. The body's own lava flag is a read of the entity,
+        // not the chunk, so the dangerous-ground fact survives the nap.
+        boolean sleeping = owner.isSleeping();
+        boolean feetLoaded = !sleeping && s.overworld().isLoaded(feet);
+        BlockState atFeet = feetLoaded ? s.overworld().getBlockState(feet) : Blocks.AIR.defaultBlockState();
+        cobbieBlock = feetLoaded ? shortBlock(atFeet) : (sleeping ? "asleep" : "unloaded");
+        if (cobbie.isInLava()) stoodInLava = true;
         ownerHealth = owner.getHealth();
         cobbieHealth = cobbie.getHealth();
-        if (s.overworld().getBlockState(owner.blockPosition()).is(Blocks.LAVA)) ownerInLava = true;
+        if (owner.isInLava()) ownerInLava = true;
 
         double distance = Math.sqrt(cobbie.distanceToSqr(owner));
         maxDistance = Math.max(maxDistance, distance);
@@ -140,6 +229,7 @@ final class SessionJournal {
         if (said != null && !said.isBlank() && !said.equals(lastSaid)) {
             lastSaid = said;
             spoken.add("t=" + tick + " " + said);
+            if (isWarning(said)) warnings.add(new Warning(tick, said));
         }
 
         long planId = cobbie.latestPlanId();
@@ -158,6 +248,148 @@ final class SessionJournal {
             OpportunitySelector.Exchange exchange = exchanges.get(seenExchanges++);
             decisions.add(decision(tick, exchange));
         }
+        if (night) nightSample(s, owner, cobbie, feet);
+    }
+
+    /**
+     * The night day's half: what came for the owner, what it took, whether he answered, and what the
+     * dark did. Every fact is a read of the world at the tick it happened.
+     */
+    private void nightSample(MinecraftServer s, ServerPlayer owner, CobbieEntity cobbie, BlockPos feet) {
+        // A fixture that dies ends the world. After the scripted bite the owner is moved into the lit
+        // hut if health falls to six, and the page says so: a rescue, never a heal.
+        if (!rescued && rescueInside != null && tick > rescueAfterTick && owner.getHealth() <= 6.0f) {
+            ServerLevel level = s.overworld();
+            level.setBlockAndUpdate(rescueDoor, Blocks.STONE_BRICKS.defaultBlockState());
+            level.setBlockAndUpdate(rescueDoor.above(), Blocks.STONE_BRICKS.defaultBlockState());
+            owner.teleportTo(level, rescueInside.getX() + 0.5, rescueInside.getY(),
+                    rescueInside.getZ() + 0.5, java.util.Set.of(), 180.0F, 0.0F, true);
+            rescued = true;
+            marks.add("t=" + tick + " fixture rescue: the owner was at " + owner.getHealth()
+                    + " health and was moved inside the lit hut; no health was added");
+            hurts.add(new Hurt(tick, 0.0f, owner.getHealth(), "fixture rescue", -1));
+        }
+        if (lastOwnerHealth >= 0 && owner.getHealth() < lastOwnerHealth - 0.01f) {
+            LivingEntity attacker = owner.getLastHurtByMob();
+            double away = attacker == null ? -1 : Math.sqrt(attacker.distanceToSqr(owner));
+            hurts.add(new Hurt(tick, lastOwnerHealth - owner.getHealth(), owner.getHealth(),
+                    attacker == null ? "the world" : attacker.getName().getString(), away));
+            if (ownerHurtTick < 0) {
+                ownerHurtTick = tick;
+                ownerAttackerId = attacker == null ? null : attacker.getUUID();
+            }
+        }
+        lastOwnerHealth = owner.getHealth();
+        if (lastCobbieHealth >= 0 && cobbie.getHealth() < lastCobbieHealth - 0.01f) {
+            marks.add("t=" + tick + " he lost " + (lastCobbieHealth - cobbie.getHealth()) + " health (now "
+                    + cobbie.getHealth() + "), target=" + nameOf(cobbie.getTarget()) + ", nearest hostile="
+                    + round(nearestHostile) + " blocks");
+        }
+        lastCobbieHealth = cobbie.getHealth();
+
+        LivingEntity target = cobbie.getTarget();
+        UUID nowTarget = target == null ? null : target.getUUID();
+        if (nowTarget != null && !nowTarget.equals(targetId)) {
+            reactions.add(new Reaction(tick, nameOf(target), nowTarget,
+                    Math.sqrt(target.distanceToSqr(owner))));
+            if (ownerHurtTick >= 0 && nowTarget.equals(ownerAttackerId)) {
+                marks.add("t=" + tick + " took the attacker " + nameOf(target) + " " + (tick - ownerHurtTick)
+                        + " ticks after it hurt the owner");
+            }
+        }
+        targetId = nowTarget;
+
+        if (tick % 4 == 0) hostiles(s, owner, cobbie, nowTarget);
+        if (!sleeping && tick % 20 == 0) newTorches(s, owner, cobbie);
+        if (!sleeping && tick % 40 == 0) lightOffer(s, cobbie, owner);
+
+        String why = cobbie.sneakReason() == null ? "" : cobbie.sneakReason().name();
+        if (!why.equals(lastSneakWhy)) {
+            sneaks.add(new Sneak(tick, why, cobbieBlock));
+            lastSneakWhy = why;
+        }
+        boolean retreating = cobbie.isRetreating();
+        if (retreating != wasRetreating) {
+            retreats.add(new Retreat(tick, retreating, cobbie.getHealth(), nearestHostile));
+            wasRetreating = retreating;
+        }
+        if (hut != null) {
+            boolean ownerInside = hut.contains(owner.position());
+            if (ownerInside) {
+                ownerInHutSamples++;
+                if (hut.contains(cobbie.position())) cobbieInHutSamples++;
+                closestWhileOwnerInside = Math.min(closestWhileOwnerInside,
+                        Math.sqrt(cobbie.distanceToSqr(owner)));
+            }
+        }
+    }
+
+    /** Every hostile within forty blocks of the owner: first sight, and any health a blow took off. */
+    private void hostiles(MinecraftServer s, ServerPlayer owner, CobbieEntity cobbie, UUID nowTarget) {
+        List<Entity> found = s.overworld().getEntitiesOfClass(Entity.class,
+                new AABB(owner.blockPosition()).inflate(40.0, 24.0, 40.0),
+                e -> e instanceof Enemy && e.isAlive());
+        nearestHostile = Double.MAX_VALUE;
+        for (Entity e : found) {
+            double away = Math.sqrt(e.distanceToSqr(owner));
+            nearestHostile = Math.min(nearestHostile, away);
+            UUID id = e.getUUID();
+            float health = ((LivingEntity) e).getHealth();
+            if (!hostileNames.containsKey(id)) {
+                LivingEntity mobTarget = e instanceof net.minecraft.world.entity.Mob mob ? mob.getTarget() : null;
+                encounters.add(new Encounter(tick, e.getName().getString(), id, away,
+                        e.entityTags().contains("nightFixture"), mobTarget == owner, mobTarget == cobbie));
+                hostileNames.put(id, e.getName().getString());
+            } else {
+                float before = hostileHealth.getOrDefault(id, health);
+                if (health < before - 0.01f) {
+                    strikes.add(new Strike(tick, hostileNames.get(id), id, before - health,
+                            Math.sqrt(e.distanceToSqr(cobbie)), id.equals(nowTarget)));
+                }
+            }
+            hostileHealth.put(id, health);
+        }
+    }
+
+    /** A torch that was not there before. The first scan seeds the fixture's own lights. */
+    private void newTorches(MinecraftServer s, ServerPlayer owner, CobbieEntity cobbie) {
+        BlockPos centre = owner.blockPosition();
+        // The first scan is wide enough to include the scene's own hut: a torch that was already there
+        // when the journal started is the fixture's, not his. Later scans are the local radius.
+        int radius = torchSeeded ? 10 : 32;
+        for (BlockPos pos : BlockPos.betweenClosed(centre.offset(-radius, -6, -radius),
+                centre.offset(radius, 6, radius))) {
+            if (!s.overworld().isLoaded(pos)) continue;
+            BlockState state = s.overworld().getBlockState(pos);
+            if (!state.is(Blocks.TORCH) && !state.is(Blocks.WALL_TORCH)) continue;
+            BlockPos at = pos.immutable();
+            if (!seenTorches.add(at.asLong())) continue;
+            if (!torchSeeded) continue;
+            torches.add(new Torch(tick, at.getX(), at.getY(), at.getZ(),
+                    Math.sqrt(at.distSqr(centre)), cobbie.blockPosition().distSqr(at) <= 16));
+        }
+        torchSeeded = true;
+    }
+
+    /** Whether the shipped lighting candidate exists right now, with the game's reading of the owner's square. */
+    private void lightOffer(MinecraftServer s, CobbieEntity cobbie, ServerPlayer owner) {
+        if (!s.overworld().isLoaded(owner.blockPosition())) return;
+        boolean dark = cobbie.darkSpotByOwner(com.rishi.cobbie.opportunity.OpportunityAssessor.LIGHT_RADIUS) != null;
+        boolean may = cobbie.mayLightNow();
+        if (dark != lastDarkOffer || may != lastMayLight) {
+            lastDarkOffer = dark;
+            lastMayLight = may;
+            lightOffers.add(new LightOffer(tick, dark, may,
+                    com.rishi.cobbie.world.SpawnLight.read(s.overworld(), owner.blockPosition()).text()));
+        }
+    }
+
+    private static String nameOf(LivingEntity entity) {
+        return entity == null ? "none" : entity.getName().getString();
+    }
+
+    private static long round(double value) {
+        return value == Double.MAX_VALUE ? -1 : Math.round(value);
     }
 
     private static Decision decision(int tick, OpportunitySelector.Exchange exchange) {
@@ -201,6 +433,31 @@ final class SessionJournal {
     /** The lava block for the dangerous-action half, or null once it is gone. */
     void lava(BlockPos at) {
         lava = at == null ? null : at.immutable();
+    }
+
+    /** Turn on the night day's instruments. A day run never calls this, so its journal is unchanged. */
+    void night(boolean on) {
+        night = on;
+    }
+
+    /** The hut whose inside is measured while the owner is in it. */
+    void hut(AABB box) {
+        hut = box;
+    }
+
+    /** Where the fixture puts the owner if the night takes them to six health: no heal, just shelter. */
+    void rescuePlan(BlockPos inside, BlockPos door, int afterTick) {
+        rescueInside = inside == null ? null : inside.immutable();
+        rescueDoor = door == null ? null : door.immutable();
+        rescueAfterTick = afterTick;
+    }
+
+    /** The shipped threat watch's line shapes: the thing named and the side it is on. */
+    static boolean isWarning(String line) {
+        String text = line == null ? "" : line.toLowerCase(Locale.ROOT);
+        return text.contains(" behind you") || text.contains(" ahead of you")
+                || text.contains(" on your left") || text.contains(" on your right")
+                || text.contains(" close by") || text.contains("right on top of you");
     }
 
     /** Re-read the plan list; the runner keeps every plan it made. Called at the end of each phase. */
@@ -294,6 +551,53 @@ final class SessionJournal {
 
     List<String> marks() {
         return Collections.unmodifiableList(marks);
+    }
+
+    List<Encounter> encounters() {
+        return Collections.unmodifiableList(encounters);
+    }
+
+    List<Hurt> hurts() {
+        return Collections.unmodifiableList(hurts);
+    }
+
+    List<Reaction> reactions() {
+        return Collections.unmodifiableList(reactions);
+    }
+
+    List<Strike> strikes() {
+        return Collections.unmodifiableList(strikes);
+    }
+
+    List<Sneak> sneaks() {
+        return Collections.unmodifiableList(sneaks);
+    }
+
+    List<Retreat> retreats() {
+        return Collections.unmodifiableList(retreats);
+    }
+
+    List<Torch> torches() {
+        return Collections.unmodifiableList(torches);
+    }
+
+    List<Warning> warnings() {
+        return Collections.unmodifiableList(warnings);
+    }
+
+    List<LightOffer> lightOffers() {
+        return Collections.unmodifiableList(lightOffers);
+    }
+
+    int ownerHurtTick() {
+        return ownerHurtTick;
+    }
+
+    /** The inside-the-hut counts: owner samples, his samples, and how close he came while the owner was in. */
+    String hutLine() {
+        return "ownerInside=" + ownerInHutSamples + " hisInside=" + cobbieInHutSamples
+                + " closest=" + (closestWhileOwnerInside == Double.MAX_VALUE ? "none"
+                        : Math.round(closestWhileOwnerInside));
     }
 
     boolean stoodInLava() {
@@ -423,6 +727,88 @@ final class SessionJournal {
         for (String line : metricsLines()) {
             JsonObject o = json("metrics");
             o.addProperty("text", line);
+            lines.add(o.toString());
+        }
+        for (Encounter e : encounters) {
+            JsonObject o = json("encounter");
+            o.addProperty("tick", e.tick());
+            o.addProperty("mob", e.mob());
+            o.addProperty("id", e.id().toString());
+            o.addProperty("distance", e.distance());
+            o.addProperty("fixture", e.fixture());
+            o.addProperty("on_owner", e.onOwner());
+            o.addProperty("on_cobbie", e.onCobbie());
+            lines.add(o.toString());
+        }
+        for (Hurt h : hurts) {
+            JsonObject o = json("hurt");
+            o.addProperty("tick", h.tick());
+            o.addProperty("amount", h.amount());
+            o.addProperty("after", h.after());
+            o.addProperty("attacker", h.attacker());
+            o.addProperty("attacker_distance", h.attackerDistance());
+            lines.add(o.toString());
+        }
+        for (Reaction r : reactions) {
+            JsonObject o = json("reaction");
+            o.addProperty("tick", r.tick());
+            o.addProperty("mob", r.mob());
+            o.addProperty("id", r.id().toString());
+            o.addProperty("distance", r.distance());
+            lines.add(o.toString());
+        }
+        for (Strike strike : strikes) {
+            JsonObject o = json("strike");
+            o.addProperty("tick", strike.tick());
+            o.addProperty("mob", strike.mob());
+            o.addProperty("id", strike.id().toString());
+            o.addProperty("damage", strike.damage());
+            o.addProperty("distance", strike.distance());
+            o.addProperty("his_target", strike.hisTarget());
+            lines.add(o.toString());
+        }
+        for (Sneak sneak : sneaks) {
+            JsonObject o = json("sneak");
+            o.addProperty("tick", sneak.tick());
+            o.addProperty("why", sneak.why());
+            o.addProperty("feet", sneak.feet());
+            lines.add(o.toString());
+        }
+        for (Retreat retreat : retreats) {
+            JsonObject o = json("retreat");
+            o.addProperty("tick", retreat.tick());
+            o.addProperty("started", retreat.started());
+            o.addProperty("health", retreat.health());
+            o.addProperty("nearest_hostile", retreat.nearestHostile());
+            lines.add(o.toString());
+        }
+        for (Torch torch : torches) {
+            JsonObject o = json("torch");
+            o.addProperty("tick", torch.tick());
+            o.addProperty("x", torch.x());
+            o.addProperty("y", torch.y());
+            o.addProperty("z", torch.z());
+            o.addProperty("distance", torch.distance());
+            o.addProperty("near_him", torch.nearHim());
+            lines.add(o.toString());
+        }
+        for (Warning warning : warnings) {
+            JsonObject o = json("warning");
+            o.addProperty("tick", warning.tick());
+            o.addProperty("line", warning.line());
+            lines.add(o.toString());
+        }
+        for (LightOffer offer : lightOffers) {
+            JsonObject o = json("light_offer");
+            o.addProperty("tick", offer.tick());
+            o.addProperty("dark_spot", offer.darkSpot());
+            o.addProperty("may_light", offer.mayLight());
+            o.addProperty("reading", offer.reading());
+            lines.add(o.toString());
+        }
+        if (night) {
+            JsonObject o = json("hut");
+            o.addProperty("text", hutLine());
             lines.add(o.toString());
         }
         try {
