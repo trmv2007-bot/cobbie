@@ -87,6 +87,9 @@ public final class CobbieCommands {
 								.executes(CobbieCommands::metrics)
 								.then(Commands.literal("reset").executes(CobbieCommands::resetMetrics))
 								.then(Commands.literal("autonomy").executes(CobbieCommands::autonomyMetrics)))
+						.then(Commands.literal("glide")
+								.executes(CobbieCommands::glide)
+								.then(Commands.literal("stop").executes(CobbieCommands::glideStop)))
 						.then(Commands.literal("forget")
 								.then(Commands.argument("which", IntegerArgumentType.integer(1))
 										.executes(CobbieCommands::forget)))));
@@ -238,6 +241,29 @@ public final class CobbieCommands {
 		if (cobbie == null) return 0;
 		cobbie.startFollowing();
 		reply(ctx, "§fCobbie will follow you again.");
+		return 1;
+	}
+
+	/**
+	 * {@code /cobbie glide} — fly to the owner. The game's own check decides whether a glide can start;
+	 * on the ground he walks off the edge first, and a flat field answers honestly that it never let go.
+	 */
+	private static int glide(CommandContext<CommandSourceStack> ctx) {
+		CobbieEntity cobbie = requireCompanion(ctx);
+		if (cobbie == null) return 0;
+		String note = cobbie.requestGlide(player(ctx).blockPosition());
+		if (note.isBlank()) {
+			reply(ctx, "§fCobbie is taking off — the game decides when the glide starts.");
+			return 1;
+		}
+		reply(ctx, "§fCobbie cannot glide: " + note);
+		return 0;
+	}
+
+	private static int glideStop(CommandContext<CommandSourceStack> ctx) {
+		CobbieEntity cobbie = requireCompanion(ctx);
+		if (cobbie == null) return 0;
+		reply(ctx, "§fCobbie stopped gliding: " + cobbie.stopGliding());
 		return 1;
 	}
 
