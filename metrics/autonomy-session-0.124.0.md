@@ -11,7 +11,7 @@ The run: **2026-12-10 12:21–12:51 IST**, `CobbieUnscriptedSessionTest` on mast
 one 24,000-tick day, **31m 26s** wall clock including the build, **no second run**. A 3,000-tick probe
 of the fixture ran first and the harness printed it as `mode=probe ... not the gate`; none of its
 numbers is used as a result here. The journal is
-[`metrics/autonomy-session-0.124.0.jsonl`](metrics/autonomy-session-0.124.0.jsonl).
+[`metrics/autonomy-session-0.124.0.jsonl`](autonomy-session-0.124.0.jsonl).
 
 ## The day: 24,000 ticks at five hundred blocks
 
@@ -196,5 +196,5 @@ JAVA_HOME="C:/Users/rishi/jdk25" ./gradlew runClientGameTest -PcobbieTests=Unscr
 ```
 
 The raw journal, copied from the run's game directory, is
-[`metrics/autonomy-session-0.124.0.jsonl`](metrics/autonomy-session-0.124.0.jsonl) — one event per
+[`metrics/autonomy-session-0.124.0.jsonl`](autonomy-session-0.124.0.jsonl) — one event per
 line, as the test wrote it.
