@@ -1169,3 +1169,5 @@ slots slot for slot. `CobbieAnvilRenameTest` charges what the owner's own `Anvil
 `CobbieAnvilRepairTest` measures the durability, the material eaten and the price against the owner's own
 anvil, and a refused repair leaves the tool and the material exactly where they were — the case a "nothing
 happened" no-op could not distinguish from success.
+
+**0.124.0 — the gate now rests on a measured 24,000-tick day at 500 blocks with no chunk corridor (HOME-344, [metrics/autonomy-session-0.124.0.md](../metrics/autonomy-session-0.124.0.md)): 6 autonomous plans in three kinds, 0 dangerous acts, 2/2 separations closed (longest 2,117 ticks), 3/3 interventions answered (1 tick recorded, 2 ticks to first movement), and one corrected preference held at 2,400 ticks. It still does not cover a human owner: a scripted owner is not Rishi playing.**
