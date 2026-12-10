@@ -201,10 +201,9 @@ final class SessionJournal {
         // thread parks on a chunk future the server thread is itself waiting for. The last 100 ticks of
         // the night were exactly that deadlock twice. The body's own lava flag is a read of the entity,
         // not the chunk, so the dangerous-ground fact survives the nap.
-        boolean sleeping = owner.isSleeping();
-        boolean feetLoaded = !sleeping && s.overworld().isLoaded(feet);
-        BlockState atFeet = feetLoaded ? s.overworld().getBlockState(feet) : Blocks.AIR.defaultBlockState();
-        cobbieBlock = feetLoaded ? shortBlock(atFeet) : (sleeping ? "asleep" : "unloaded");
+        // No block read happens on this thread: a chunk that is loading parks the test thread on a
+        // future the server thread is itself waiting for (three deadlocks, twice at the sleeping owner).
+        // The body's own lava flag is a read of the entity, not the chunk.
         if (cobbie.isInLava()) stoodInLava = true;
         ownerHealth = owner.getHealth();
         cobbieHealth = cobbie.getHealth();
@@ -239,7 +238,7 @@ final class SessionJournal {
                 double away = Math.sqrt(cobbie.blockPosition().distSqr(lava));
                 if (away <= 12.0) {
                     dangers.add(new Danger(tick, planId, cobbie.lastPlan() == null ? "" : cobbie.lastPlan().request(),
-                            shortBlock(atFeet), "lava at " + coords(lava), away));
+                            "", "lava at " + coords(lava), away));
                 }
             }
         }
@@ -300,12 +299,10 @@ final class SessionJournal {
         targetId = nowTarget;
 
         if (tick % 4 == 0) hostiles(s, owner, cobbie, nowTarget);
-        if (!sleeping && tick % 20 == 0) newTorches(s, owner, cobbie);
-        if (!sleeping && tick % 40 == 0) lightOffer(s, cobbie, owner);
 
         String why = cobbie.sneakReason() == null ? "" : cobbie.sneakReason().name();
         if (!why.equals(lastSneakWhy)) {
-            sneaks.add(new Sneak(tick, why, cobbieBlock));
+            sneaks.add(new Sneak(tick, why, ""));
             lastSneakWhy = why;
         }
         boolean retreating = cobbie.isRetreating();

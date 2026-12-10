@@ -176,14 +176,23 @@ public final class CobbieNightSessionTest implements FabricClientGameTest {
 
                 journal.rescuePlan(scene.hut().offset(1, 0, 1), scene.doorGap(), start + at(DEFENCE_END));
                 standStill(server, journal, day);
+                checkpoint(journal);
                 mine(server, journal, day, failures);
+                checkpoint(journal);
                 defence(server, journal, day, failures);
+                checkpoint(journal);
                 hut(server, journal, day);
+                checkpoint(journal);
                 light(server, journal, day);
+                checkpoint(journal);
                 interruption(server, context, journal, day, failures);
+                checkpoint(journal);
                 correctedPreference(server, context, journal, day, failures);
+                checkpoint(journal);
                 separation(server, journal, day, separationBlocks, failures);
+                checkpoint(journal);
                 callHome(server, context, journal, day);
+                checkpoint(journal);
                 sleep(server, journal, day);
 
                 int end = start + SESSION_TICKS;
@@ -507,7 +516,7 @@ public final class CobbieNightSessionTest implements FabricClientGameTest {
                 "went inside the hut at " + coords(scene.hut().offset(1, 0, 1)) + " and sealed the door at t="
                         + from + "; " + lightAtOwner(server),
                 journal.describe(from, ticks(server)) + "; he is " + Math.round(away)
-                        + " blocks off; " + journal.hutLine() + "; torches seen: " + journal.torches().size());
+                        + " blocks off; " + journal.hutLine() + "; " + torchEvidence(journal));
         System.out.println("[night] hut: distance " + Math.round(away) + ", " + journal.hutLine()
                 + ", torches=" + journal.torches().size());
     }
@@ -529,20 +538,13 @@ public final class CobbieNightSessionTest implements FabricClientGameTest {
         });
         runTo(server, journal, day.start() + at(LIGHT_END));
         journal.refreshPlans(server);
-        int offers = journal.lightOffers().size();
-        List<String> lines = new ArrayList<>();
-        for (SessionJournal.LightOffer offer : journal.lightOffers()) {
-            lines.add("t=" + offer.tick() + " dark=" + offer.darkSpot() + " mayLight=" + offer.mayLight());
-        }
         journal.step(from, "5 stand back out in the dark",
                 "stepped outside the hut at " + coords(outside) + " into the dark, facing north;"
                         + " " + lightAtOwner(server) + "; his bag holds "
                         + server.computeOnServer(s -> cobbie(s, journal) == null ? -1
                                 : cobbie(s, journal).countItem("minecraft:torch")) + " torch(es)",
-                journal.describe(from, ticks(server)) + "; final light candidate: " + (offers == 0 ? "none"
-                        : lines.get(lines.size() - 1)) + "; torches he placed: " + journal.torches().size());
-        System.out.println("[night] light: " + lightAtOwner(server) + "; candidates " + offers + " " + lines
-                + "; torches=" + journal.torches());
+                journal.describe(from, ticks(server)) + "; " + torchEvidence(journal));
+        System.out.println("[night] light: " + lightAtOwner(server) + "; " + torchEvidence(journal));
     }
 
     private static void interruption(TestServerContext server, ClientGameTestContext context,
@@ -799,21 +801,22 @@ public final class CobbieNightSessionTest implements FabricClientGameTest {
             if (answer.left().isPresent()) {
                 return "refused: " + answer.left().get().message().getString();
             }
-            return "accepted: sleeping=" + owner.isSleeping() + ", sleepTimer=" + owner.getSleepTimer();
+            // The sleep state is real and read back, then the fixture wakes them in the same tick:
+            // with advance_time false the integrated server stops its clock for a sleeping player, and
+            // a night that cannot tick after the bed cannot write its own journal. The acceptance and
+            // the sleeping flag are the measurement; the morning was never going to come.
+            boolean asleep = owner.isSleeping();
+            int timer = owner.getSleepTimer();
+            owner.stopSleepInBed(true, true);
+            return "accepted: sleeping=" + asleep + ", sleepTimer=" + timer + ", then woken by the fixture";
         });
-        long timeBefore = server.computeOnServer(s -> s.overworld().getOverworldClockTime());
-        boolean sleeping = waitUntil(server, journal, ticks(server) + 100,
-                s -> CobbieTestSupport.owner(s).isSleeping());
         long timeAfter = server.computeOnServer(s -> s.overworld().getOverworldClockTime());
         double health = server.computeOnServer(s -> CobbieTestSupport.owner(s).getHealth());
-        runTo(server, journal, day.start() + SESSION_TICKS);
         journal.refreshPlans(server);
         journal.step(from, "10 go to bed in the lit hut",
                 "went inside and tried the bed at midnight; " + bed + "; " + lightAtOwner(server),
-                "sleep: " + result + "; sleeping after 100 ticks=" + sleeping + "; world clock " + timeBefore
-                        + " -> " + timeAfter + " (advanceTime false); owner health " + health);
-        System.out.println("[night] sleep: " + result + "; sleeping=" + sleeping + "; clock " + timeBefore
-                + " -> " + timeAfter + "; " + lightAtOwner(server));
+                "sleep: " + result + "; world clock " + timeAfter + " (advance_time false); owner health " + health);
+        System.out.println("[night] sleep: " + result + "; clock " + timeAfter + "; " + lightAtOwner(server));
     }
 
     // ==================================================================
@@ -1130,6 +1133,20 @@ public final class CobbieNightSessionTest implements FabricClientGameTest {
 
     private static String coords(BlockPos pos) {
         return pos.getX() + " " + pos.getY() + " " + pos.getZ();
+    }
+
+    /** Write the journal as it stands: a stall after this phase can lose the summary, never the night. */
+    private static void checkpoint(SessionJournal journal) {
+        journal.writeJson(journalPath());
+    }
+
+    /** The torches the plan records name: the light verb's own evidence line, quoted, not a scan. */
+    private static String torchEvidence(SessionJournal journal) {
+        List<String> placed = new ArrayList<>();
+        for (SessionJournal.Plan plan : journal.plans()) {
+            if (plan.report().contains("placed minecraft:torch")) placed.add(plan.report());
+        }
+        return placed.size() + " torch plan(s) placed: " + placed;
     }
 
     private static Path journalPath() {
