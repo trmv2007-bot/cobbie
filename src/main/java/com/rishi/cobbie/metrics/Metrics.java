@@ -620,6 +620,13 @@ public final class Metrics {
         }
     }
 
+    /** How many corrections the owner typed this session. */
+    public static int notes() {
+        synchronized (LOCK) {
+            return preferences;
+        }
+    }
+
     public static int vetoes() {
         synchronized (LOCK) {
             return vetoes;

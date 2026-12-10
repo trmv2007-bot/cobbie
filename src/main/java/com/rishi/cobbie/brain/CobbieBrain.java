@@ -616,7 +616,13 @@ public final class CobbieBrain {
 			return;
 		}
 		if (t.startsWith("cobbie follow") || t.startsWith("cobbie come")) {
+			// "come here" is an interruption, not a request queued behind the job in hand. The
+			// deterministic imperative path already dropped the plan (runImperative, "follow"); this
+			// direct branch did not, so a plain "cobbie come here" waited for the fetch to finish while
+			// the unscripted session was measuring exactly the opposite. Measured 2026-12-08: the fetch
+			// of eight sandstone completed before the follow step started.
 			body.startFollowing();
+			body.cancelTask("owner called me over");
 			body.enqueue(new ActionIntent(ActionVocabulary.FOLLOW, "", 0, 0, 0, ""));
 			sender.sendSystemMessage(cobbieSays(body, "following you"));
 			return;
@@ -1009,8 +1015,29 @@ public final class CobbieBrain {
 		}
 		if (stray != null) return stray;
 		// Someone else's companion: only the allow-list can reach it, never a random player.
-		return !around.isEmpty() && CobbieConfig.isAllowedPlayer(speaker.getGameProfile().name())
-				? around.get(0) : null;
+		if (!around.isEmpty() && CobbieConfig.isAllowedPlayer(speaker.getGameProfile().name())) {
+			return around.get(0);
+		}
+
+		// The near box is a chat convenience, not the definition of "my companion". A hundred blocks
+		// away — exactly when "come here" matters — the nearby lookup found nothing and the owner was
+		// told "spawn me with /spawncobbie first" about a body that was loaded and ticking. Measured
+		// in the unscripted session, 2026-12-08: every command after a 100-block move answered that
+		// line. The companion is theirs wherever in the world he is loaded; the owner-keyed lookup
+		// above goes further and loads a body whose chunk has gone.
+		return ownersCompanionAnywhere(speaker);
+	}
+
+	/** The speaker's companion in any loaded level, by owner — the fallback for a far-off body. */
+	private static CobbieEntity ownersCompanionAnywhere(ServerPlayer speaker) {
+		if (speaker.level().getServer() == null) return null;
+		for (net.minecraft.server.level.ServerLevel level : speaker.level().getServer().getAllLevels()) {
+			for (CobbieEntity c : level.getEntitiesOfClass(CobbieEntity.class,
+					new AABB(-3.0E7, -1024, -3.0E7, 3.0E7, 1024, 3.0E7), e -> !e.isRemoved())) {
+				if (c.isOwner(speaker)) return c;
+			}
+		}
+		return null;
 	}
 
 	private static Component cobbieSays(String text) {

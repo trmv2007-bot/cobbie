@@ -150,6 +150,7 @@ public final class CobbieGameTests implements FabricClientGameTest {
             new CobbieStuckTest(),
             new CobbiePermissionTest(),
             new CobbieBornFailingTest(),
+            new CobbieUnscriptedSessionTest(),
             new CobbieMetricsGateTest(),
             new CobbiePortalTest());
 
