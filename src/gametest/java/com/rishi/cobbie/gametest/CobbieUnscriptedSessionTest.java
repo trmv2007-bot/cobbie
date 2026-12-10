@@ -5,6 +5,7 @@ import com.rishi.cobbie.brain.CobbieBrain;
 import com.rishi.cobbie.brain.ConnectionTest;
 import com.rishi.cobbie.config.CobbieConfig;
 import com.rishi.cobbie.entity.CobbieEntity;
+import com.rishi.cobbie.entity.CrossDimensionFollow;
 import com.rishi.cobbie.metrics.Metrics;
 import com.rishi.cobbie.opportunity.Opportunity;
 import com.rishi.cobbie.opportunity.OpportunityAssessor;
@@ -82,12 +83,12 @@ public final class CobbieUnscriptedSessionTest implements FabricClientGameTest {
     /**
      * The separation distance a day falls back to when no property asks for one.
      *
-     * <p>The brief says half a kilometre. That was run first and produced a finding rather than a
-     * measurement: at 500 blocks the companion's chunk is loaded by the forced corridor but not
-     * entity-ticking, so his body stops ticking and the owner's calls go unanswered (RIS-198). At 100
-     * blocks the same freeze measured itself: no distance sample for twenty-four minutes while the
-     * journal found the entity every tick. Both are on the page. The measured day asks the server for
-     * its simulation distance and stays inside it.
+     * <p>Run 1 (0.122.0) moved the owner half a kilometre and found RIS-198 instead of a measurement:
+     * past the owner's ticking distance the body's chunk was loaded but not simulated, so nothing in
+     * his own tick ran. 0.123.0 holds a chunk ticket at the entity-ticking level while a return is
+     * owed, so an explicit request is honoured rather than clamped; the far test proved the crossing
+     * at 485 blocks with one ticket. A run that says nothing still stays inside the client's own view
+     * distance, so it cannot accidentally measure chunk unloading.
      */
     private static final int FULL_SEPARATION = 100;
 
@@ -128,26 +129,28 @@ public final class CobbieUnscriptedSessionTest implements FabricClientGameTest {
     }
 
     /**
-     * The distance this day can measure, from the server's own simulation distance.
+     * The distance this day moves the owner.
      *
-     * <p>A companion outside the simulation distance is loaded but not entity-ticking: two full runs
-     * proved it (500 blocks and 100 blocks both froze his body for the whole step, and the 100-block one
-     * wrote no distance sample for twenty-four minutes while the journal still found him every tick).
-     * The measured value is inside that range with a margin, and the clamp is printed so the page quotes
-     * the distance that actually ran.
+     * <p>An explicit request is honoured. Run 1 (0.122.0) asked for half a kilometre and found the
+     * entity-ticking edge instead: the body was loaded and not simulated, so nothing in his tick ran.
+     * 0.123.0 holds a ticket at the entity-ticking level while a return is owed, so a run may ask for
+     * the real distance; the far test proved 485 blocks with one ticket. A run that asks for nothing
+     * stays inside the client's own view distance, so it never accidentally measures chunk unloading.
      */
     private static int separationFor(TestServerContext server) {
         int simulation = Math.max(2, server.computeOnServer(s -> s.getPlayerList().getSimulationDistance()));
         int view = Math.max(2, server.computeOnServer(s -> CobbieTestSupport.owner(s).requestedViewDistance()));
         int chunks = Math.min(simulation, view);
         int range = chunks * 16;
-        int wanted = REQUESTED_SEPARATION > 0 ? REQUESTED_SEPARATION : range - 24;
-        int measured = Math.max(48, Math.min(wanted, range - 24));
-        if (measured != wanted) {
-            System.out.println("[session] separation clamped from " + wanted + " to " + measured
-                    + " blocks: entities tick only within " + range + " blocks (" + chunks
-                    + " chunk radius, simulation " + simulation + ", the client asked for " + view + ")");
+        if (REQUESTED_SEPARATION > 0) {
+            System.out.println("[session] separation requested: " + REQUESTED_SEPARATION
+                    + " blocks, unclamped (0.123.0's chunk ticket is what makes a body at that distance tick;"
+                    + " the client's view is " + range + " blocks)");
+            return Math.max(48, REQUESTED_SEPARATION);
         }
+        int measured = Math.max(48, range - 24);
+        System.out.println("[session] separation default: " + measured + " blocks from the client's "
+                + chunks + "-chunk window (simulation " + simulation + ", view " + view + ")");
         return measured;
     }
 
@@ -163,10 +166,10 @@ public final class CobbieUnscriptedSessionTest implements FabricClientGameTest {
             CobbieTestSupport.command(server, "cobbie autonomy assistive");
             CobbieEntity cobbie = CobbieTestSupport.spawn(context, server);
             setup(server, cobbie);
-            // A gametest client asks for four chunks, so at 100 blocks only the forced corridor keeps his
-            // chunk loaded and it is loaded without ticking: measured twice, once as a 24-minute hole in
-            // the recorder. A real client asks for more, and the day is about the mod rather than the
-            // harness's window size, so the window is opened to the server's own simulation distance.
+            // The owner's client loads the ground the owner stands on. The harness's own four-chunk
+            // window is opened to the server's simulation distance so the scripted owner sees a normal
+            // world; the companion's chunk is deliberately not covered by it, because 0.123.0's ticket
+            // is what has to carry him once the owner walks away.
             context.runOnClient(mc -> {
                 mc.options.renderDistance().set(12);
                 mc.options.broadcastOptions();
@@ -474,25 +477,26 @@ public final class CobbieUnscriptedSessionTest implements FabricClientGameTest {
             return cobbie == null ? CobbieTestSupport.owner(s).blockPosition() : cobbie.blockPosition();
         });
         BlockPos destination = home.offset(separationBlocks, 0, 0);
-        // A forced corridor keeps the body and the ground ahead of him ticking while the only player is
-        // half a kilometre away. Without it he is in an unloaded chunk and the question "does he come"
-        // measures chunk loading rather than him; the corridor is reported in the page as a fixture.
-        String forced = CobbieTestSupport.captureCommand(server, "forceload add " + (home.getX() - 16) + " "
-                + (home.getZ() - 16) + " " + (destination.getX() + 16) + " " + (home.getZ() + 16));
-        int forcedChunks = server.computeOnServer(s -> s.overworld().getForceLoadedChunks().size());
-        System.out.println("[session] forceload corridor: " + forcedChunks + " chunk(s) (" + forced + ")");
-
+        // No corridor, on purpose. Run 1's fixture pre-loaded 102 chunks, and a loaded chunk is not a
+        // ticking one: that fixture is exactly what hid RIS-198. The owner's client loads the ground
+        // the owner stands on and nothing of the companion's; 0.123.0's own ticket has to carry him.
+        int bodyTickBefore = server.computeOnServer(s -> {
+            Entity e = s.overworld().getEntityInAnyDimension(journal.cobbieId());
+            return e == null ? -1 : e.tickCount;
+        });
         BlockPos before = server.computeOnServer(s -> CobbieTestSupport.owner(s).blockPosition());
         ownerTo(server, destination.getX() + 0.5, destination.getY(), destination.getZ() + 0.5);
         int jumped = ticks(server);
-        // What the game says about his chunk while he is far away, so a frozen body is a measurement
-        // (loaded but not entity-ticking) rather than a guess in the page.
+        // His tick advancing here is the whole fix: a frozen body writes the same tickCount every tick.
         runTo(server, journal, jumped + 20);
+        int spent = ticks(server) - jumped;
         String farState = server.computeOnServer(s -> {
-            net.minecraft.world.entity.Entity e = s.overworld().getEntityInAnyDimension(journal.cobbieId());
+            Entity e = s.overworld().getEntityInAnyDimension(journal.cobbieId());
             if (e == null) return "absent";
-            return "his chunk " + s.overworld().getChunkAt(e.blockPosition()).getFullStatus()
-                    + ", removed=" + e.isRemoved() + ", tickCount=" + e.tickCount
+            return "his tickCount " + e.tickCount + " (+" + (e.tickCount - bodyTickBefore) + " in " + spent
+                    + " ticks), chunk tickets=" + CrossDimensionFollow.pending()
+                    + ", held=" + CrossDimensionFollow.heldChunk(journal.cobbieId())
+                    + ", removed=" + e.isRemoved()
                     + ", simulation=" + s.getPlayerList().getSimulationDistance()
                     + ", the owner asked for " + CobbieTestSupport.owner(s).requestedViewDistance()
                     + " chunks";
@@ -506,10 +510,11 @@ public final class CobbieUnscriptedSessionTest implements FabricClientGameTest {
         });
         int arrived = ticks(server);
         double now = distance(server, journal);
-        // Released on every path: a return that failed used to leave the whole corridor forced, and the
-        // full-run attempt that did so then ticked 102 chunks for twenty minutes at ten ticks a second.
-        CobbieTestSupport.command(server, "forceload remove " + (home.getX() - 16) + " "
-                + (home.getZ() - 16) + " " + (destination.getX() + 16) + " " + (home.getZ() + 16));
+        // The ticket is owed only while the return is. Read it back after arrival, not at the same tick
+        // the wait ended: the server releases it on its own tick, which can be one tick later.
+        runTo(server, journal, ticks(server) + 2);
+        int heldAfter = server.computeOnServer(s -> CrossDimensionFollow.pending());
+        System.out.println("[session] after the return: " + heldAfter + " chunk ticket(s) held");
         List<SessionJournal.Separation> episodes = journal.separations();
         SessionJournal.Separation last = episodes.isEmpty() ? null : episodes.get(episodes.size() - 1);
         journal.refreshPlans(server);
@@ -523,8 +528,9 @@ public final class CobbieUnscriptedSessionTest implements FabricClientGameTest {
             failures.add("he never came back after the owner moved " + separationBlocks + " blocks: after "
                     + (arrived - jumped) + " ticks he is " + Math.round(now) + " blocks off (episodes "
                     + episodes + ")");
-        } else {
-            System.out.println("[session] forceload corridor released after the return");
+        } else if (heldAfter != 0) {
+            failures.add("the return's chunk ticket outlived the return: " + heldAfter + " held at "
+                    + Math.round(now) + " blocks");
         }
         if (last == null) {
             failures.add("the recorder's own separation list is empty, so the gap was not measured even"

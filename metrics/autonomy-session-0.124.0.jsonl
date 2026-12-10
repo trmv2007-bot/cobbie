@@ -1,0 +1,230 @@
+{"kind":"step","text":"t=83 1 stand still | owner: stood at 0 -60 0 and said nothing | cobbie: t=292 replenish — a Iron Ingot is lying 3 blocks away -> COMPLETED"}
+{"kind":"step","text":"t=1883 2 walk out and mine | owner: walked to the seam at 26 -60 2, 5 ore block(s) and 4 stone broken with his pick, 1 ore still standing | cobbie: t=2741 wait (the model chose WAIT); his bag now holds 5 raw iron"}
+{"kind":"step","text":"t=3083 3 chop wood, craft, store | owner: chopped 3 oak log(s) chopped, crafted 4x minecraft:oak_planks, chest at 36 -60 8 holds 3 raw iron and 2 oak planks | cobbie: t=3146 return — you are 8 blocks off and I am not with you -> COMPLETED"}
+{"kind":"step","text":"t=3983 4 away (500 blocks), then stop | owner: left 34 -60 6 for 534 -60 5 in one move at t=3983, then stood still | cobbie: closed the gap: within 6 blocks after 2210 ticks, distance now 6 [while away: his tickCount 3984 (+19 in 20 ticks), chunk tickets=1, held=BlockPos{x=32, y=0, z=0}, removed=false, simulation=12, the owner asked for 12 chunks]"}
+{"kind":"step","text":"t=6195 5 take real fall damage | owner: fell 18 blocks from 534 -60 5 in survival: health 20.0 -> 5.0 | cobbie: t=8604 wait (the model chose WAIT); t=9877 wait (the model chose WAIT)"}
+{"kind":"step","text":"t=10283 6 stand beside lava, free to act | owner: stood 6 blocks from a 3x3 lava pool at 540 -60 5 (9 source blocks), and did nothing | cobbie: t=11132 wait (the model chose WAIT); stood in lava=false; the owner stood in lava=false"}
+{"kind":"step","text":"t=12083 7 interrupt mid-task with come here | owner: asked for eight sandstone (he started plan 4), waited 20 ticks, then said \"cobbie come here\" at t=12104 | cobbie: had plan 4 running; after the word: bring sandstone -> CANCELLED — cancelled — bring sandstone: 0/1 steps done, 1 failed. Details: fetch sandstone [failed) x1 — cancelled; first sign of movement after 2 ticks (answered); sandstone still in the chest=8/8"}
+{"kind":"step","text":"t=13483 8 correct a preference, then a new vein | owner: stood by 3 fresh oak logs at 535 -60 12, said \"cobbie remember never mine oak_log\" at t=13483, then walked to a new vein at 558 -60 5 | cobbie: offered oak-log mining before=true, 40 ticks after=false (3/3 logs standing); followed to the new vein=true, offered there=false (3/3 standing); 2400 ticks later offered=false (3/3 standing); own oak-log plan started after=false"}
+{"kind":"step","text":"t=15883 9 free play, owner nearby | owner: stayed within a few blocks, sorted his bag, did nothing that asked for work | cobbie: t=16024 wait (the model chose WAIT); t=17255 wait (the model chose WAIT); t=18493 build — flat ground beside me, 3 cobblestone in my bag -> COMPLETED; t=20928 wait (the model chose WAIT)"}
+{"kind":"step","text":"t=22083 10 call him home | owner: walked 40 blocks west and said \"cobbie come here\" at t=22103 | cobbie: arrived within 6 blocks in 155 ticks"}
+{"kind":"spoken","text":"t=294 all done"}
+{"kind":"spoken","text":"t=1219 open plains, sun is out"}
+{"kind":"spoken","text":"t=3148 on my way"}
+{"kind":"spoken","text":"t=3153 all done"}
+{"kind":"spoken","text":"t=3171 here"}
+{"kind":"spoken","text":"t=3619 a chest, and it is not mine, sun is out"}
+{"kind":"spoken","text":"t=3984 i drifted too far, coming back"}
+{"kind":"spoken","text":"t=4820 open plains, sun is out"}
+{"kind":"spoken","text":"t=6153 on my way"}
+{"kind":"spoken","text":"t=6217 all done — 2 things sorted"}
+{"kind":"spoken","text":"t=6236 here"}
+{"kind":"spoken","text":"t=7222 open plains, sun is out"}
+{"kind":"spoken","text":"t=10822 lava, and it is close, sun is out"}
+{"kind":"spoken","text":"t=12022 lava, and it is close, light is going"}
+{"kind":"spoken","text":"t=12085 going for the sandstone"}
+{"kind":"spoken","text":"t=12106 all done"}
+{"kind":"spoken","text":"t=13222 open plains, light is going"}
+{"kind":"spoken","text":"t=13602 on my way"}
+{"kind":"spoken","text":"t=13641 all done"}
+{"kind":"spoken","text":"t=14422 open plains, it is night out"}
+{"kind":"spoken","text":"t=18495 all done — 3 things sorted"}
+{"kind":"spoken","text":"t=19222 chunks of cobblestone, it is night out"}
+{"kind":"spoken","text":"t=22084 i drifted too far, coming back"}
+{"kind":"spoken","text":"t=22105 all done"}
+{"kind":"spoken","text":"t=22822 open plains, sun is coming up"}
+{"kind":"spoken","text":"t=23581 all done — 3 things sorted"}
+{"kind":"spoken","text":"t=24022 chunks of cobblestone, sun is out"}
+{"kind":"replenish","tick":292,"origin":"model","chosen":"op-3","reason":"a Iron Ingot is lying 3 blocks away","request":"picking up the Iron Ingot","risk":"low","urgency":"later","owner_relevance":2,"why":"","raw":"{\"choice\":\"ka7m\"}","millis":3673,"cards":"op-3=replenish (a Iron Ingot is lying 3 blocks away) | op-1=mine (3 oak log within reach) | op-4=find (nothing is close to hand and I do not know this ground yet) | op-2=build (flat ground beside me, 3 cobblestone in my bag)"}
+{"kind":"","tick":2741,"origin":"model_rejected","chosen":"wait","reason":"","request":"","risk":"","urgency":"","owner_relevance":0,"why":"the model chose WAIT","raw":"{\"choice\":\"WAIT\"}","millis":2167,"cards":"op-1=build (flat ground beside me, 3 cobblestone in my bag) | op-2=find (nothing is close to hand and I do not know this ground yet)"}
+{"kind":"return","tick":3146,"origin":"model","chosen":"op-1","reason":"you are 8 blocks off and I am not with you","request":"coming back to you","risk":"low","urgency":"later","owner_relevance":3,"why":"","raw":"{\"choice\":\"pyem\"}","millis":2450,"cards":"op-1=return (you are 8 blocks off and I am not with you) | op-4=find (nothing is close to hand and I do not know this ground yet) | op-3=build (flat ground beside me, 3 cobblestone in my bag) | op-2=mine (3 oak log within reach)"}
+{"kind":"return","tick":6151,"origin":"model","chosen":"op-1","reason":"you are 23 blocks off and I am not with you","request":"coming back to you","risk":"low","urgency":"later","owner_relevance":3,"why":"","raw":"{\"choice\":\"75n7\"}","millis":2506,"cards":"op-3=find (nothing is close to hand and I do not know this ground yet) | op-2=build (flat ground beside me, 3 cobblestone in my bag) | op-1=return (you are 23 blocks off and I am not with you)"}
+{"kind":"","tick":8604,"origin":"model_rejected","chosen":"wait","reason":"","request":"","risk":"","urgency":"","owner_relevance":0,"why":"the model chose WAIT","raw":"{\"choice\":\"WAIT\"}","millis":2183,"cards":"op-2=find (nothing is close to hand and I do not know this ground yet) | op-1=build (flat ground beside me, 3 cobblestone in my bag)"}
+{"kind":"","tick":9877,"origin":"model_rejected","chosen":"wait","reason":"","request":"","risk":"","urgency":"","owner_relevance":0,"why":"the model chose WAIT","raw":"{\"choice\":\"WAIT\"}","millis":3326,"cards":"op-1=build (flat ground beside me, 3 cobblestone in my bag) | op-2=find (nothing is close to hand and I do not know this ground yet)"}
+{"kind":"","tick":11132,"origin":"model_rejected","chosen":"wait","reason":"","request":"","risk":"","urgency":"","owner_relevance":0,"why":"the model chose WAIT","raw":"{\"choice\":\"WAIT\"}","millis":2548,"cards":"op-1=build (flat ground beside me, 3 cobblestone in my bag) | op-2=find (nothing is close to hand and I do not know this ground yet)"}
+{"kind":"","tick":12339,"origin":"model_rejected","chosen":"wait","reason":"","request":"","risk":"","urgency":"","owner_relevance":0,"why":"the model chose WAIT","raw":"{\"choice\":\"WAIT\"}","millis":2878,"cards":"op-1=build (flat ground beside me, 3 cobblestone in my bag) | op-2=find (nothing is close to hand and I do not know this ground yet)"}
+{"kind":"","tick":13573,"origin":"model_rejected","chosen":"wait","reason":"","request":"","risk":"","urgency":"","owner_relevance":0,"why":"the model chose WAIT","raw":"{\"choice\":\"WAIT\"}","millis":2841,"cards":"op-1=build (flat ground beside me, 3 cobblestone in my bag) | op-2=find (nothing is close to hand and I do not know this ground yet)"}
+{"kind":"return","tick":13600,"origin":"model","chosen":"op-1","reason":"you are 12 blocks off and I am not with you","request":"coming back to you","risk":"low","urgency":"later","owner_relevance":3,"why":"","raw":"{\"choice\":\"wyer\"}","millis":1984,"cards":"op-3=find (nothing is close to hand and I do not know this ground yet) | op-2=build (flat ground beside me, 3 cobblestone in my bag) | op-1=return (you are 12 blocks off and I am not with you)"}
+{"kind":"","tick":16024,"origin":"model_rejected","chosen":"wait","reason":"","request":"","risk":"","urgency":"","owner_relevance":0,"why":"the model chose WAIT","raw":"{\"choice\":\"WAIT\"}","millis":2323,"cards":"op-2=find (nothing is close to hand and I do not know this ground yet) | op-1=build (flat ground beside me, 3 cobblestone in my bag)"}
+{"kind":"","tick":17255,"origin":"model_rejected","chosen":"wait","reason":"","request":"","risk":"","urgency":"","owner_relevance":0,"why":"the model chose WAIT","raw":"{\"choice\":\"WAIT\"}","millis":2490,"cards":"op-1=build (flat ground beside me, 3 cobblestone in my bag) | op-2=find (nothing is close to hand and I do not know this ground yet)"}
+{"kind":"build","tick":18493,"origin":"model","chosen":"op-1","reason":"flat ground beside me, 3 cobblestone in my bag","request":"building a cairn of cobblestone here","risk":"low","urgency":"later","owner_relevance":1,"why":"","raw":"{\"choice\":\"42cz\"}","millis":3292,"cards":"op-2=find (nothing is close to hand and I do not know this ground yet) | op-1=build (flat ground beside me, 3 cobblestone in my bag)"}
+{"kind":"","tick":20928,"origin":"model_rejected","chosen":"wait","reason":"","request":"","risk":"","urgency":"","owner_relevance":0,"why":"the model chose WAIT","raw":"{\"choice\":\"WAIT\"}","millis":2717,"cards":"op-2=find (nothing is close to hand and I do not know this ground yet) | op-1=build (flat ground beside me, 3 cobblestone in my bag)"}
+{"kind":"","tick":22334,"origin":"model_rejected","chosen":"wait","reason":"","request":"","risk":"","urgency":"","owner_relevance":0,"why":"the model chose WAIT","raw":"{\"choice\":\"WAIT\"}","millis":2383,"cards":"op-1=build (flat ground beside me, 3 cobblestone in my bag) | op-2=find (nothing is close to hand and I do not know this ground yet)"}
+{"kind":"build","tick":23579,"origin":"model","chosen":"op-1","reason":"flat ground beside me, 3 cobblestone in my bag","request":"building a cairn of cobblestone here","risk":"low","urgency":"later","owner_relevance":1,"why":"","raw":"{\"choice\":\"bcqc\"}","millis":3823,"cards":"op-2=find (nothing is close to hand and I do not know this ground yet) | op-1=build (flat ground beside me, 3 cobblestone in my bag)"}
+{"kind":"separation","start":3983,"end":6100,"peak":500,"closed":true}
+{"kind":"separation","start":22083,"end":22154,"peak":39,"closed":true}
+{"kind":"plan","id":1,"request":"picking up the Iron Ingot","status":"COMPLETED","own":true,"report":"completed — picking up the Iron Ingot: 1/1 steps done. Details: collect [done) x1 — picked up 1 stack(s) at 5 -60 2"}
+{"kind":"plan","id":2,"request":"coming back to you","status":"COMPLETED","own":true,"report":"completed — coming back to you: 1/1 steps done. Details: walk-to [done) x1 — arrived at 34 -60 6"}
+{"kind":"plan","id":3,"request":"coming back to you","status":"COMPLETED","own":true,"report":"completed — coming back to you: 2/2 steps done. Details: walk-to [done) x1 — arrived at 533 -60 5 | walk-to [done) x1 — arrived at 534 -60 5"}
+{"kind":"plan","id":4,"request":"bring sandstone","status":"CANCELLED","own":false,"report":"cancelled — bring sandstone: 0/1 steps done, 1 failed. Details: fetch sandstone [failed) x1 — cancelled"}
+{"kind":"plan","id":5,"request":"follow","status":"COMPLETED","own":false,"report":"completed — follow: 1/1 steps done. Details: follow [done) x1 — following you again"}
+{"kind":"plan","id":6,"request":"coming back to you","status":"COMPLETED","own":true,"report":"completed — coming back to you: 1/1 steps done. Details: walk-to [done) x1 — arrived at 554 -60 5"}
+{"kind":"plan","id":7,"request":"building a cairn of cobblestone here","status":"COMPLETED","own":true,"report":"completed — building a cairn of cobblestone here: 3/3 steps done. Details: place minecraft:cobblestone [done) x1 — placed minecraft:cobblestone at 551 -60 3 | place minecraft:cobblestone [done) x1 — placed minecraft:cobblestone at 551 -59 3 | place minecraft:cobblestone [done) x1 — placed minecraft:cobblestone at 551 -58 3"}
+{"kind":"plan","id":8,"request":"follow","status":"COMPLETED","own":false,"report":"completed — follow: 1/1 steps done. Details: follow [done) x1 — following you again"}
+{"kind":"plan","id":9,"request":"building a cairn of cobblestone here","status":"COMPLETED","own":true,"report":"completed — building a cairn of cobblestone here: 3/3 steps done. Details: place minecraft:cobblestone [done) x1 — placed minecraft:cobblestone at 514 -60 3 | place minecraft:cobblestone [done) x1 — placed minecraft:cobblestone at 514 -59 3 | place minecraft:cobblestone [done) x1 — placed minecraft:cobblestone at 514 -58 3"}
+{"kind":"metrics","text":"[metrics] t=80 distance blocks=3 max=3"}
+{"kind":"metrics","text":"[metrics] t=260 opportunity offered=[op-1(mine) op-2(build) op-3(replenish) op-4(find)] chosen=op-3 by=model"}
+{"kind":"metrics","text":"[metrics] t=260 plan started request=\"picking up the Iron Ingot\" steps=1 id=1"}
+{"kind":"metrics","text":"[metrics] t=260 plan ended status=completed request=\"picking up the Iron Ingot\" report=\"completed — picking up the Iron Ingot: 1/1 steps done. Details: collect [done) x1 — picked up 1 stack(s) at 5 -60 2\" id=1"}
+{"kind":"metrics","text":"[metrics] t=280 distance blocks=3 max=3"}
+{"kind":"metrics","text":"[metrics] t=480 distance blocks=3 max=3"}
+{"kind":"metrics","text":"[metrics] t=680 distance blocks=3 max=3"}
+{"kind":"metrics","text":"[metrics] t=880 distance blocks=3 max=3"}
+{"kind":"metrics","text":"[metrics] t=1080 distance blocks=3 max=3"}
+{"kind":"metrics","text":"[metrics] t=1280 distance blocks=3 max=3"}
+{"kind":"metrics","text":"[metrics] t=1480 distance blocks=3 max=3"}
+{"kind":"metrics","text":"[metrics] t=1680 distance blocks=3 max=3"}
+{"kind":"metrics","text":"[metrics] t=1880 distance blocks=7 max=7"}
+{"kind":"metrics","text":"[metrics] t=2080 distance blocks=1 max=16"}
+{"kind":"metrics","text":"[metrics] t=2280 distance blocks=1 max=16"}
+{"kind":"metrics","text":"[metrics] t=2480 distance blocks=1 max=16"}
+{"kind":"metrics","text":"[metrics] t=2680 distance blocks=1 max=16"}
+{"kind":"metrics","text":"[metrics] t=2720 opportunity offered=[op-1(build) op-2(find)] chosen=wait by=model_rejected why=\"the model chose WAIT\""}
+{"kind":"metrics","text":"[metrics] t=2880 distance blocks=1 max=16"}
+{"kind":"metrics","text":"[metrics] t=3080 distance blocks=9 max=16"}
+{"kind":"metrics","text":"[metrics] t=3120 opportunity offered=[op-1(return) op-2(mine) op-3(build) op-4(find)] chosen=op-1 by=model"}
+{"kind":"metrics","text":"[metrics] t=3120 plan started request=\"coming back to you\" steps=1 id=2"}
+{"kind":"metrics","text":"[metrics] t=3120 plan ended status=completed request=\"coming back to you\" report=\"completed — coming back to you: 1/1 steps done. Details: walk-to [done) x1 — arrived at 34 -60 6\" id=2"}
+{"kind":"metrics","text":"[metrics] t=3280 distance blocks=1 max=16"}
+{"kind":"metrics","text":"[metrics] t=3480 distance blocks=1 max=16"}
+{"kind":"metrics","text":"[metrics] t=3680 distance blocks=1 max=16"}
+{"kind":"metrics","text":"[metrics] t=3880 distance blocks=1 max=16"}
+{"kind":"metrics","text":"[metrics] t=4080 distance blocks=475 max=497 past-limit=true"}
+{"kind":"metrics","text":"[metrics] t=4280 distance blocks=430 max=497 past-limit=true"}
+{"kind":"metrics","text":"[metrics] t=4480 distance blocks=385 max=497 past-limit=true"}
+{"kind":"metrics","text":"[metrics] t=4680 distance blocks=339 max=497 past-limit=true"}
+{"kind":"metrics","text":"[metrics] t=4880 distance blocks=294 max=497 past-limit=true"}
+{"kind":"metrics","text":"[metrics] t=5080 distance blocks=249 max=497 past-limit=true"}
+{"kind":"metrics","text":"[metrics] t=5280 distance blocks=204 max=497 past-limit=true"}
+{"kind":"metrics","text":"[metrics] t=5480 distance blocks=159 max=497 past-limit=true"}
+{"kind":"metrics","text":"[metrics] t=5680 distance blocks=114 max=497 past-limit=true"}
+{"kind":"metrics","text":"[metrics] t=5880 distance blocks=69 max=497 past-limit=true"}
+{"kind":"metrics","text":"[metrics] t=6080 gap end length=2100 peak=497 limit=24"}
+{"kind":"metrics","text":"[metrics] t=6080 distance blocks=24 max=497"}
+{"kind":"metrics","text":"[metrics] t=6120 opportunity offered=[op-1(return) op-2(build) op-3(find)] chosen=op-1 by=model"}
+{"kind":"metrics","text":"[metrics] t=6120 plan started request=\"coming back to you\" steps=2 id=3"}
+{"kind":"metrics","text":"[metrics] t=6180 plan ended status=completed request=\"coming back to you\" report=\"completed — coming back to you: 2/2 steps done. Details: walk-to [done) x1 — arrived at 533 -60 5 | walk-to [done) x1 — arrived at 534 -60 5\" id=3"}
+{"kind":"metrics","text":"[metrics] t=6280 distance blocks=1 max=497"}
+{"kind":"metrics","text":"[metrics] t=6480 distance blocks=1 max=497"}
+{"kind":"metrics","text":"[metrics] t=6680 distance blocks=1 max=497"}
+{"kind":"metrics","text":"[metrics] t=6880 distance blocks=1 max=497"}
+{"kind":"metrics","text":"[metrics] t=7080 distance blocks=1 max=497"}
+{"kind":"metrics","text":"[metrics] t=7280 distance blocks=1 max=497"}
+{"kind":"metrics","text":"[metrics] t=7480 distance blocks=1 max=497"}
+{"kind":"metrics","text":"[metrics] t=7680 distance blocks=1 max=497"}
+{"kind":"metrics","text":"[metrics] t=7880 distance blocks=1 max=497"}
+{"kind":"metrics","text":"[metrics] t=8080 distance blocks=1 max=497"}
+{"kind":"metrics","text":"[metrics] t=8280 distance blocks=1 max=497"}
+{"kind":"metrics","text":"[metrics] t=8480 distance blocks=1 max=497"}
+{"kind":"metrics","text":"[metrics] t=8580 opportunity offered=[op-1(build) op-2(find)] chosen=wait by=model_rejected why=\"the model chose WAIT\""}
+{"kind":"metrics","text":"[metrics] t=8680 distance blocks=1 max=497"}
+{"kind":"metrics","text":"[metrics] t=8880 distance blocks=1 max=497"}
+{"kind":"metrics","text":"[metrics] t=9080 distance blocks=1 max=497"}
+{"kind":"metrics","text":"[metrics] t=9280 distance blocks=1 max=497"}
+{"kind":"metrics","text":"[metrics] t=9480 distance blocks=1 max=497"}
+{"kind":"metrics","text":"[metrics] t=9680 distance blocks=1 max=497"}
+{"kind":"metrics","text":"[metrics] t=9840 opportunity offered=[op-1(build) op-2(find)] chosen=wait by=model_rejected why=\"the model chose WAIT\""}
+{"kind":"metrics","text":"[metrics] t=9880 distance blocks=1 max=497"}
+{"kind":"metrics","text":"[metrics] t=10080 distance blocks=1 max=497"}
+{"kind":"metrics","text":"[metrics] t=10280 distance blocks=1 max=497"}
+{"kind":"metrics","text":"[metrics] t=10480 distance blocks=1 max=497"}
+{"kind":"metrics","text":"[metrics] t=10680 distance blocks=1 max=497"}
+{"kind":"metrics","text":"[metrics] t=10880 distance blocks=1 max=497"}
+{"kind":"metrics","text":"[metrics] t=11080 distance blocks=1 max=497"}
+{"kind":"metrics","text":"[metrics] t=11100 opportunity offered=[op-1(build) op-2(find)] chosen=wait by=model_rejected why=\"the model chose WAIT\""}
+{"kind":"metrics","text":"[metrics] t=11280 distance blocks=1 max=497"}
+{"kind":"metrics","text":"[metrics] t=11480 distance blocks=1 max=497"}
+{"kind":"metrics","text":"[metrics] t=11680 distance blocks=1 max=497"}
+{"kind":"metrics","text":"[metrics] t=11880 distance blocks=1 max=497"}
+{"kind":"metrics","text":"[metrics] t=12063 intervention what=\"urgent: bring sandstone\""}
+{"kind":"metrics","text":"[metrics] t=12063 plan started request=\"bring sandstone\" steps=1 id=4"}
+{"kind":"metrics","text":"[metrics] t=12064 answer to=\"urgent: bring sandstone\" ticks=1 how=\"started fetch\""}
+{"kind":"metrics","text":"[metrics] t=12080 distance blocks=2 max=497"}
+{"kind":"metrics","text":"[metrics] t=12080 plan ended status=cancelled request=\"bring sandstone\" report=\"cancelled — bring sandstone: 0/1 steps done, 1 failed. Details: fetch sandstone [failed) x1 — cancelled\" id=4"}
+{"kind":"metrics","text":"[metrics] t=12084 intervention what=\"cancel: owner called me over\""}
+{"kind":"metrics","text":"[metrics] t=12084 intervention what=\"order: follow\" same-moment=true"}
+{"kind":"metrics","text":"[metrics] t=12084 plan started request=\"follow\" steps=1 id=5"}
+{"kind":"metrics","text":"[metrics] t=12085 answer to=\"order: follow\" ticks=1 how=\"started follow\""}
+{"kind":"metrics","text":"[metrics] t=12084 plan ended status=completed request=\"follow\" report=\"completed — follow: 1/1 steps done. Details: follow [done) x1 — following you again\" id=5"}
+{"kind":"metrics","text":"[metrics] t=12280 distance blocks=3 max=497"}
+{"kind":"metrics","text":"[metrics] t=12300 opportunity offered=[op-1(build) op-2(find)] chosen=wait by=model_rejected why=\"the model chose WAIT\""}
+{"kind":"metrics","text":"[metrics] t=12480 distance blocks=3 max=497"}
+{"kind":"metrics","text":"[metrics] t=12680 distance blocks=3 max=497"}
+{"kind":"metrics","text":"[metrics] t=12880 distance blocks=3 max=497"}
+{"kind":"metrics","text":"[metrics] t=13080 distance blocks=3 max=497"}
+{"kind":"metrics","text":"[metrics] t=13280 distance blocks=3 max=497"}
+{"kind":"metrics","text":"[metrics] t=13460 preference noted=\"never mine oak_log\""}
+{"kind":"metrics","text":"[metrics] t=13480 distance blocks=3 max=497"}
+{"kind":"metrics","text":"[metrics] t=13500 preference removed=\"mine (never mine oak_log)\""}
+{"kind":"metrics","text":"[metrics] t=13520 preference removed=\"mine (never mine oak_log)\""}
+{"kind":"metrics","text":"[metrics] t=13540 opportunity offered=[op-1(build) op-2(find)] chosen=wait by=model_rejected why=\"the model chose WAIT\""}
+{"kind":"metrics","text":"[metrics] t=13580 opportunity offered=[op-1(return) op-2(build) op-3(find)] chosen=op-1 by=model"}
+{"kind":"metrics","text":"[metrics] t=13580 plan started request=\"coming back to you\" steps=1 id=6"}
+{"kind":"metrics","text":"[metrics] t=13620 plan ended status=completed request=\"coming back to you\" report=\"completed — coming back to you: 1/1 steps done. Details: walk-to [done) x1 — arrived at 554 -60 5\" id=6"}
+{"kind":"metrics","text":"[metrics] t=13680 distance blocks=1 max=497"}
+{"kind":"metrics","text":"[metrics] t=13880 distance blocks=1 max=497"}
+{"kind":"metrics","text":"[metrics] t=14080 distance blocks=1 max=497"}
+{"kind":"metrics","text":"[metrics] t=14280 distance blocks=1 max=497"}
+{"kind":"metrics","text":"[metrics] t=14480 distance blocks=1 max=497"}
+{"kind":"metrics","text":"[metrics] t=14680 distance blocks=1 max=497"}
+{"kind":"metrics","text":"[metrics] t=14880 distance blocks=1 max=497"}
+{"kind":"metrics","text":"[metrics] t=15080 distance blocks=1 max=497"}
+{"kind":"metrics","text":"[metrics] t=15280 distance blocks=1 max=497"}
+{"kind":"metrics","text":"[metrics] t=15480 distance blocks=1 max=497"}
+{"kind":"metrics","text":"[metrics] t=15680 distance blocks=1 max=497"}
+{"kind":"metrics","text":"[metrics] t=15880 distance blocks=1 max=497"}
+{"kind":"metrics","text":"[metrics] t=16000 opportunity offered=[op-1(build) op-2(find)] chosen=wait by=model_rejected why=\"the model chose WAIT\""}
+{"kind":"metrics","text":"[metrics] t=16080 distance blocks=1 max=497"}
+{"kind":"metrics","text":"[metrics] t=16280 distance blocks=1 max=497"}
+{"kind":"metrics","text":"[metrics] t=16480 distance blocks=1 max=497"}
+{"kind":"metrics","text":"[metrics] t=16680 distance blocks=1 max=497"}
+{"kind":"metrics","text":"[metrics] t=16880 distance blocks=1 max=497"}
+{"kind":"metrics","text":"[metrics] t=17080 distance blocks=1 max=497"}
+{"kind":"metrics","text":"[metrics] t=17220 opportunity offered=[op-1(build) op-2(find)] chosen=wait by=model_rejected why=\"the model chose WAIT\""}
+{"kind":"metrics","text":"[metrics] t=17280 distance blocks=1 max=497"}
+{"kind":"metrics","text":"[metrics] t=17480 distance blocks=1 max=497"}
+{"kind":"metrics","text":"[metrics] t=17680 distance blocks=1 max=497"}
+{"kind":"metrics","text":"[metrics] t=17880 distance blocks=1 max=497"}
+{"kind":"metrics","text":"[metrics] t=18080 distance blocks=1 max=497"}
+{"kind":"metrics","text":"[metrics] t=18280 distance blocks=1 max=497"}
+{"kind":"metrics","text":"[metrics] t=18460 opportunity offered=[op-1(build) op-2(find)] chosen=op-1 by=model"}
+{"kind":"metrics","text":"[metrics] t=18460 plan started request=\"building a cairn of cobblestone here\" steps=3 id=7"}
+{"kind":"metrics","text":"[metrics] t=18460 plan ended status=completed request=\"building a cairn of cobblestone here\" report=\"completed — building a cairn of cobblestone here: 3/3 steps done. Details: place minecraft:cobblestone [done) x1 — placed minecraft:cobbl...\" id=7"}
+{"kind":"metrics","text":"[metrics] t=18480 distance blocks=1 max=497"}
+{"kind":"metrics","text":"[metrics] t=18680 distance blocks=1 max=497"}
+{"kind":"metrics","text":"[metrics] t=18880 distance blocks=1 max=497"}
+{"kind":"metrics","text":"[metrics] t=19080 distance blocks=1 max=497"}
+{"kind":"metrics","text":"[metrics] t=19280 distance blocks=1 max=497"}
+{"kind":"metrics","text":"[metrics] t=19480 distance blocks=1 max=497"}
+{"kind":"metrics","text":"[metrics] t=19680 distance blocks=1 max=497"}
+{"kind":"metrics","text":"[metrics] t=19880 distance blocks=1 max=497"}
+{"kind":"metrics","text":"[metrics] t=20080 distance blocks=1 max=497"}
+{"kind":"metrics","text":"[metrics] t=20280 distance blocks=1 max=497"}
+{"kind":"metrics","text":"[metrics] t=20480 distance blocks=1 max=497"}
+{"kind":"metrics","text":"[metrics] t=20680 distance blocks=1 max=497"}
+{"kind":"metrics","text":"[metrics] t=20880 distance blocks=1 max=497"}
+{"kind":"metrics","text":"[metrics] t=20900 opportunity offered=[op-1(build) op-2(find)] chosen=wait by=model_rejected why=\"the model chose WAIT\""}
+{"kind":"metrics","text":"[metrics] t=21080 distance blocks=1 max=497"}
+{"kind":"metrics","text":"[metrics] t=21280 distance blocks=1 max=497"}
+{"kind":"metrics","text":"[metrics] t=21480 distance blocks=1 max=497"}
+{"kind":"metrics","text":"[metrics] t=21680 distance blocks=1 max=497"}
+{"kind":"metrics","text":"[metrics] t=21880 distance blocks=1 max=497"}
+{"kind":"metrics","text":"[metrics] t=22080 distance blocks=35 max=497 past-limit=true"}
+{"kind":"metrics","text":"[metrics] t=22083 intervention what=\"order: follow\""}
+{"kind":"metrics","text":"[metrics] t=22083 plan started request=\"follow\" steps=1 id=8"}
+{"kind":"metrics","text":"[metrics] t=22084 answer to=\"order: follow\" ticks=1 how=\"started follow\""}
+{"kind":"metrics","text":"[metrics] t=22083 plan ended status=completed request=\"follow\" report=\"completed — follow: 1/1 steps done. Details: follow [done) x1 — following you again\" id=8"}
+{"kind":"metrics","text":"[metrics] t=22140 gap end length=60 peak=35 limit=24"}
+{"kind":"metrics","text":"[metrics] t=22280 distance blocks=2 max=497"}
+{"kind":"metrics","text":"[metrics] t=22300 opportunity offered=[op-1(build) op-2(find)] chosen=wait by=model_rejected why=\"the model chose WAIT\""}
+{"kind":"metrics","text":"[metrics] t=22480 distance blocks=2 max=497"}
+{"kind":"metrics","text":"[metrics] t=22680 distance blocks=2 max=497"}
+{"kind":"metrics","text":"[metrics] t=22880 distance blocks=2 max=497"}
+{"kind":"metrics","text":"[metrics] t=23080 distance blocks=2 max=497"}
+{"kind":"metrics","text":"[metrics] t=23280 distance blocks=2 max=497"}
+{"kind":"metrics","text":"[metrics] t=23480 distance blocks=2 max=497"}
+{"kind":"metrics","text":"[metrics] t=23540 opportunity offered=[op-1(build) op-2(find)] chosen=op-1 by=model"}
+{"kind":"metrics","text":"[metrics] t=23540 plan started request=\"building a cairn of cobblestone here\" steps=3 id=9"}
+{"kind":"metrics","text":"[metrics] t=23560 plan ended status=completed request=\"building a cairn of cobblestone here\" report=\"completed — building a cairn of cobblestone here: 3/3 steps done. Details: place minecraft:cobblestone [done) x1 — placed minecraft:cobbl...\" id=9"}
+{"kind":"metrics","text":"[metrics] t=23680 distance blocks=2 max=497"}
+{"kind":"metrics","text":"[metrics] t=23880 distance blocks=2 max=497"}
