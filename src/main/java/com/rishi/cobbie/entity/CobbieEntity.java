@@ -15,6 +15,7 @@ import com.rishi.cobbie.craft.CraftChain;
 import com.rishi.cobbie.craft.CraftRecipes;
 import com.rishi.cobbie.movement.AutoJump;
 import com.rishi.cobbie.movement.Crawling;
+import com.rishi.cobbie.movement.Gliding;
 import com.rishi.cobbie.movement.Sneaking;
 import com.rishi.cobbie.movement.VehicleController;
 import com.rishi.cobbie.station.Brewing;
@@ -509,6 +510,39 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 			this.startedTick = startedTick;
 		}
 	}
+
+	// ---- elytra flight ----
+	/** How long he will walk toward an edge before deciding the ground never let go. */
+	private static final int GLIDE_TAKE_OFF_TICKS = 120;
+	/** One walking step toward the edge: the game's own friction and gravity do the rest. */
+	private static final double GLIDE_TAKE_OFF_STEP = 0.14;
+	/** A glide longer than this is aimed at the ground, so a flight over a void still ends. */
+	private static final int GLIDE_MAX_TICKS = 2400;
+
+	/**
+	 * Where the glide is heading, or null when he is not flying one. A square, not a living reference:
+	 * the owner can move, and a glide that chased a moving target would never decide where to land.
+	 */
+	private BlockPos glideGoal;
+	/** When the current glide started, and where: the two numbers a measured distance is taken from. */
+	private int glideFromTick;
+	/** Ticks spent walking off the edge before the ground let go; the take-off deadline. */
+	private int glideTakeOffTicks;
+	/** The tick the last rocket went off, so a second one inside its boost is not spent. */
+	private int glideBoostTick = -200;
+	/** Set when the glide must end on the ground: the wing is nearly spent, or the flight ran long. */
+	private boolean glideLanding;
+	/** The last refusal or ending, in the words the command, the panel and a test quote. */
+	private String glideNote = "";
+	/** The last fall the game charged him for, read back from inside its own damage call. */
+	private Landing landing;
+
+	/**
+	 * One fall as the game judged it: the distance it used, the damage it computed, and the health on
+	 * both sides of the hit. Recorded in {@link #causeFallDamage} so "the game's own figure" is a number
+	 * the world produced, not one this code solved for.
+	 */
+	public record Landing(double distance, int damage, float healthBefore, float healthAfter) {}
 
 	public CobbieEntity(EntityType<? extends PathfinderMob> type, Level level) {
 		super(type, level);
@@ -2338,6 +2372,7 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		breatheTick();
 		swimTick();
 		climbTick();
+		glideTick();
 
 		tasks.tick(System.currentTimeMillis());
 
@@ -3525,6 +3560,301 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	}
 
 	// ==================================================================
+	// Elytra flight
+	// ==================================================================
+
+	/** The game's own answer to "may I glide", asked rather than reproduced. */
+	public boolean canGlideNow() {
+		return canGlide();
+	}
+
+	/** Is he fall-flying right now, by the game's own flag? */
+	public boolean isGliding() {
+		return isFallFlying();
+	}
+
+	/** The last refusal or ending, for the command, the panel and a test that has to quote it. */
+	public String glideNote() {
+		return glideNote;
+	}
+
+	/** The last fall the game charged him for, or null since the last ask. */
+	public Landing lastLanding() {
+		return landing;
+	}
+
+	/**
+	 * The damage the game applies for a fall of this distance: its own {@code calculateFallDamage},
+	 * clamped at zero the way {@code causeFallDamage} does — below the safe-fall distance the raw
+	 * expression is negative, and a negative number is not damage.
+	 */
+	public int fallDamageFor(double distance) {
+		return Math.max(0, calculateFallDamage(distance, 1.0f));
+	}
+
+	/** The chest stack, the only slot {@code canGlideUsing} accepts an elytra in. */
+	private ItemStack chestGlider() {
+		return getItemBySlot(EquipmentSlot.CHEST);
+	}
+
+	private boolean hasGlider() {
+		return chestGlider().has(net.minecraft.core.component.DataComponents.GLIDER);
+	}
+
+	/** Damage points left on the wing: one point buys twenty glide ticks, so this is the fuel gauge. */
+	private int gliderPointsLeft() {
+		ItemStack glider = chestGlider();
+		return glider.isDamageableItem() ? glider.getMaxDamage() - glider.getDamageValue() : 0;
+	}
+
+	/** The four terms of {@code Player.tryToStartFallFlying}, with the game's own {@code canGlide} as judge. */
+	private Gliding.Refusal startRefusal() {
+		ItemStack chest = chestGlider();
+		return new Gliding.Start(isFallFlying(), canGlide(), isInLiquid(), onGround(),
+				chest.has(net.minecraft.core.component.DataComponents.GLIDER),
+				chest.nextDamageWillBreak()).refusal();
+	}
+
+	/**
+	 * Fly to {@code goal} the way a player takes off: from height, off an edge, with the wing equipped.
+	 *
+	 * <p>Asked while already falling, the game's check runs at once. Asked on the ground, he walks off
+	 * the edge first — because {@code canGlide()} is false there, and setting the flag on the ground
+	 * would be a lie the game clears on the next tick. In a flat field he never leaves the ground and the
+	 * take-off deadline reports that instead of pretending.
+	 *
+	 * @return blank when the attempt is under way; otherwise the reason it cannot start
+	 */
+	public String requestGlide(BlockPos goal) {
+		if (level() == null || level().isClientSide()) return "not on the server";
+		if (goal == null) return "no destination";
+		boolean alreadyFlying = isFallFlying();
+		cancelTask("i am taking off");
+		interrupt();
+		glideGoal = goal.immutable();
+		glideFromTick = tickCount;
+		glideTakeOffTicks = 0;
+		glideLanding = false;
+		landing = null;
+		if (alreadyFlying) {
+			glideNote = Gliding.Refusal.ALREADY_GLIDING.line();
+			return glideNote;
+		}
+		if (!onGround()) return tryStartGlide() ? "" : glideNote;
+		// On the ground the game's own check cannot pass. Walk off the edge and let it judge in the air.
+		if (!hasGlider()) {
+			glideNote = Gliding.Refusal.NO_GLIDER.line();
+			return glideNote;
+		}
+		if (gliderPointsLeft() < Gliding.MIN_TAKE_OFF_POINTS) {
+			glideNote = Gliding.Refusal.GLIDER_WORN.line();
+			return glideNote;
+		}
+		glideNote = "taking off";
+		return "";
+	}
+
+	/**
+	 * The game's own start: {@code canGlide()} decides, and the whole act is the one flag statement
+	 * {@code Player.startFallFlying} writes. Nothing here builds velocity.
+	 */
+	private boolean tryStartGlide() {
+		if (onClimbable()) {
+			glideNote = Gliding.Refusal.CANNOT_GLIDE.line();
+			return false;
+		}
+		Gliding.Refusal refusal = startRefusal();
+		if (refusal != null) {
+			glideNote = refusal.line();
+			return false;
+		}
+		setSharedFlag(7, true);
+		glideNote = "gliding";
+		glideFromTick = tickCount;
+		return true;
+	}
+
+	/** End the plan; the flag belongs to the game, so it is cleared through the game's own call. */
+	private void endGlide(String why) {
+		if (isFallFlying()) stopFallFlying();
+		glideGoal = null;
+		glideNote = why;
+		glideLanding = false;
+		glideTakeOffTicks = 0;
+	}
+
+	/** End the glide on the owner's word; the flag is cleared through the game's own call. */
+	public String stopGliding() {
+		if (glideGoal == null && !isFallFlying()) return "not gliding";
+		endGlide("stopped by my owner");
+		return glideNote;
+	}
+
+	/**
+	 * Spend one rocket, with him as its owner: the boost is the projectile's own tick, applied to a
+	 * fall-flying body, not a velocity this code writes.
+	 */
+	public boolean glideBoost() {
+		if (level() == null || level().isClientSide() || !isFallFlying()) {
+			glideNote = "not gliding";
+			return false;
+		}
+		ItemStack rocket = takeFirework();
+		if (rocket.isEmpty()) {
+			glideNote = "no firework rocket";
+			return false;
+		}
+		net.minecraft.world.entity.projectile.FireworkRocketEntity firework =
+				new net.minecraft.world.entity.projectile.FireworkRocketEntity(level(), rocket, this);
+		level().addFreshEntity(firework);
+		glideBoostTick = tickCount;
+		glideNote = "boosted";
+		return true;
+	}
+
+	/** One rocket out of the bag, or empty. */
+	private ItemStack takeFirework() {
+		for (int i = 0; i < inventory.getContainerSize(); i++) {
+			ItemStack stack = inventory.getItem(i);
+			if (!stack.is(Items.FIREWORK_ROCKET)) continue;
+			ItemStack one = stack.split(1);
+			if (stack.isEmpty()) inventory.setItem(i, ItemStack.EMPTY);
+			return one;
+		}
+		return ItemStack.EMPTY;
+	}
+
+	private boolean carriesFirework() {
+		for (int i = 0; i < inventory.getContainerSize(); i++) {
+			if (inventory.getItem(i).is(Items.FIREWORK_ROCKET)) return true;
+		}
+		return false;
+	}
+
+	/**
+	 * The glide's own state machine, run after the body has moved: landed, wing gone, forced down, or a
+	 * rocket worth spending.
+	 */
+	private void glideTick() {
+		if (glideGoal == null || level() == null || level().isClientSide() || isDeadOrDying()) return;
+		if (isFallFlying()) {
+			Gliding.End end = Gliding.ended(true, onGround(), canGlide());
+			if (end == Gliding.End.LANDED) {
+				endGlide("i landed");
+				return;
+			}
+			if (end == Gliding.End.GLIDER_GONE) {
+				giveUpGlide();
+				return;
+			}
+			if (tickCount - glideFromTick > GLIDE_MAX_TICKS) glideLanding = true;
+			if (gliderPointsLeft() <= Gliding.RESERVE_POINTS) glideLanding = true;
+			if (!glideLanding) {
+				double dx = glideGoal.getX() + 0.5 - getX();
+				double dz = glideGoal.getZ() + 0.5 - getZ();
+				double distance = Math.sqrt(dx * dx + dz * dz);
+				if (Gliding.boostWanted(getDeltaMovement().horizontalDistance(), distance,
+						carriesFirework(), tickCount - glideBoostTick)) {
+					glideBoost();
+				}
+			}
+			return;
+		}
+		if (onGround()) {
+			if (++glideTakeOffTicks > GLIDE_TAKE_OFF_TICKS) {
+				getNavigation().stop();
+				endGlide(Gliding.Refusal.NO_TAKE_OFF.line());
+			}
+			return;
+		}
+		// Airborne and not flying yet: the game's check decides, once, and names what stopped it.
+		if (!tryStartGlide()) endGlide(glideNote);
+	}
+
+	/** The wing the game took away mid-air: stop claiming a glide, say it once, and let physics fall. */
+	private void giveUpGlide() {
+		glideGoal = null;
+		glideNote = Gliding.Refusal.GLIDER_WORN.line();
+		glideLanding = false;
+		glideTakeOffTicks = 0;
+		sayToOwner("my elytra gave out");
+	}
+
+	/** One step off the edge, aimed at the goal. Only until the ground lets go. */
+	private void takeOffTick() {
+		if (glideGoal == null || level() == null || level().isClientSide()) return;
+		if (isFallFlying() || !onGround()) return;
+		double dx = glideGoal.getX() + 0.5 - getX();
+		double dz = glideGoal.getZ() + 0.5 - getZ();
+		float yaw = Gliding.yaw(dx, dz);
+		setYRot(yaw);
+		setYHeadRot(yaw);
+		// The bearing is taken from the goal, not from getLookAngle(): the look control runs after this
+		// hook and can turn his head mid-walk, and a take-off that follows a random head never reaches
+		// the edge. The pair is the game's own view-vector convention for this yaw.
+		double radians = Math.toRadians(yaw);
+		// A zero vertical movement reads as "not on the ground" in Entity.move, and with the flag able
+		// to start on any airborne tick that lie would launch the glide while he still stood on the
+		// block. Pressing gently down keeps the game's own ground answer true until the edge.
+		setDeltaMovement(-Math.sin(radians) * GLIDE_TAKE_OFF_STEP, -0.02,
+				Math.cos(radians) * GLIDE_TAKE_OFF_STEP);
+	}
+
+	/**
+	 * The one place a glide can be steered. {@code LivingEntity.travel} reads {@code getLookAngle()} and
+	 * nothing else, so the rotation is written immediately before that call — after the AI's move and look
+	 * controls have had their say, or they would overwrite it for the tick that matters.
+	 */
+	@Override
+	public void travel(Vec3 input) {
+		if (glideGoal != null && !level().isClientSide()) {
+			if (isFallFlying()) {
+				steerGlide();
+				super.travel(input);
+			} else if (onGround()) {
+				// The take-off step is the delta set by takeOffTick; the AI's own input is a stale
+				// navigation push that can point the other way, and it was cancelling the walk.
+				super.travel(Vec3.ZERO);
+			} else {
+				super.travel(input);
+			}
+			return;
+		}
+		super.travel(input);
+	}
+
+	private void steerGlide() {
+		double dx = glideGoal.getX() + 0.5 - getX();
+		double dz = glideGoal.getZ() + 0.5 - getZ();
+		double distance = Math.sqrt(dx * dx + dz * dz);
+		double height = getY() - glideGoal.getY();
+		float yaw = Gliding.yaw(dx, dz);
+		Vec3 velocity = getDeltaMovement();
+		float pitch = glideLanding
+				? Gliding.landingPitch()
+				: Gliding.pitch(height, distance, velocity.horizontalDistance(), velocity.y);
+		setYRot(yaw);
+		setYHeadRot(yaw);
+		setYBodyRot(yaw);
+		setXRot(pitch);
+	}
+
+	/**
+	 * The game's verdict on a fall, recorded where it is made. The distance, the damage figure and the
+	 * health either side are the game's own numbers; a test compares the health he lost with them instead
+	 * of solving the arithmetic again.
+	 */
+	@Override
+	public boolean causeFallDamage(double fallDistance, float damageModifier,
+								   net.minecraft.world.damagesource.DamageSource source) {
+		float before = getHealth();
+		int damage = Math.max(0, calculateFallDamage(fallDistance, damageModifier));
+		boolean hurt = super.causeFallDamage(fallDistance, damageModifier, source);
+		landing = new Landing(fallDistance, damage, before, getHealth());
+		return hurt;
+	}
+
+	// ==================================================================
 	// The body: sneak, crawl and the step-up
 	// ==================================================================
 
@@ -3537,6 +3867,20 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 
 	/** Whether the owner asked him to stay low, from {@code /cobbie sneak on}. */
 	private boolean sneakAsked;
+
+	/**
+	 * Is a glide being launched with a wing that can fly it? The sneak-at-a-lip rule reads this: the
+	 * drop in front of him is the plan, and a body that crouches at every edge would never take off.
+	 * The owner's own {@code /cobbie sneak on} is untouched — this only suppresses the automatic
+	 * lethal-drop reason, and only while a glider the game would accept is equipped.
+	 */
+	private boolean glideLaunching() {
+		ItemStack wing = chestGlider();
+		return glideGoal != null && !isPassenger()
+				&& !hasEffect(net.minecraft.world.effect.MobEffects.LEVITATION)
+				&& wing.has(net.minecraft.core.component.DataComponents.GLIDER)
+				&& !wing.nextDamageWillBreak();
+	}
 
 	/** Whether he is wearing the crawling body right now. */
 	private boolean crawling;
@@ -3563,6 +3907,7 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		sneakTick();
 		crawlTick();
 		autoJumpTick();
+		takeOffTick();
 	}
 
 	/**
@@ -3574,7 +3919,7 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	 */
 	private void sneakTick() {
 		Sneaking.Decision decision = Sneaking.decide(
-				new Sneaking.Situation(sneakAsked, lethalDropAhead(), hazardBeside()));
+				new Sneaking.Situation(sneakAsked, lethalDropAhead() && !glideLaunching(), hazardBeside()));
 		sneakWhy = decision.why();
 		setShiftKeyDown(decision.sneak());
 		applyPose();

@@ -47,6 +47,7 @@ public final class CobbieGameTests implements FabricClientGameTest {
             new CobbieSwimTest(),
             new CobbieOxygenTest(),
             new CobbieAscentTest(),
+            new CobbieElytraTest(),
             new CobbieSurfaceRefusalTest(),
             new CobbieBubbleColumnTest(),
             new CobbieRiverPathTest(),
