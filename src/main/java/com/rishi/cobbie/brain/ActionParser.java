@@ -205,7 +205,7 @@ public final class ActionParser {
 				|| verb.equals(ActionVocabulary.CHAT) || verb.equals(ActionVocabulary.CRAFT)
 				|| verb.equals(ActionVocabulary.DRIVE) || verb.equals(ActionVocabulary.EAT)
 				|| verb.equals(ActionVocabulary.PLANT) || verb.equals(ActionVocabulary.LEAD)
-				|| verb.equals(ActionVocabulary.TAME))
+				|| verb.equals(ActionVocabulary.TAME) || verb.equals(ActionVocabulary.BEACON))
 				&& target.isBlank()) {
 			problems.add("action #" + index + " (" + verb + ") needs a non-empty \"target\"");
 			return null;

@@ -94,6 +94,21 @@ class ActionVocabularyTest {
 	}
 
 	@Test
+	void beaconIsAFirstClassWorldAction() {
+		// A beacon is not a right-click: it is a menu, a payment from the game's own tag, and a
+		// pyramid the game measures. It has its own verb so the model can ask for a power by name.
+		assertEquals(ActionVocabulary.BEACON, ActionVocabulary.normalise("beacon"));
+		assertEquals(ActionVocabulary.BEACON, ActionVocabulary.normalise("set-beacon"));
+		assertTrue(ActionVocabulary.isAllowed(ActionVocabulary.BEACON));
+		assertTrue(ActionVocabulary.isWorldChanging(ActionVocabulary.BEACON));
+		assertTrue(ActionVocabulary.provesWorld(ActionVocabulary.BEACON));
+		assertFalse(ActionVocabulary.needsPosition(ActionVocabulary.BEACON),
+				"0,0,0 means the nearest beacon, like bonemeal's nearest plant");
+		assertTrue(ActionVocabulary.describe().contains(ActionVocabulary.BEACON
+				+ " (x,y,z of a beacon, or 0,0,0 for the nearest one;"));
+	}
+
+	@Test
 	void driveDescriptionNamesVehicleKindAndStoppingBehavior() {
 		assertTrue(ActionVocabulary.describe().contains(
 				ActionVocabulary.DRIVE + " (needs x,y,z; target = boat|minecart; drives there and stops)"),
