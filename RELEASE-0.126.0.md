@@ -77,6 +77,10 @@ Also learned: a take-off step with a zero vertical velocity reads as "not on the
   prints the game's figure (0) rather than inventing a number. A landing flare would be a second slice.
 - **No autonomous use.** The glide is an owner command (`/cobbie glide`) and a method on the body; the
   opportunity assessor does not offer it.
+- **Water, slime, a mid-air passenger and client rendering are untested.** The proof is the server-side
+  movement of one `PathfinderMob`; it says nothing about how the wing is drawn on a remote client or how
+  another mob subclass behaves. Of the four full runs at this geometry, the glide measured 85.2, 84.6, 85.0 and
+  83.6 blocks in 62, 61, 61 and 63 ticks — consistent, but four runs of one scenario.
 - **A wing that gives out mid-air ends the glide, not the fall.** The controller stops claiming the
   glide and the game charges its own fall damage; there is no slow-fall rescue in this slice.
 - Steering a boat, sleeping and the night session are untouched.

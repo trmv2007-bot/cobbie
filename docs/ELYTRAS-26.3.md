@@ -195,6 +195,10 @@ Lifetime is `10 * (1 + flightDuration) + random(6) + random(7)`; a default rocke
 
 ## The answer
 
+**Scope of this finding.** It is a statement about the server-side movement path for one `PathfinderMob`
+(Cobbie), proved in a live client gametest. Client-side wing rendering, multiplayer tracking, and every
+other mob subclass were not exercised and are not claimed here.
+
 **Yes.** A `PathfinderMob` can glide: the flag, the travel branch, the steering input, the durability
 and the landing damage are all `LivingEntity` code. The only `Player` code is the one-line starter and
 the creative-flight exception.

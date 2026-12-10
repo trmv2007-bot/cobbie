@@ -3875,7 +3875,11 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	 * lethal-drop reason, and only while a glider the game would accept is equipped.
 	 */
 	private boolean glideLaunching() {
-		return glideGoal != null && hasGlider() && !chestGlider().nextDamageWillBreak();
+		ItemStack wing = chestGlider();
+		return glideGoal != null && !isPassenger()
+				&& !hasEffect(net.minecraft.world.effect.MobEffects.LEVITATION)
+				&& wing.has(net.minecraft.core.component.DataComponents.GLIDER)
+				&& !wing.nextDamageWillBreak();
 	}
 
 	/** Whether he is wearing the crawling body right now. */
