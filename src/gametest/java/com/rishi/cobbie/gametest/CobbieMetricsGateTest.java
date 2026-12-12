@@ -15,6 +15,7 @@ import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestSingleplayerContext;
 import net.minecraft.client.gui.screens.worldselection.WorldCreationUiState;
+import net.minecraft.world.level.gamerules.GameRules;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.world.Difficulty;
@@ -112,10 +113,10 @@ public final class CobbieMetricsGateTest implements FabricClientGameTest {
             // His own cycle stands down: the gate asks, one question at a time, so a second plan cannot
             // start underneath an assertion. The cycle's own gates are covered by CobbieInitiativeTest.
             CobbieTestSupport.command(server, "cobbie autonomy assistive");
-            CobbieTestSupport.command(server, "gamerule advanceTime false");
-            CobbieTestSupport.command(server, "gamerule doMobSpawning false");
-            CobbieTestSupport.command(server, "gamerule doFireTick false");
-            CobbieTestSupport.command(server, "gamerule randomTickSpeed 0");
+            CobbieTestSupport.rule(server, GameRules.ADVANCE_TIME, false);
+            CobbieTestSupport.rule(server, GameRules.SPAWN_MOBS, false);
+            CobbieTestSupport.rule(server, GameRules.FIRE_SPREAD_RADIUS_AROUND_PLAYER, 0);
+            CobbieTestSupport.rule(server, GameRules.RANDOM_TICK_SPEED, 0);
             CobbieTestSupport.command(server, "time set noon");
 
             OpportunitySelector.setScript(cards -> {
@@ -218,11 +219,11 @@ public final class CobbieMetricsGateTest implements FabricClientGameTest {
             CobbieTestSupport.permit(server, "collection", true);
             CobbieTestSupport.permit(server, "exploration", true);
             CobbieTestSupport.permit(server, "combat", true);
-            CobbieTestSupport.command(server, "gamerule advanceTime false");
-            CobbieTestSupport.command(server, "gamerule doMobSpawning false");
-            CobbieTestSupport.command(server, "gamerule doFireTick false");
-            CobbieTestSupport.command(server, "gamerule randomTickSpeed 0");
-            CobbieTestSupport.command(server, "gamerule keepInventory true");
+            CobbieTestSupport.rule(server, GameRules.ADVANCE_TIME, false);
+            CobbieTestSupport.rule(server, GameRules.SPAWN_MOBS, false);
+            CobbieTestSupport.rule(server, GameRules.FIRE_SPREAD_RADIUS_AROUND_PLAYER, 0);
+            CobbieTestSupport.rule(server, GameRules.RANDOM_TICK_SPEED, 0);
+            CobbieTestSupport.rule(server, GameRules.KEEP_INVENTORY, true);
             // Midnight, not noon: this session has two zombies in the open, and a one-health zombie in
             // direct sunlight burns to death before the first question is asked about it. The clock is
             // frozen, so it stays midnight for the whole five minutes.
@@ -400,7 +401,10 @@ public final class CobbieMetricsGateTest implements FabricClientGameTest {
             zombie.setNoAi(true);
             zombie.setPersistenceRequired();
             if (target != null) zombie.setTarget(target);
-            level.addFreshEntity(zombie);
+            if (!level.addFreshEntity(zombie)) {
+                throw new AssertionError("the game refused to place a zombie " + distance + " blocks from"
+                        + " him on bearing " + bearing[0] + "," + bearing[1]);
+            }
             if (cobbie.hasLineOfSight(zombie)) return zombie;
             zombie.discard();
         }

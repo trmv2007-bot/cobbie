@@ -17,6 +17,7 @@ import net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestSingleplayerContext;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.gui.screens.worldselection.WorldCreationUiState;
+import net.minecraft.world.level.gamerules.GameRules;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
@@ -242,14 +243,14 @@ public final class CobbieUnscriptedSessionTest implements FabricClientGameTest {
     // ==================================================================
 
     private static void setup(TestServerContext server, CobbieEntity cobbie) {
-        CobbieTestSupport.command(server, "gamerule advance_time false");
-        CobbieTestSupport.command(server, "gamerule spawn_monsters false");
-        CobbieTestSupport.command(server, "gamerule spawn_mobs false");
-        CobbieTestSupport.command(server, "gamerule fire_spread_radius_around_player 0");
-        CobbieTestSupport.command(server, "gamerule random_tick_speed 0");
-        CobbieTestSupport.command(server, "gamerule keep_inventory true");
+        CobbieTestSupport.rule(server, GameRules.ADVANCE_TIME, false);
+        CobbieTestSupport.rule(server, GameRules.SPAWN_MONSTERS, false);
+        CobbieTestSupport.rule(server, GameRules.SPAWN_MOBS, false);
+        CobbieTestSupport.rule(server, GameRules.FIRE_SPREAD_RADIUS_AROUND_PLAYER, 0);
+        CobbieTestSupport.rule(server, GameRules.RANDOM_TICK_SPEED, 0);
+        CobbieTestSupport.rule(server, GameRules.KEEP_INVENTORY, true);
         // The owner has to keep the health he loses: a few hearts that heal in a minute is not the scene.
-        CobbieTestSupport.command(server, "gamerule natural_health_regeneration false");
+        CobbieTestSupport.rule(server, GameRules.NATURAL_HEALTH_REGENERATION, false);
         CobbieTestSupport.command(server, "time set noon");
         CobbieTestSupport.command(server, "weather clear");
         for (String permit : List.of("mining", "building", "collection", "exploration", "combat",
@@ -950,25 +951,23 @@ public final class CobbieUnscriptedSessionTest implements FabricClientGameTest {
         }
     }
 
+    /**
+     * Play, sampling every tick, until the fact first holds; the server tick it held on, or -1. The
+     * tick is read inside the predicate, so a step that says "N ticks later" is measuring the fact and
+     * not the wait's return.
+     */
+    private static int waitTick(TestServerContext server, SessionJournal journal, int deadline,
+            java.util.function.Predicate<MinecraftServer> done) {
+        return CobbieTestSupport.tickWhen(server, deadline, s -> {
+            journal.sample(s);
+            return done.test(s);
+        });
+    }
+
     /** Play until the condition is true or the deadline passes; returns whether it was true. */
     private static boolean waitUntil(TestServerContext server, SessionJournal journal, int deadline,
             java.util.function.Predicate<MinecraftServer> done) {
-        int now = ticks(server);
-        if (now >= deadline) return false;
-        final boolean[] seen = {false};
-        try {
-            server.waitFor(s -> {
-                journal.sample(s);
-                if (done.test(s)) {
-                    seen[0] = true;
-                    return true;
-                }
-                return s.getTickCount() >= deadline;
-            }, deadline - now + 400);
-        } catch (Throwable never) {
-            return false;
-        }
-        return seen[0];
+        return waitTick(server, journal, deadline, done) >= 0;
     }
 
     /** The owner's own words, through the client's chat connection: the shipped path, not a probe. */

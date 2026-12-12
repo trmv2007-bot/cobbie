@@ -12,6 +12,7 @@ import net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestSingleplayerContext;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.gui.screens.worldselection.WorldCreationUiState;
+import net.minecraft.world.level.gamerules.GameRules;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.Difficulty;
@@ -61,7 +62,7 @@ public final class CobbieWeaponTest implements FabricClientGameTest {
             CobbieTestSupport.permit(server, "combat", true);
             // Midnight, and pinned: a summoned zombie burns in daylight, and a fire tick is a health
             // drop that is not his swing — the one number this measurement cannot have inside it.
-            CobbieTestSupport.command(server, "gamerule advanceTime false");
+            CobbieTestSupport.rule(server, GameRules.ADVANCE_TIME, false);
             CobbieTestSupport.command(server, "time set midnight");
             CobbieTestSupport.command(server, "effect give @p minecraft:resistance 1200 4 true");
             CobbieTestSupport.command(server, "effect give @p minecraft:regeneration 1200 2 true");

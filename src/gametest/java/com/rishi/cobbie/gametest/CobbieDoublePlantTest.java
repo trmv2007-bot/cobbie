@@ -7,6 +7,7 @@ import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestSingleplayerContext;
 import net.minecraft.client.gui.screens.worldselection.WorldCreationUiState;
+import net.minecraft.world.level.gamerules.GameRules;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.world.Difficulty;
@@ -60,7 +61,7 @@ public final class CobbieDoublePlantTest implements FabricClientGameTest {
             CobbieTestSupport.permit(server, "building", true);
             CobbieTestSupport.permit(server, "mining", true);
             CobbieTestSupport.command(server, "cobbie stay");
-            CobbieTestSupport.command(server, "gamerule spawn_mobs false");
+            CobbieTestSupport.rule(server, GameRules.SPAWN_MOBS, false);
 
             BlockPos origin = server.computeOnServer(s -> CobbieTestSupport.owner(s).blockPosition()
                     .offset(0, 0, 6));

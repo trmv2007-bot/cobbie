@@ -119,7 +119,9 @@ public final class CobbiePerfTest implements FabricClientGameTest {
     }
 
     private static void kill(TestServerContext server) {
-        CobbieTestSupport.command(server, "kill @e[type=cobbie]");
+        // Removing through the world, not `kill @e[type=cobbie]`: the command's type argument needs the
+        // namespace, and "nothing to kill" is a legal refusal this class does not want to assert on.
+        CobbieTestSupport.removeAll(server, CobbieEntity.class);
         try {
             server.waitFor(s -> CobbieTestSupport.cobbie(s).isEmpty(), 120);
         } catch (Throwable ignored) {

@@ -6,6 +6,7 @@ import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestSingleplayerContext;
 import net.minecraft.client.gui.screens.worldselection.WorldCreationUiState;
+import net.minecraft.world.level.gamerules.GameRules;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.Difficulty;
 import net.minecraft.world.entity.Entity;
@@ -45,7 +46,7 @@ public final class CobbieRangedCrossbowTest implements FabricClientGameTest {
 			CobbieTestSupport.spawn(context, server);
 			CobbieTestSupport.command(server, "cobbie stay");
 			CobbieTestSupport.permit(server, "combat", true);
-			CobbieTestSupport.command(server, "gamerule advanceTime false");
+			CobbieTestSupport.rule(server, GameRules.ADVANCE_TIME, false);
 			CobbieTestSupport.command(server, "time set midnight");
 			CobbieTestSupport.command(server, "effect give @p minecraft:resistance 1200 4 true");
 			CobbieTestSupport.command(server, "effect give @p minecraft:regeneration 1200 2 true");

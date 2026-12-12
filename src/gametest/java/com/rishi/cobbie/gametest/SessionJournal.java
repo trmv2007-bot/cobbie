@@ -174,6 +174,11 @@ final class SessionJournal {
     void sample(MinecraftServer s) {
         ServerPlayer owner = s.getPlayerList().getPlayers().isEmpty() ? null : s.getPlayerList().getPlayers().get(0);
         if (owner == null) return;
+        // The recorder's clock is the server's, read before anything about the body is: a sample taken
+        // on the entity's own tick count stops when the entity stops ticking, which is exactly the
+        // period worth recording (200 entity ticks across 24 wall minutes read as a quiet spell). This
+        // line is what makes the journal able to say how long the hole was.
+        tick = s.getTickCount();
         CobbieEntity cobbie = cobbie(s);
         if (cobbie == null) {
             // A body that is not in any loaded world cannot be measured from its own tick; the owner's
@@ -190,7 +195,6 @@ final class SessionJournal {
             marks.add("t=" + s.getTickCount() + " body back after " + missingSamples + " missing sample(s)");
         }
         missingSamples = 0;
-        tick = s.getTickCount();
         samples++;
         BlockPos feet = cobbie.blockPosition();
         // A body can be in a chunk the owner's window has dropped. Reading a block there parks this
@@ -607,6 +611,11 @@ final class SessionJournal {
 
     int missingSamples() {
         return missingSamples;
+    }
+
+    /** The server tick of the last sample — advanced even when the body was not there to sample. */
+    int tick() {
+        return tick;
     }
 
     double ownerHealth() {

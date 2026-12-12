@@ -13,6 +13,7 @@ import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestSingleplayerContext;
 import net.minecraft.client.gui.screens.worldselection.WorldCreationUiState;
+import net.minecraft.world.level.gamerules.GameRules;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.world.Difficulty;
@@ -75,8 +76,8 @@ public final class CobbiePermissionTest implements FabricClientGameTest {
             // plan starting underneath an assertion is the flakiest thing in this suite.
             CobbieTestSupport.command(server, "cobbie autonomy assistive");
             CobbieTestSupport.command(server, "cobbie stay");
-            CobbieTestSupport.command(server, "gamerule advanceTime false");
-            CobbieTestSupport.command(server, "gamerule doMobSpawning false");
+            CobbieTestSupport.rule(server, GameRules.ADVANCE_TIME, false);
+            CobbieTestSupport.rule(server, GameRules.SPAWN_MOBS, false);
             CobbieTestSupport.command(server, "time set noon");
 
             // Hungry with nothing to eat: the only state the hunting rule allows. His own eating policy
