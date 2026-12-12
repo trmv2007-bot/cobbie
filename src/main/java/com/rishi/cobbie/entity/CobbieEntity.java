@@ -24,6 +24,7 @@ import com.rishi.cobbie.station.QuickMove;
 import com.rishi.cobbie.station.Smithing;
 import com.rishi.cobbie.net.CobbiePanelPayload;
 import com.rishi.cobbie.metrics.Metrics;
+import com.rishi.cobbie.presence.DefenceReflex;
 import com.rishi.cobbie.presence.FollowSight;
 import com.rishi.cobbie.presence.Narrator;
 import com.rishi.cobbie.presence.NightLight;
@@ -242,6 +243,8 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	 * rather than a scan.
 	 */
 	private static final int WARN_INTERVAL_TICKS = 5;
+	/** The reflex's aim: one path every half second while the attacker is out of reach, not per tick. */
+	private static final int REFLEX_REPATH_TICKS = 10;
 	/** How far round himself he will look for two animals of a kind. */
 	private static final int BREED_RADIUS = 8;
 	/** How far round himself he will tend a farm. A plot is small; a field he walks. */
@@ -335,6 +338,19 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	private int lastSwingTick;
 	/** The draw in progress, the cached shoot-or-swing answer, and the tridents that must come home. */
 	private final RangedCombat.State ranged = new RangedCombat.State();
+	/**
+	 * The one attacker the reflex is answering, by identity, and the last tick the reflex aimed his feet.
+	 *
+	 * <p>One target at a time is the rule: while this identity is alive and still qualifies, nothing
+	 * else is chosen. It is not a second {@code getTarget()} — the game's own target is the one the
+	 * melee goal and the attack verb read, and this only says who put it there.
+	 */
+	private UUID reflexTarget;
+	private int reflexRepathTick;
+	/** Marks for the release note: the reflex's own ticks for acquisition, first reach, first blow. */
+	private int reflexAcquiredTick = -1;
+	private int reflexReachTick = -1;
+	private int reflexBlowTick = -1;
 	/**
 	 * What he is fighting, by identity rather than by the entity handle: a target that dies or walks out of
 	 * a loaded chunk leaves {@code getTarget()} null, and "nothing left to fight" then has to be able to say
@@ -630,8 +646,9 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		this.goalSelector.addGoal(4, new LookAtPlayerGoal(this, Player.class, 8.0f));
 		this.goalSelector.addGoal(5, new RandomLookAroundGoal(this));
 		// Deliberately absent: FollowMobGoal (it would trail whoever was nearest, not the owner)
-		// and any unrestricted NearestAttackableTargetGoal (a combat-permission bypass).
-		this.targetSelector.addGoal(1, new OwnerDefenseGoal(this));
+		// and any unrestricted NearestAttackableTargetGoal (a combat-permission bypass). The
+		// defensive target is set by the reflex in tick(), not by a goal: a goal's canUse is
+		// checked on the game's schedule, and a hostile already on the owner cannot wait for it.
 	}
 
 	/**
@@ -710,46 +727,6 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		@Override
 		public void stop() {
 			RangedCombat.cancel(cobbie);
-		}
-	}
-
-	/** Defensive targeting: hostiles only, and only when they threaten the owner or Cobbie. */
-	private static final class OwnerDefenseGoal extends Goal {
-		private final CobbieEntity cobbie;
-		private int scanCooldown;
-
-		OwnerDefenseGoal(CobbieEntity cobbie) {
-			this.cobbie = cobbie;
-		}
-
-		@Override
-		public boolean canUse() {
-			if (!CobbieConfig.isCombatAllowed()) return false;
-			// Choosing a new fight while running from one is how a retreat becomes a death.
-			if (cobbie.isRetreating()) return false;
-			LivingEntity current = cobbie.getTarget();
-			if (current != null && current.isAlive()) return false;
-			if (--scanCooldown > 0) return false;
-			scanCooldown = 20;
-			return cobbie.findThreatToDefendAgainst() != null;
-		}
-
-		@Override
-		public void start() {
-			LivingEntity threat = cobbie.findThreatToDefendAgainst();
-			if (threat != null) cobbie.setTarget(threat);
-		}
-
-		@Override
-		public boolean canContinueToUse() {
-			if (!CobbieConfig.isCombatAllowed()) return false;
-			LivingEntity target = cobbie.getTarget();
-			return target != null && target.isAlive() && cobbie.isLegalTarget(target);
-		}
-
-		@Override
-		public void stop() {
-			cobbie.setTarget(null);
 		}
 	}
 
@@ -2368,6 +2345,10 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		followOwnerTick();
 		leadWatchTick();
 		threatWatchTick();
+		// The wolf half: a hostile already on the owner is answered here, this tick, with no
+		// shortlist, no plan and no model round trip. The goal selector reads the target it sets
+		// on its next tick, and the melee goal still owns the chase when a plan set the target.
+		reflexTick();
 		sampleDistance();
 		breatheTick();
 		swimTick();
@@ -2456,8 +2437,9 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	 * <p><b>This is the one thing he may say without a plan</b>, and the exception is worth stating: a
 	 * warning that waits for the assessor, a model round trip and a plan would arrive after the bite. The
 	 * words are the whole behaviour and they are one sentence long, so they are said here. What he may
-	 * <em>do</em> about it is still an opportunity like everything else — the threat that is coming for
-	 * the owner is already offered as a {@code protect}, through the same assessor and the same model.
+	 * <em>do</em> about the same hostile is {@link #reflexTick()} when it is already on them; anything
+	 * further out is still an opportunity, offered as a {@code protect} through the assessor and the
+	 * model.
 	 *
 	 * <p>Two readings decide it, both the game's: the hostile's own AI has chosen the owner as its target,
 	 * and the owner's eyes are not on it — {@code hasLineOfSight} <em>and</em> the owner's own look
@@ -2481,6 +2463,149 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	}
 
 	/**
+	 * The reflex: answer the hostile that is already coming for the owner, this tick, with no model call.
+	 *
+	 * <p>The 0.126.0 night is the reason. He had the zombie as his target eighteen ticks before the
+	 * first bite and still landed his first blow eighty-five ticks after it, with the model's
+	 * {@code protect} choice taking 1,973 ms on the way. A warning with no reflex is a companion who
+	 * narrates the owner being eaten.
+	 *
+	 * <p><b>What this does not do.</b> It does not go looking for a mob, does not patrol, does not
+	 * break off a fight, and does not ask the model anything. A hostile that is merely in sight, a mob
+	 * that hit the owner once and left the radius, and a second attacker while the first is being
+	 * answered are all the model's to choose — {@link DefenceReflex} states the line and the radius.
+	 *
+	 * <p><b>The priority order is the existing one, not a second one.</b> A retreat owns his feet
+	 * (fighting while falling back is the death the retreat avoids), fire or a hazard on his body comes
+	 * before a fight (the order {@code urgentBusiness} already states), and combat off is off. A live
+	 * target the owner or a plan put there is not replaced: an explicit instruction outranks a reflex,
+	 * exactly as the old defensive goal refused to retarget while a plan owned one.
+	 */
+	private void reflexTick() {
+		if (!CobbieConfig.isCombatAllowed() || isRetreating() || isOnFire() || hazardOnBody() != null) {
+			releaseReflex();
+			return;
+		}
+		LivingEntity held = reflexHeld();
+		if (held != null) {
+			if (!DefenceReflex.holds(held, owner(), this)) {
+				releaseReflex();
+			} else {
+				engage(held);
+				return;
+			}
+		} else if (reflexTarget != null) {
+			releaseReflex();
+		}
+		LivingEntity current = getTarget();
+		if (current != null && current.isAlive() && !current.isRemoved()) return;
+		if (current != null) setTarget(null);
+		LivingEntity threat = findReflexAttacker();
+		if (threat == null) return;
+		reflexTarget = threat.getUUID();
+		reflexAcquiredTick = this.tickCount;
+		reflexReachTick = -1;
+		reflexBlowTick = -1;
+		setTarget(threat);
+		Cobbie.LOGGER.info("[reflex] answering the {} on {} at {} blocks with no model call (t={})",
+				threat.getName().getString(),
+				DefenceReflex.onOwner(threat, owner()) ? "the owner" : "me",
+				Math.round(Math.sqrt(threat.distanceToSqr(owner() == null ? this : owner()))),
+				this.tickCount);
+		engage(threat);
+	}
+
+	/** Keep the one target the reflex owns, or drop ownership when a plan or an order has taken it. */
+	private void engage(LivingEntity threat) {
+		// A plan's own attack step owns the fight while it runs, and an owner's order is not the
+		// reflex's to release. The reflex steps aside; it re-acquires when the plan ends and the
+		// attacker is still there.
+		if (active != null && ActionVocabulary.ATTACK.equals(active.action())) {
+			reflexTarget = null;
+			return;
+		}
+		LivingEntity current = getTarget();
+		if (current == null) {
+			setTarget(threat);
+		} else if (!current.getUUID().equals(threat.getUUID())) {
+			// A live target the owner or a plan put there outranks the reflex's choice. The reflex
+			// waits for that fight to end rather than hijacking it; the next tick re-reads the world.
+			reflexTarget = null;
+			return;
+		}
+		this.getLookControl().setLookAt(threat, 30.0f, 30.0f);
+		boolean inReach = this.getAttackRangeWith(this.getMainHandItem())
+				.isInRange(this, threat.getBoundingBox(), 0.0) && this.hasLineOfSight(threat);
+		if (inReach && reflexReachTick < 0) reflexReachTick = this.tickCount;
+		if (trySwingAt(threat)) {
+			if (reflexBlowTick < 0) reflexBlowTick = this.tickCount;
+			return;
+		}
+		if (inReach) return; // in reach: the weapon's own cooldown is the only thing left
+		// One aim every half second, not a repath every tick: the target is moving, the path
+		// does not have to be re-planned at 20 Hz to follow it.
+		if (this.tickCount - reflexRepathTick >= REFLEX_REPATH_TICKS) {
+			reflexRepathTick = this.tickCount;
+			getNavigation().moveTo(threat, 1.0);
+		}
+	}
+
+	/** The attacker the reflex is holding, or null when it died, left the world, or was cleared. */
+	private LivingEntity reflexHeld() {
+		if (reflexTarget == null || !(level() instanceof ServerLevel world)) return null;
+		Entity found = world.getEntity(reflexTarget);
+		if (!(found instanceof LivingEntity living) || !living.isAlive() || living.isRemoved()) return null;
+		return living;
+	}
+
+	/** Let the held target go, but only if the game's target is still the one the reflex set. */
+	private void releaseReflex() {
+		if (reflexTarget == null) return;
+		LivingEntity current = getTarget();
+		if (current != null && current.getUUID().equals(reflexTarget)) setTarget(null);
+		reflexTarget = null;
+		reflexAcquiredTick = -1;
+		reflexReachTick = -1;
+		reflexBlowTick = -1;
+	}
+
+	/** The nearest qualifying attacker of the owner or of him, by the rule's own order. */
+	private LivingEntity findReflexAttacker() {
+		ServerPlayer owner = owner();
+		java.util.Set<LivingEntity> found = new java.util.LinkedHashSet<>();
+		if (owner != null && owner.level() == level()) {
+			found.addAll(level().getEntitiesOfClass(LivingEntity.class,
+					new AABB(owner.blockPosition()).inflate(DefenceReflex.RADIUS),
+					e -> e.isAlive() && DefenceReflex.answers(e, owner, this)));
+		}
+		found.addAll(level().getEntitiesOfClass(LivingEntity.class,
+				new AABB(blockPosition()).inflate(DefenceReflex.RADIUS),
+				e -> e.isAlive() && DefenceReflex.answers(e, owner, this)));
+		return found.isEmpty() ? null : realThreat(new ArrayList<>(found));
+	}
+
+	/** The reflex's own tick when it acquired the held attacker; -1 when none is held. */
+	public int reflexAcquiredTick() {
+		return reflexAcquiredTick;
+	}
+
+	/** The reflex's own tick when the game's own reach and sight first allowed a swing. */
+	public int reflexReachTick() {
+		return reflexReachTick;
+	}
+
+	/** The reflex's own tick when the first swing on the held attacker landed. */
+	public int reflexBlowTick() {
+		return reflexBlowTick;
+	}
+
+	/** Whether the reflex is what put the current target there, for the panel and the status tag. */
+	public boolean reflexEngaged() {
+		LivingEntity current = getTarget();
+		return reflexTarget != null && current != null && reflexTarget.equals(current.getUUID());
+	}
+
+	/**
 	 * Ask what he could do, and let the model pick one — the whole of his autonomy, once per change.
 	 *
 	 * <p>Four gates, each with a reason: <b>the switch is on</b>, <b>creative autonomy only</b> (assistive
@@ -2498,6 +2623,9 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		if (!CobbieConfig.isInitiativeAllowed()) return;
 		if (!CobbieConfig.isCreative()) return;
 		if (isBusy() || active != null || pendingOutcome != null) return;
+		// The reflex is answering a hostile that is already on the owner. Asking the model what to
+		// do now is the loop this slice removes: the answer cannot arrive in time to matter.
+		if (reflexEngaged()) return;
 		// While a return is owed he does not take on new work of his own: the return is what he does
 		// when idle, and a fresh opportunity chosen mid-walk is exactly what would keep him out there.
 		if (separationReturn.open()) return;
@@ -2579,6 +2707,7 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 				default -> "busy";
 			};
 		}
+		if (reflexEngaged()) return "defending";
 		if (tasks != null && tasks.hasActiveTask()) return "working";
 		if (isBusy()) return "working";
 		if (com.rishi.cobbie.brain.CobbieBrain.inFlightCount() > 0) return "thinking…";
@@ -4283,6 +4412,7 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		hunted = null;
 		huntedName = null;
 		active = null;
+		reflexTarget = null;
 		brew = null;
 		fetch = null;
 		activeTarget = null;
