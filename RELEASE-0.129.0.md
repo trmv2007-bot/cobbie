@@ -1,6 +1,6 @@
-# Cobbie 0.130.0 — the harness stops lying
+# Cobbie 0.129.0 — the harness stops lying
 
-Artifact: `cobbie-0.130.0.jar`.
+Artifact: `cobbie-0.129.0.jar`.
 
 Four arcs lost hours in `src/gametest/` rather than in the mod: a spawn helper that answered the
 previous body because it searched by distance, a placement helper that returned arithmetic it never
@@ -89,6 +89,10 @@ No production code changed.
 
 ## What was not measured, and why
 
+- **The harness is proved independently of any model.** `CobbieHarnessTest` is not a session day and
+  needs no provider: it holds the recorder's clock across a period with no entity tick and the tick a
+  scheduled fact landed on, which is the machinery the session classes quote. The two session classes
+  below could not add to that on this machine, and neither they nor the mod were the reason.
 - **`CobbieUnscriptedSessionTest` and `CobbieNightSessionTest` could not be measured on this machine.**
   Both red only on model-availability checks: `the model never answered a question: 26 asked, model=0,
   rejected=0, unanswered=26 (brain DISCONNECTED — no API key yet)` and, at night,
