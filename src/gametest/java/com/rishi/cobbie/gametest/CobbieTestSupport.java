@@ -375,25 +375,42 @@ final class CobbieTestSupport {
      * produced for a player standing in the same place.
      */
     static BlockState playerUseOnBlock(TestServerContext server, Spot where, Item item) {
+        return playerClickAt(server, where.feet(), where.square(),
+                new BlockHitResult(Vec3.atCenterOf(where.clicked()).relative(where.face(), 0.5),
+                        where.face(), where.clicked(), false), item);
+    }
+
+    /**
+     * The same oracle, but with the click named as a point rather than a face centre.
+     *
+     * <p>A player's aim carries a height, and one block's rules read it: {@code SlabBlock} is
+     * {@code type=top} when {@code getClickLocation().y - clickedPos.y > 0.5} and {@code type=bottom}
+     * otherwise (26.3 {@code SlabBlock.getStateForPlacement}). A face-centre click is exactly 0.5, so
+     * every slab a face-centre click places is bottom; the upper-half and lower-half clicks are how the
+     * game is asked for the two states.
+     *
+     * @param target the square the block has to appear in
+     * @param hit    the click, exactly as the client sends it: block, face, and location
+     */
+    static BlockState playerClickAt(TestServerContext server, BlockPos feet, BlockPos target,
+                                    BlockHitResult hit, Item item) {
         return server.computeOnServer(s -> {
             ServerPlayer owner = owner(s);
             ServerLevel level = s.overworld();
-            Vec3 aim = Vec3.atCenterOf(where.square());
-            double dx = aim.x - (where.feet().getX() + 0.5);
-            double dy = aim.y - (where.feet().getY() + 1.62);
-            double dz = aim.z - (where.feet().getZ() + 0.5);
+            Vec3 aim = hit.getLocation();
+            double dx = aim.x - (feet.getX() + 0.5);
+            double dy = aim.y - (feet.getY() + 1.62);
+            double dz = aim.z - (feet.getZ() + 0.5);
             double flat = Math.sqrt(dx * dx + dz * dz);
             float yaw = (float) (Math.atan2(dz, dx) * 180.0 / Math.PI) - 90.0f;
             float pitch = (float) (-(Math.atan2(dy, flat) * 180.0 / Math.PI));
-            owner.teleportTo(level, where.feet().getX() + 0.5, where.feet().getY(),
-                    where.feet().getZ() + 0.5, Set.of(), yaw, pitch, true);
+            owner.teleportTo(level, feet.getX() + 0.5, feet.getY(),
+                    feet.getZ() + 0.5, Set.of(), yaw, pitch, true);
             ItemStack stack = new ItemStack(item, 1);
             owner.setItemInHand(InteractionHand.MAIN_HAND, stack);
             try {
-                owner.gameMode.useItemOn(owner, level, stack, InteractionHand.MAIN_HAND,
-                        new BlockHitResult(Vec3.atCenterOf(where.clicked()).relative(where.face(), 0.5),
-                                where.face(), where.clicked(), false));
-                return level.getBlockState(where.square());
+                owner.gameMode.useItemOn(owner, level, stack, InteractionHand.MAIN_HAND, hit);
+                return level.getBlockState(target);
             } finally {
                 owner.setItemInHand(InteractionHand.MAIN_HAND, ItemStack.EMPTY);
             }
