@@ -139,6 +139,9 @@ public final class OpportunityAssessor {
 	 */
 	private static void protect(List<Opportunity> out, CobbieEntity cobbie) {
 		if (!CobbieConfig.permits(ActionVocabulary.ATTACK) || cobbie.isRetreating()) return;
+		// Already answered by the reflex this tick: offering the model a fight that is underway is
+		// the round trip the 0.127.0 slice removes, not a choice.
+		if (cobbie.reflexEngaged()) return;
 		LivingEntity threat = cobbie.threatToDefendAgainst();
 		if (threat == null) return;
 		String what = threat.getName().getString();

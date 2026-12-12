@@ -2,6 +2,7 @@ package com.rishi.cobbie.gametest;
 
 import com.rishi.cobbie.action.ActionIntent;
 import com.rishi.cobbie.action.ActionVocabulary;
+import com.rishi.cobbie.config.CobbieConfig;
 import com.rishi.cobbie.entity.CobbieEntity;
 import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
@@ -83,20 +84,33 @@ public final class CobbieThreatTest implements FabricClientGameTest {
     }
 
     /**
-     * The owner's attacker outranks his own, even from further away, and even though the nearer one is
-     * coming for him: the owner is who he is there for.
+     * The owner's attacker outranks his own when both are on a body: the owner is who he is there for.
+     *
+     * <p>Both are placed inside the reflex's own bound — the owner's zombie within the owner's melee
+     * reach, his own within his — because the rule this case measures only applies to bodies the
+     * reflex is allowed to answer. A hostile merely walking toward the owner from further away is the
+     * model's to choose; the 0.127.0 reflex does not go looking (see {@code CobbieReflexTest}).
      */
     private static void ownerThreatOutranksOwn(TestServerContext server) {
         BlockPos cobbieAt = reset(server);
-        UUID own = summonZombie(server, cobbieAt.offset(0, 0, 2));
-        UUID owner = summonZombie(server, cobbieAt.offset(0, 0, 9));
+        // One block, not two: at exactly 2.0 the game's own melee test can read as out of reach, and
+        // the first strict run failed here for that reason — the fixture was outside the rule it tests.
+        UUID own = summonZombie(server, cobbieAt.offset(0, 0, 1));
+        UUID owner = summonZombie(server, cobbieAt.offset(2, 0, 1));
         server.computeOnServer(s -> {
             CobbieEntity cobbie = CobbieTestSupport.cobbie(s).orElseThrow();
-            ((Zombie) entity(s, own)).setTarget(cobbie);
-            ((Zombie) entity(s, owner)).setTarget(CobbieTestSupport.owner(s));
+            // No AI: the first strict run had both zombies retarget the player standing next to them,
+            // which is a real mob's choice and not the fixture this case measures. Their targets stay
+            // where this test puts them, and the reflex's order is read from its own choice.
+            Zombie ownZombie = (Zombie) entity(s, own);
+            Zombie ownerZombie = (Zombie) entity(s, owner);
+            ownZombie.setNoAi(true);
+            ownerZombie.setNoAi(true);
+            ownZombie.setTarget(cobbie);
+            ownerZombie.setTarget(CobbieTestSupport.owner(s));
             return null;
         });
-        // No attack is asked for: this is the defensive goal's own choice.
+        // No attack is asked for: this is the reflex's own choice.
         UUID picked;
         try {
             server.waitFor(s -> CobbieTestSupport.cobbie(s)
@@ -104,14 +118,29 @@ public final class CobbieThreatTest implements FabricClientGameTest {
             picked = UUID.fromString(server.computeOnServer(s -> CobbieTestSupport.cobbie(s)
                     .map(c -> c.getTarget().getUUID().toString()).orElse("00000000-0000-0000-0000-000000000000")));
         } catch (Throwable t) {
-            throw new AssertionError("The defensive goal never chose a target while one zombie was coming"
-                    + " for him at 2 blocks and one for his owner at 9", t);
+            String why = server.computeOnServer(s -> {
+                CobbieEntity c = CobbieTestSupport.cobbie(s).orElseThrow();
+                ServerPlayer ownerPlayer = CobbieTestSupport.owner(s);
+                Zombie ownZombie = (Zombie) entity(s, own);
+                Zombie ownerZombie = (Zombie) entity(s, owner);
+                return "health=" + c.getHealth() + "/" + c.getMaxHealth()
+                        + " retreating=" + c.isRetreating() + " combat=" + CobbieConfig.isCombatAllowed()
+                        + " target=" + c.getTarget()
+                        + " ownZombieTarget=" + ownZombie.getTarget() + " ownDist="
+                        + Math.sqrt(ownZombie.distanceToSqr(c)) + " answersOwn="
+                        + com.rishi.cobbie.presence.DefenceReflex.answers(ownZombie, ownerPlayer, c)
+                        + " ownerZombieTarget=" + ownerZombie.getTarget() + " ownerDist="
+                        + Math.sqrt(ownerZombie.distanceToSqr(ownerPlayer)) + " answersOwner="
+                        + com.rishi.cobbie.presence.DefenceReflex.answers(ownerZombie, ownerPlayer, c);
+            });
+            throw new AssertionError("The reflex never chose a target while one zombie was on him at 1"
+                    + " block and one was on his owner at 1 — " + why, t);
         }
         if (!owner.equals(picked)) {
-            throw new AssertionError("with a zombie on him at 2 blocks and one on his owner at 9, he chose "
+            throw new AssertionError("with a zombie on him at 1 block and one on his owner at 1, he chose "
                     + name(server, picked) + " — the owner's attacker must outrank his own");
         }
-        System.out.println("[threat] owner's attacker at 9 blocks beat his own at 2");
+        System.out.println("[threat] both zombies on a body: the owner's at 1 beat his own at 1");
         clean(server, own, owner);
     }
 
@@ -278,9 +307,18 @@ public final class CobbieThreatTest implements FabricClientGameTest {
 
     private static UUID summonZombie(TestServerContext server, BlockPos at) {
         return server.computeOnServer(s -> {
+            // A proximity search finds whatever zombie is already there, and two spawn spots two
+            // blocks apart made this return the previous zombie: both variables named one body, and
+            // the priority case measured a single zombie against itself. Identify the new body by what
+            // was already there before the summon, not by the closest one after it.
+            java.util.Set<UUID> before = s.overworld()
+                    .getEntitiesOfClass(Zombie.class, new AABB(at).inflate(4)).stream()
+                    .map(Entity::getUUID)
+                    .collect(java.util.stream.Collectors.toSet());
             CobbieTestSupport.command(s, "summon minecraft:zombie " + (at.getX() + 0.5) + " " + at.getY()
                     + " " + (at.getZ() + 0.5) + " {NoAI:1b}");
             return s.overworld().getEntitiesOfClass(Zombie.class, new AABB(at).inflate(2)).stream()
+                    .filter(z -> !before.contains(z.getUUID()))
                     .findFirst().map(Entity::getUUID)
                     .orElseThrow(() -> new AssertionError("no zombie appeared at " + at));
         });
