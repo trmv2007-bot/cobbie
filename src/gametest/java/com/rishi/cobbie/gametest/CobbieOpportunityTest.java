@@ -15,6 +15,7 @@ import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestSingleplayerContext;
 import net.minecraft.client.gui.screens.worldselection.WorldCreationUiState;
+import net.minecraft.world.level.gamerules.GameRules;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.Difficulty;
 import net.minecraft.world.entity.item.ItemEntity;
@@ -92,7 +93,7 @@ public final class CobbieOpportunityTest implements FabricClientGameTest {
             // OpportunityCadenceTest.
             CobbieTestSupport.command(server, "cobbie autonomy assistive");
             CobbieTestSupport.command(server, "cobbie stay");
-            CobbieTestSupport.command(server, "gamerule advanceTime false");
+            CobbieTestSupport.rule(server, GameRules.ADVANCE_TIME, false);
             CobbieTestSupport.command(server, "time set midnight");
 
             // ---- The scene: one of everything he could start. ----

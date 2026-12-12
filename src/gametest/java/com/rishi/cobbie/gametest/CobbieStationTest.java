@@ -8,6 +8,7 @@ import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestSingleplayerContext;
 import net.minecraft.client.gui.screens.worldselection.WorldCreationUiState;
+import net.minecraft.world.level.gamerules.GameRules;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.server.MinecraftServer;
@@ -65,7 +66,7 @@ public final class CobbieStationTest implements FabricClientGameTest {
             CobbieTestSupport.permit(server, "crafting", true);
             CobbieTestSupport.permit(server, "building", true);
             CobbieTestSupport.command(server, "cobbie stay");
-            CobbieTestSupport.command(server, "gamerule doMobSpawning false");
+            CobbieTestSupport.rule(server, GameRules.SPAWN_MOBS, false);
 
             BlockPos origin = server.computeOnServer(s -> CobbieTestSupport.owner(s).blockPosition());
             BlockPos chest = origin.offset(4, 0, 0);

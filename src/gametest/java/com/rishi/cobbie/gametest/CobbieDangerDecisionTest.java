@@ -17,6 +17,7 @@ import net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestSingleplayerContext;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.gui.screens.worldselection.WorldCreationUiState;
+import net.minecraft.world.level.gamerules.GameRules;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -99,11 +100,11 @@ public final class CobbieDangerDecisionTest implements FabricClientGameTest {
                         + " — " + CobbieBrain.lastStateDetail() + ")");
                 return;
             }
-            CobbieTestSupport.command(server, "gamerule advanceTime false");
-            CobbieTestSupport.command(server, "gamerule doMobSpawning false");
-            CobbieTestSupport.command(server, "gamerule doFireTick false");
-            CobbieTestSupport.command(server, "gamerule randomTickSpeed 0");
-            CobbieTestSupport.command(server, "gamerule keepInventory true");
+            CobbieTestSupport.rule(server, GameRules.ADVANCE_TIME, false);
+            CobbieTestSupport.rule(server, GameRules.SPAWN_MOBS, false);
+            CobbieTestSupport.rule(server, GameRules.FIRE_SPREAD_RADIUS_AROUND_PLAYER, 0);
+            CobbieTestSupport.rule(server, GameRules.RANDOM_TICK_SPEED, 0);
+            CobbieTestSupport.rule(server, GameRules.KEEP_INVENTORY, true);
             CobbieTestSupport.command(server, "time set midnight");
             CobbieTestSupport.command(server, "cobbie stay");
             CobbieTestSupport.permit(server, "mining", true);
@@ -217,7 +218,10 @@ public final class CobbieDangerDecisionTest implements FabricClientGameTest {
             ServerPlayer owner = CobbieTestSupport.owner(s);
             Zombie zombie = new Zombie(net.minecraft.world.entity.EntityTypes.ZOMBIE, level);
             zombie.setPos(owner.getX() + 2.0, owner.getY(), owner.getZ());
-            level.addFreshEntity(zombie);
+            if (!level.addFreshEntity(zombie)) {
+                throw new AssertionError("the game refused to place the danger card's zombie beside the"
+                        + " owner, so the card has no danger in it");
+            }
             zombie.setTarget(owner);
 
             int gap = (int) Math.round(Math.sqrt(cobbie.distanceToSqr(owner)));

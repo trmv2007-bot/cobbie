@@ -157,6 +157,7 @@ public final class CobbieGameTests implements FabricClientGameTest {
             new CobbieUnscriptedSessionTest(),
             new CobbieNightSessionTest(),
             new CobbieMetricsGateTest(),
+            new CobbieHarnessTest(),
             new CobbiePortalTest());
 
     @Override

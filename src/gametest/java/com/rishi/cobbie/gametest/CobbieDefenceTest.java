@@ -11,6 +11,7 @@ import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestSingleplayerContext;
 import net.minecraft.client.gui.screens.worldselection.WorldCreationUiState;
+import net.minecraft.world.level.gamerules.GameRules;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -63,9 +64,9 @@ public final class CobbieDefenceTest implements FabricClientGameTest {
             TestServerContext server = world.getServer();
             CobbieTestSupport.spawn(context, server);
             CobbieTestSupport.command(server, "cobbie stay");
-            CobbieTestSupport.command(server, "gamerule advanceTime false");
-            CobbieTestSupport.command(server, "gamerule doMobSpawning false");
-            CobbieTestSupport.command(server, "gamerule doFireTick false");
+            CobbieTestSupport.rule(server, GameRules.ADVANCE_TIME, false);
+            CobbieTestSupport.rule(server, GameRules.SPAWN_MOBS, false);
+            CobbieTestSupport.rule(server, GameRules.FIRE_SPREAD_RADIUS_AROUND_PLAYER, 0);
             CobbieTestSupport.command(server, "time set midnight");
             CobbieTestSupport.permit(server, "combat", true);
             CobbieTestSupport.permit(server, "mining", true);
@@ -281,7 +282,10 @@ public final class CobbieDefenceTest implements FabricClientGameTest {
             Zombie zombie = new Zombie(net.minecraft.world.entity.EntityTypes.ZOMBIE, level);
             zombie.setPos(x, site.owner().getY(), site.owner().getZ() + 0.5);
             zombie.setTarget(owner);
-            level.addFreshEntity(zombie);
+            if (!level.addFreshEntity(zombie)) {
+                throw new AssertionError("the game refused to place the zombie " + beyond + " blocks from"
+                        + " the owner, so this case has no attacker");
+            }
             return zombie.getUUID();
         });
     }

@@ -14,14 +14,15 @@ import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestSingleplayerContext;
 import net.minecraft.client.gui.screens.worldselection.WorldCreationUiState;
+import net.minecraft.world.level.gamerules.GameRules;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.Difficulty;
+import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.monster.zombie.Zombie;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Blocks;
-import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.ArrayList;
@@ -81,11 +82,11 @@ public final class CobbiePresenceTest implements FabricClientGameTest {
             CobbieTestSupport.command(server, "cobbie stay");
             CobbieTestSupport.permit(server, "building", true);
             CobbieTestSupport.permit(server, "combat", false);
-            CobbieTestSupport.command(server, "gamerule advance_time false");
+            CobbieTestSupport.rule(server, GameRules.ADVANCE_TIME, false);
             // Night is the scene, not the supplier: a natural spawn would be a second hostile walking
             // into a warning count that is meant to be one.
-            CobbieTestSupport.command(server, "gamerule spawn_monsters false");
-            CobbieTestSupport.command(server, "gamerule spawn_mobs false");
+            CobbieTestSupport.rule(server, GameRules.SPAWN_MONSTERS, false);
+            CobbieTestSupport.rule(server, GameRules.SPAWN_MOBS, false);
             CobbieTestSupport.command(server, "time set midnight");
 
             warningAboutWhatTheOwnerCannotSee(server);
@@ -327,23 +328,27 @@ public final class CobbiePresenceTest implements FabricClientGameTest {
         }
     }
 
+    /**
+     * A zombie that has taken the owner as its target, {@code dx,dz} from them.
+     *
+     * <p>The body is named by the summon, not by the closest zombie after it: two of them a block
+     * apart used to answer with the previous one, and the case then measured one body against itself.
+     * The target is read back, because the game silently drops one against a creative player — a
+     * refusal there would look like a warning that never fires.
+     */
     private static UUID zombieHuntingTheOwner(TestServerContext server, double dx, double dz) {
-        UUID id = server.computeOnServer(s -> {
+        BlockPos at = server.computeOnServer(s -> BlockPos.containing(
+                CobbieTestSupport.owner(s).getX() + dx, CobbieTestSupport.owner(s).getY(),
+                CobbieTestSupport.owner(s).getZ() + dz));
+        UUID id = CobbieTestSupport.summon(server, "zombie", at, "{NoAI:1b,PersistenceRequired:1b}");
+        boolean armed = server.computeOnServer(s -> {
+            Entity found = s.overworld().getEntityInAnyDimension(id);
+            if (!(found instanceof Zombie zombie)) return false;
             ServerPlayer owner = CobbieTestSupport.owner(s);
-            BlockPos at = BlockPos.containing(owner.getX() + dx, owner.getY(), owner.getZ() + dz);
-            CobbieTestSupport.command(s, "summon minecraft:zombie " + (at.getX() + 0.5) + " " + at.getY() + " "
-                    + (at.getZ() + 0.5) + " {NoAI:1b}");
-            List<Zombie> found = s.overworld().getEntitiesOfClass(Zombie.class, new AABB(at).inflate(2.0));
-            if (found.isEmpty()) return null;
-            Zombie zombie = found.get(0);
-            // The game's own answer to "something is coming for them": the mob's AI target is the owner.
             zombie.setTarget(owner);
-            // Read back, because the game drops a creative player as a target and a silent refusal here
-            // would look like a warning that never fires.
-            if (zombie.getTarget() != owner) return null;
-            return zombie.getUUID();
+            return zombie.getTarget() == owner;
         });
-        if (id == null) {
+        if (!armed) {
             throw new AssertionError("a zombie summoned " + dx + "," + dz + " from the owner did not take them"
                     + " as its target — the game allows this only against a survival player, so a creative"
                     + " world would produce this and prove nothing");
