@@ -18,6 +18,10 @@ It also corrects the map. Both table rows had been contradicted by the code and 
   shipped at 0.109.0.
 - The double-plant row's missing item was "a case for a sunflower and for sugar cane on a bank". Both
   existed in `CobbieBlockStateTest`; again the row was stale and the list was right.
+- One correction to the brief itself: it named `DoubleHighBlockItem` as the API for the double plant, and
+  expected a `facing`. `DoubleHighBlockItem` is the door item — the double plant's pair comes from
+  `DoublePlantBlock.setPlacedBy` — and 26.3's `DoublePlantBlock`/`TallFlowerBlock` carry only `half`.
+  The jar was right and the brief was wrong; the map row now names the classes that actually do it.
 - What genuinely was not proved: the **upper half** of a double plant, **breaking the lower** half,
   **tall grass**, sugar cane **stacked on sand beside water**, and a slab at the **upper half of a
   side**. Those are the cases this version adds, one class per row.
@@ -50,19 +54,23 @@ them.
 
 ## Observed
 
-The class output is the evidence; these are the lines it quotes.
+The class output is the evidence; these are the lines it printed (the one ANSI-corrupted dash restored).
 
-- `[gametest] slab row 1: slab on the ground is minecraft:stone_slab[type=bottom,waterlogged=false]`
-- `[gametest] slab row 2: second slab on the first is minecraft:stone_slab[type=double,waterlogged=false], collision top 1.0`
-- `[gametest] slab row 3: upper-half side click is minecraft:stone_slab[type=top,waterlogged=false], collision 0.5..1.0 (owner's identical click agrees)`
-- `[gametest] slab row 4: lower-half side click is minecraft:stone_slab[type=bottom,waterlogged=false], collision 0.0..0.5 (owner's identical click agrees)`
-- `[gametest] slab row 5: second slab on the top half is minecraft:stone_slab[type=double,waterlogged=false], collision top 1.0`
-- `[gametest] double-plant row 1: sunflower on grass is minecraft:sunflower[half=lower] + minecraft:sunflower[half=upper] (properties [half])`
-- `[gametest] double-plant row 2: breaking the sunflower's lower half leaves both squares air and returns one sunflower`
-- `[gametest] double-plant row 3: tall grass on grass is minecraft:tall_grass[half=lower] + minecraft:tall_grass[half=upper]`
-- `[gametest] double-plant row 4: breaking the tall grass's lower half leaves both squares air`
-- `[gametest] double-plant row 5..7: sugar cane +0/+1/+2 on sand beside water is minecraft:sugar_cane[age=0] (owner's click agrees)`
-- `[gametest] double-plant row 8: sugar cane four-high: canSurvive=..., placed=...`
+```text
+[gametest] slab row 1: slab on the ground is minecraft:stone_slab[type=bottom,waterlogged=false]
+[gametest] slab row 2: second slab on the first is minecraft:stone_slab[type=double,waterlogged=false], collision top 1.0
+[gametest] slab row 3: upper-half side click is minecraft:stone_slab[type=top,waterlogged=false], collision 0.5..1.0 (owner's identical click agrees)
+[gametest] slab row 4: second slab on the top half is minecraft:stone_slab[type=double,waterlogged=false], collision top 1.0
+[gametest] slab row 5: lower-half side click is minecraft:stone_slab[type=bottom,waterlogged=false], collision 0.0..0.5 (owner's identical click agrees)
+[gametest] double-plant row 1: sunflower on grass is minecraft:sunflower[half=lower] + minecraft:sunflower[half=upper] (owner's click: minecraft:sunflower[half=lower] + minecraft:sunflower[half=upper]; properties [half])
+[gametest] double-plant row 2: breaking the sunflower's lower half leaves BlockPos{x=0, y=-60, z=6} and BlockPos{x=0, y=-59, z=6} air and returns one sunflower — COMPLETED :: completed — break the sunflower so the pair goes: 1/1 steps done. Details: mine minecraft:sunflower [done) x1 — mined minecraft:sunflower at 0 -60 6, stored 1 item(s)
+[gametest] double-plant row 3: tall grass on grass is minecraft:tall_grass[half=lower] + minecraft:tall_grass[half=upper] (owner's click: minecraft:tall_grass[half=lower] + minecraft:tall_grass[half=upper]; properties [half])
+[gametest] double-plant row 4: breaking the tall grass's lower half leaves BlockPos{x=6, y=-60, z=6} and BlockPos{x=6, y=-59, z=6} air — COMPLETED :: completed — break the tall grass so the pair goes: 1/1 steps done. Details: mine minecraft:tall_grass [done) x1 — mined minecraft:tall_grass at 6 -60 6 (nothing dropped)
+[gametest] double-plant row 5: sugar cane +0 on sand beside water is minecraft:sugar_cane[age=0] (owner's click agrees)
+[gametest] double-plant row 6: sugar cane +1 on sand beside water is minecraft:sugar_cane[age=0] (owner's click agrees)
+[gametest] double-plant row 7: sugar cane +2 on sand beside water is minecraft:sugar_cane[age=0] (owner's click agrees)
+[gametest] double-plant row 8: sugar cane four-high: canSurvive=true, placed=true (the jar's growth cap is 3: SugarCaneBlock.randomTick stops at height >= 3)
+```
 
 ## What was not observed
 
@@ -75,17 +83,20 @@ The class output is the evidence; these are the lines it quotes.
   `useItemOn` at a 0.75 point, the same call a client sends, with the owner's click as the oracle. The
   verb can still produce `top` under a ceiling (a DOWN click), but that is not the case tested here.
 - **Waterlogged slabs.** No water fixture; every slab reads `waterlogged=false`.
-- **A fourth sugar-cane placement as a rule.** The jar's `SugarCaneBlock.randomTick` stops growing at
-  height 3, but `canSurvive` has no placement cap; the class records what the game actually does with a
-  fourth instead of asserting a hand-written limit.
+- **A placement cap at three.** The class stacks the three heights the game grows
+  (`SugarCaneBlock.randomTick` stops at height 3) and then offers a fourth; the game's own `canSurvive`
+  returns true and the placement succeeded (`placed=true`). Three is a growth cap, not a placement cap.
+  The class records the fourth instead of asserting a hand-written limit.
 - **A client's input.** The oracle is a server-side `ServerPlayerGameMode.useItemOn` with a command-built
   stance, not a human's mouse; the world is a flat creative world, and nothing is saved and reloaded.
 
 ## Evidence
 
-- Unit: **N classes, N tests, 0 failed, 0 skipped** (to fill after the run).
-- In game, `--no-build-cache --rerun-tasks`, `-PcobbieTests=Slab,DoublePlant,BlockState`:
-  **N passed, 0 failed of N** — the three classes this change can reach (`CobbieSlabTest`,
-  `CobbieDoublePlantTest`, and `CobbieBlockStateTest`, whose oracle helper was refactored).
-- The suite's own summary counts against the registry: `[gametest] running 3 class(es)` and
-  `[gametest] summary: 3 passed, 0 failed of 3`.
+- Unit: **65 classes, 568 tests, 0 failed, 0 errors, 6 skipped** (`cleanTest test`).
+- In game, `--no-build-cache --rerun-tasks`, `-PcobbieTests=Slab,DoublePlant,BlockState` on the merged
+  tree (`origin/master` at 2c7507d): **3 passed, 0 failed of 3** —
+  `{CobbieBlockStateTest=ok, CobbieSlabTest=ok, CobbieDoublePlantTest=ok}`, 1m14s. The three are the
+  classes this change can reach (`CobbieSlabTest`, `CobbieDoublePlantTest`, and `CobbieBlockStateTest`,
+  whose oracle helper was refactored). The registry line is `[gametest] running 3 class(es)`; the two
+  new classes report **5 of 5** and **8 of 8**, and `CobbieBlockStateTest` reports 13 placements matching
+  the owner's click.
