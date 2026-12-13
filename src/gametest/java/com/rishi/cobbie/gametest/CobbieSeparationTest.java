@@ -52,10 +52,10 @@ import java.util.UUID;
  *       line appears and he returns. The zombie is {@code NoAI} so the case measures the ordering and
  *       not combat, and the target is read back because the game drops a target on a creative player —
  *       the trap that made the presence class measure nothing once;</li>
- *   <li><b>the real self-chosen wander is the same rule</b> — the assessor's own FIND opportunity goes
- *       in through the same door, its EXPLORE step appends the far walk to the plan he chose, and the
- *       whole project is dropped at the limit. This is the case that would have failed if the wander
- *       had stayed a second plan without the initiative marking.</li>
+ *   <li><b>the real self-chosen wander is now bounded</b> — the assessor's own FIND card carries both
+ *       walks itself, inside the separation limit, and runs to COMPLETED without the rule firing. This is
+ *       the case RIS-247 fixed: the card the model chose eight times used to cross the line by
+ *       construction. The rule that still drops an unbounded own choice is measured by case 2.</li>
  * </ol>
  *
  * <p>What the harness does not drive: the model. The opportunity in case 2 is one the test builds, but
@@ -92,11 +92,12 @@ public final class CobbieSeparationTest implements FabricClientGameTest {
             CobbieTestSupport.rule(server, GameRules.SPAWN_MOBS, false);
             CobbieTestSupport.command(server, "time set noon");
 
+            // First, before any rule cancellation in this class can leave a FIND mark behind it.
+            theWanderHeChoseIsBounded(server);
             theOwnerLeavingIsASeparationToo(server);
             hisOwnWalkIsDroppedAtTheLimit(server);
             theOwnersWalkIsFinishedFirst(server);
             aThreatOutranksTheReturn(server);
-            theWanderHeChoseIsTheSameRule(server);
         }
     }
 
@@ -221,27 +222,24 @@ public final class CobbieSeparationTest implements FabricClientGameTest {
     // 4: a threat outranks the return
     // ------------------------------------------------------------------
 
-    private static void theWanderHeChoseIsTheSameRule(TestServerContext server) {
-        // The shipped door: the assessor's own FIND opportunity has one EXPLORE step, whose wander is
-        // appended to the same plan (see exploreSomewhereNearby). That is the only self-chosen walk the
-        // verb allows past the navigation range, so it is the one this rule must actually catch.
+    private static void theWanderHeChoseIsBounded(TestServerContext server) {
+        // The shipped door: the assessor's own FIND card. Since RIS-247 it carries both walks itself,
+        // both inside the separation limit, so the card the model chose eight times can now finish. The
+        // rule that still drops an unbounded own choice is measured by case 2, which starts one by hand.
         //
-        // FIND is added last and Shortlist caps the list, so a scene full of other work can push it out —
-        // the four cases before this one leave corpses, dropped loot and materials around. The other
-        // kinds are switched off for this case and back on after it, so the door it drives is the only
-        // one this scene can offer rather than one a growing shortlist happens to leave room for.
+        // The other kinds are switched off so the shortlist cannot push FIND out of its ten slots.
         String[] quiet = {"mining", "building", "collection", "crafting", "containers"};
         boolean[] wasOn = new boolean[quiet.length];
         for (int i = 0; i < quiet.length; i++) {
             wasOn[i] = permitIsOn(quiet[i]);
             CobbieTestSupport.permit(server, quiet[i], false);
         }
-        Shortlist scene = server.computeOnServer(s -> OpportunityAssessor.assess(
-                CobbieTestSupport.cobbie(s, 160).orElseThrow()));
-        boolean explorePermitted = CobbieConfig.permits(ActionVocabulary.EXPLORE);
-        System.out.println("[separation] with only exploration left on (permitted=" + explorePermitted
-                + ", autonomy=" + CobbieConfig.isAutonomous() + ") the list is: " + scene.describe());
         try {
+            // The world is one tick old here and the pathfinder is not ready on that tick; every other
+            // class settles the body before asking it anything. Without this the first assessment is a
+            // false negative from the fixture, not from the card.
+            CobbieTestSupport.elapsed(server, 20);
+            BlockPos ownerAt = server.computeOnServer(s -> CobbieTestSupport.owner(s).blockPosition());
             long id = server.computeOnServer(s -> {
                 CobbieEntity cobbie = CobbieTestSupport.cobbie(s, 160).orElseThrow();
                 Shortlist offered = OpportunityAssessor.assess(cobbie);
@@ -254,9 +252,19 @@ public final class CobbieSeparationTest implements FabricClientGameTest {
                 }
                 if (find == null) {
                     throw new AssertionError("the assessor offered no FIND while exploration is"
-                            + " permitted=" + explorePermitted + "; it offered " + offered.describe()
-                            + " and the scene before the switches was " + scene.describe()
-                            + " — step=" + cobbie.separationStep() + " following=" + cobbie.isFollowing());
+                            + " permitted=" + CobbieConfig.permits(ActionVocabulary.EXPLORE)
+                            + "; it offered " + offered.describe()
+                            + " — step=" + cobbie.separationStep() + " following=" + cobbie.isFollowing()
+                            + " — assessor: " + OpportunityAssessor.lastFindDecision());
+                }
+                double furthest = 0;
+                for (ActionIntent step : find.steps()) {
+                    furthest = Math.max(furthest, Math.sqrt(new BlockPos(step.x(), step.y(), step.z())
+                            .distSqr(ownerAt)));
+                }
+                if (furthest > limit() - 1) {
+                    throw new AssertionError("the assessor's own wander reaches " + Math.round(furthest)
+                            + " blocks from the owner, at the " + limit() + "-block limit");
                 }
                 String refusal = cobbie.startOpportunity(find);
                 if (refusal != null) {
@@ -265,21 +273,23 @@ public final class CobbieSeparationTest implements FabricClientGameTest {
                 }
                 return cobbie.latestPlanId();
             });
-            awaitDistancePast(server, 600);
-            awaitLine(server, 200);
             try {
                 server.waitFor(s -> CobbieTestSupport.cobbie(s, 160)
                         .map(c -> {
                             String record = c.planRecord(id);
-                            return record != null && record.contains("CANCELLED");
-                        }).orElse(false), 200);
+                            return record != null && record.contains("COMPLETED");
+                        }).orElse(false), 900);
             } catch (Throwable t) {
-                throw new AssertionError("the wander the assessor offered was not dropped at the limit: "
+                throw new AssertionError("the assessor's bounded wander did not complete: "
                         + plan(server, id) + " — " + state(server), t);
             }
+            if (plan(server, id).contains("CANCELLED")) {
+                throw new AssertionError("the assessor's bounded wander was cancelled instead of finished: "
+                        + plan(server, id));
+            }
             awaitBack(server, 900);
-            System.out.println("[separation] assessor's own wander: said the line, dropped at the " + limit()
-                    + "-block limit and returned; " + plan(server, id));
+            System.out.println("[separation] assessor's own wander: " + OpportunityAssessor.lastFindDecision()
+                    + "; plan " + plan(server, id));
         } finally {
             // Back exactly as found, never to a guess: most of these are off by default and a case that
             // leaves one on changes the next class's world as surely as one that leaves it off.
