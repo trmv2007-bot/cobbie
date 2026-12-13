@@ -106,9 +106,13 @@ The class output is the evidence; these are the lines it printed.
 
 ## Verification
 
-- Unit tier: `cleanTest test`, **65 classes / 568 tests / 0 failures / 0 errors / 6 skipped** (the six
-  opt-in live checks).
-- In game, one run, `--no-build-cache --rerun-tasks`: **10 passed of 10** — `Weapon, WeaponEnchant,
-  Mace, Knockback, Combat, CombatOracle, CombatRetreat, Reflex, Threat, Defence`.
+- Unit tier on the merged tree: `cleanTest test`, **65 classes / 568 tests / 0 failures / 0 errors / 6
+  skipped** (the six opt-in live checks).
+- In game on the merged tree (master's 0.129.0 harness merge included), one run,
+  `--no-build-cache --rerun-tasks`: **10 passed, 0 failed of 10** — `Weapon, WeaponEnchant, Mace,
+  Knockback, Combat, CombatOracle, CombatRetreat, Reflex, Threat, Defence`.
+- `build -x test` produced `cobbie-0.130.0.jar`, and its `fabric.mod.json` reads `"version":"0.130.0"`.
 - The RIS-244 red on master was reproduced first (`0 passed, 1 failed of 1` for `Weapon` on clean
   `3a17ad61`), then this class proves the cause and passes with the fixture correction.
+- The map's own count sentence was stale before these rows moved (it read 149 / 124 / 6); the mechanical
+  recount is **150 rows, 126 yes, 5 partial, 17 no**, one incidental and one `n/a`.
