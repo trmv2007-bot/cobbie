@@ -118,14 +118,15 @@ final class CobbieRangedSupport {
 
 	/** A zombie that will stand where it was put: no AI, no gravity, no burning, no despawning. */
 	static UUID zombie(TestServerContext server, BlockPos feet) {
-		return server.computeOnServer(s -> {
-			CobbieTestSupport.command(s, "summon minecraft:zombie " + (feet.getX() + 0.5) + " "
-					+ feet.getY() + " " + (feet.getZ() + 0.5)
-					+ " {NoAI:1b,NoGravity:1b,PersistenceRequired:1b,Silent:1b}");
-			Zombie zombie = s.overworld().getEntitiesOfClass(Zombie.class, new AABB(feet).inflate(2))
-					.stream().filter(z -> z.isAlive() && z.getY() > feet.getY() - 1)
-					.findFirst()
-					.orElseThrow(() -> new AssertionError("the zombie never appeared at " + feet));
+		// Named by the summon, not by the nearest zombie afterwards: two bodies a block apart used to
+		// answer with the previous one, and then a whole ranged case measured a body it did not make.
+		UUID id = CobbieTestSupport.summon(server, "zombie", feet,
+				"{NoAI:1b,NoGravity:1b,PersistenceRequired:1b,Silent:1b}");
+		server.computeOnServer(s -> {
+			Entity found = s.overworld().getEntityInAnyDimension(id);
+			if (!(found instanceof Zombie zombie)) {
+				throw new AssertionError("the zombie " + id + " is not in the world");
+			}
 			// A zombie carries 2 armour points by its own attributes, which turns a 6-point arrow into
 			// 5.904 and makes the oracle look broken. The fixture is a plain body: no armour, no gear.
 			if (zombie.getAttribute(net.minecraft.world.entity.ai.attributes.Attributes.ARMOR) != null) {
@@ -135,8 +136,9 @@ final class CobbieRangedSupport {
 				zombie.getAttribute(net.minecraft.world.entity.ai.attributes.Attributes.ARMOR_TOUGHNESS).setBaseValue(0.0);
 			}
 			for (EquipmentSlot slot : EquipmentSlot.values()) zombie.setItemSlot(slot, ItemStack.EMPTY);
-			return zombie.getUUID();
+			return null;
 		});
+		return id;
 	}
 
 	static void clearTargets(TestServerContext server, BlockPos around) {

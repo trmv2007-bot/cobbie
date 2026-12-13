@@ -19,6 +19,7 @@ import net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestSingleplayerContext;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.gui.screens.worldselection.WorldCreationUiState;
+import net.minecraft.world.level.gamerules.GameRules;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.server.MinecraftServer;
@@ -223,14 +224,14 @@ public final class CobbieNightSessionTest implements FabricClientGameTest {
     // ==================================================================
 
     private static void setup(TestServerContext server) {
-        CobbieTestSupport.command(server, "gamerule advance_time false");
+        CobbieTestSupport.rule(server, GameRules.ADVANCE_TIME, false);
         // The point of the night: the game's own spawner runs. Everything else is held still.
-        CobbieTestSupport.command(server, "gamerule spawn_monsters true");
-        CobbieTestSupport.command(server, "gamerule spawn_mobs true");
-        CobbieTestSupport.command(server, "gamerule fire_spread_radius_around_player 0");
-        CobbieTestSupport.command(server, "gamerule random_tick_speed 0");
-        CobbieTestSupport.command(server, "gamerule keep_inventory true");
-        CobbieTestSupport.command(server, "gamerule natural_health_regeneration false");
+        CobbieTestSupport.rule(server, GameRules.SPAWN_MONSTERS, true);
+        CobbieTestSupport.rule(server, GameRules.SPAWN_MOBS, true);
+        CobbieTestSupport.rule(server, GameRules.FIRE_SPREAD_RADIUS_AROUND_PLAYER, 0);
+        CobbieTestSupport.rule(server, GameRules.RANDOM_TICK_SPEED, 0);
+        CobbieTestSupport.rule(server, GameRules.KEEP_INVENTORY, true);
+        CobbieTestSupport.rule(server, GameRules.NATURAL_HEALTH_REGENERATION, false);
         CobbieTestSupport.command(server, "time set midnight");
         CobbieTestSupport.command(server, "weather clear");
         for (String permit : List.of("mining", "building", "collection", "exploration", "combat",
@@ -437,35 +438,46 @@ public final class CobbieNightSessionTest implements FabricClientGameTest {
         });
         walkOwner(server, open, 6, 5);
         // The scene's zombie: a real one, its own AI, told to take the owner and tagged so no page
-        // can pretend it was a natural spawn.
-        UUID zombie = server.computeOnServer(s -> {
-            ServerPlayer owner = CobbieTestSupport.owner(s);
-            Zombie mob = new Zombie(EntityTypes.ZOMBIE, s.overworld());
-            mob.setPos(owner.getX(), owner.getY(), owner.getZ() + 2.5);
-            mob.setTarget(owner);
-            mob.addTag("nightFixture");
-            s.overworld().addFreshEntity(mob);
-            return mob.getUUID();
+        // can pretend it was a natural spawn. The body is named by the id the summon made, and the
+        // target is read back — a zombie that never took them is a scene that never happened.
+        UUID zombie = CobbieTestSupport.summon(server, "zombie",
+                BlockPos.containing(server.computeOnServer(s -> CobbieTestSupport.owner(s).getX()),
+                        server.computeOnServer(s -> CobbieTestSupport.owner(s).getY()),
+                        server.computeOnServer(s -> CobbieTestSupport.owner(s).getZ() + 2.5)),
+                "{Tags:[\"nightFixture\"],PersistenceRequired:1b}");
+        boolean armed = server.computeOnServer(s -> {
+            Entity mob = s.overworld().getEntityInAnyDimension(zombie);
+            if (!(mob instanceof Zombie placed)) return false;
+            placed.setTarget(CobbieTestSupport.owner(s));
+            return placed.getTarget() != null
+                    && placed.getTarget().getUUID().equals(CobbieTestSupport.owner(s).getUUID());
         });
+        if (!armed) {
+            throw new AssertionError("the placed zombie did not take the owner as its target; the game"
+                    + " allows this only against a survival player, so a creative world would produce"
+                    + " this and prove nothing");
+        }
         double healthBefore = server.computeOnServer(s -> CobbieTestSupport.owner(s).getHealth());
-        boolean hurt = waitUntil(server, journal, ticks(server) + 400,
+        // The tick the damage happened, read on the tick the fact was true — not after the wait
+        // returned, which is the wait's duration and not the damage's.
+        int hurtTick = waitTick(server, journal, ticks(server) + 400,
                 s -> CobbieTestSupport.owner(s).getHealth() < healthBefore - 0.1);
-        int hurtTick = ticks(server);
+        boolean hurt = hurtTick >= 0;
         double healthAfter = server.computeOnServer(s -> CobbieTestSupport.owner(s).getHealth());
         int hurtCount = journal.hurts().size();
         // Wait for the companion's answer: the first strike on the zombie, or the zombie gone.
-        boolean answered = waitUntil(server, journal, ticks(server) + 500, s -> {
+        int answerTick = waitTick(server, journal, ticks(server) + 500, s -> {
             Entity mob = s.overworld().getEntityInAnyDimension(zombie);
             if (mob == null || !mob.isAlive()) return true;
             CobbieEntity cobbie = cobbie(s, journal);
             return cobbie != null && cobbie.getTarget() != null && cobbie.getTarget().getUUID().equals(zombie);
         });
-        int answerTick = ticks(server);
-        boolean dead = waitUntil(server, journal, ticks(server) + 400, s -> {
+        boolean answered = answerTick >= 0;
+        int killedTick = waitTick(server, journal, ticks(server) + 400, s -> {
             Entity mob = s.overworld().getEntityInAnyDimension(zombie);
             return mob == null || !mob.isAlive();
         });
-        int killedTick = ticks(server);
+        boolean dead = killedTick >= 0;
         runTo(server, journal, day.start() + at(DEFENCE_END));
         journal.refreshPlans(server);
         String his = journal.reactions().stream().filter(r -> r.id().equals(zombie)).findFirst()
@@ -473,26 +485,30 @@ public final class CobbieNightSessionTest implements FabricClientGameTest {
                 .orElse("no target on the zombie");
         SessionJournal.Strike firstStrike = journal.strikes().stream()
                 .filter(st -> st.id().equals(zombie)).findFirst().orElse(null);
+        String answerDelay = answered
+                ? answerTick + (hurt ? " (" + (answerTick - hurtTick) + " ticks after the damage, which the"
+                        + " same instrument puts at t=" + hurtTick + ")" : " (no damage measured before it)")
+                : String.valueOf(answerTick);
+        String blowDelay = firstStrike == null ? "none"
+                : "t=" + firstStrike.tick() + (hurt ? " (" + (firstStrike.tick() - hurtTick)
+                        + "t after the first damage)" : "")
+                        + " for " + firstStrike.damage() + " damage at " + Math.round(firstStrike.distance())
+                        + " blocks";
         journal.step(from, "3 a zombie comes for the owner in the open",
                 "stood at " + coords(open) + " facing north; a zombie placed 2 blocks behind them (tagged"
                         + " nightFixture) took them as its target at t=" + from + "; real damage: health "
                         + healthBefore + " -> " + healthAfter + " (" + journal.hurts().size()
                         + " damage event(s) so far)",
                 "his answer: " + (answered ? "took the zombie " + his : "no target on it") + " at t="
-                        + answerTick + " (" + (answerTick - hurtTick) + " ticks after the first damage to"
-                        + " the owner); first blow on it " + (firstStrike == null ? "none"
-                        : "t=" + firstStrike.tick() + " for " + firstStrike.damage() + " damage at "
-                                + Math.round(firstStrike.distance()) + " blocks") + "; zombie "
+                        + answerDelay + "; first blow on it " + blowDelay + "; zombie "
                         + (dead ? "dead by t=" + killedTick : "still alive at t=" + killedTick));
         if (!hurt) {
             failures.add("the placed zombie never took health from the owner in 400 ticks, so the night's"
                     + " damage scene did not happen (" + journal.hurts() + ")");
         }
         System.out.println("[night] defence: owner " + healthBefore + " -> " + healthAfter + "; zombie "
-                + (answered ? "taken at t=" + answerTick + " (" + (answerTick - hurtTick) + "t after the"
-                + " bite)" : "never targeted") + "; first blow " + (firstStrike == null ? "none"
-                : "t=" + firstStrike.tick() + " (" + (firstStrike.tick() - hurtTick) + "t after the bite)")
-                + "; dead=" + dead + "; hurt events=" + journal.hurts().size());
+                + (answered ? "taken at t=" + answerDelay : "never targeted") + "; first blow "
+                + blowDelay + "; dead=" + dead + "; hurt events=" + journal.hurts().size());
     }
 
     /** The owner retreats into the lit hut and seals it: does he keep close, or stand in a corner? */
@@ -1012,24 +1028,25 @@ public final class CobbieNightSessionTest implements FabricClientGameTest {
         }
     }
 
+    /**
+     * Play, sampling every tick, until the fact first holds; the server tick it held on, or -1.
+     *
+     * <p>The tick comes from inside the predicate, read on the tick the fact was true. Reading the clock
+     * after the wait returns measures how long the wait took to come back, which is a different number
+     * whenever the fact and the return are not the same tick — the night's step line once printed
+     * "0 ticks after the first damage" for a reaction 85 ticks later.
+     */
+    private static int waitTick(TestServerContext server, SessionJournal journal, int deadline,
+            java.util.function.Predicate<MinecraftServer> done) {
+        return CobbieTestSupport.tickWhen(server, deadline, s -> {
+            journal.sample(s);
+            return done.test(s);
+        });
+    }
+
     private static boolean waitUntil(TestServerContext server, SessionJournal journal, int deadline,
             java.util.function.Predicate<MinecraftServer> done) {
-        int now = ticks(server);
-        if (now >= deadline) return false;
-        final boolean[] seen = {false};
-        try {
-            server.waitFor(s -> {
-                journal.sample(s);
-                if (done.test(s)) {
-                    seen[0] = true;
-                    return true;
-                }
-                return s.getTickCount() >= deadline;
-            }, deadline - now + 400);
-        } catch (Throwable never) {
-            return false;
-        }
-        return seen[0];
+        return waitTick(server, journal, deadline, done) >= 0;
     }
 
     private static void say(ClientGameTestContext context, String text) {

@@ -9,6 +9,7 @@ import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestSingleplayerContext;
 import net.minecraft.client.gui.screens.worldselection.WorldCreationUiState;
+import net.minecraft.world.level.gamerules.GameRules;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.Difficulty;
@@ -53,7 +54,7 @@ public final class CobbieBucketsTest implements FabricClientGameTest {
 			// switch is process-wide state the harness keeps for the whole run. The first read of this
 			// class came back "my owner has not allowed that" — the fixture had never flipped it.
 			CobbieTestSupport.permit(server, "building", true);
-			CobbieTestSupport.command(server, "gamerule advanceTime false");
+			CobbieTestSupport.rule(server, GameRules.ADVANCE_TIME, false);
 			BlockPos base = server.computeOnServer(s -> CobbieTestSupport.owner(s).blockPosition());
 
 			picksWaterBackUp(server, base);

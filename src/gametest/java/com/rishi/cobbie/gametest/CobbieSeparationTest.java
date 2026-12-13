@@ -13,6 +13,7 @@ import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestSingleplayerContext;
 import net.minecraft.client.gui.screens.worldselection.WorldCreationUiState;
+import net.minecraft.world.level.gamerules.GameRules;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
@@ -87,8 +88,8 @@ public final class CobbieSeparationTest implements FabricClientGameTest {
             // permitted. Six other classes switch it off and the harness keeps one config for the run, so
             // it is set here rather than inherited from whatever ran last.
             CobbieTestSupport.permit(server, "exploration", true);
-            CobbieTestSupport.command(server, "gamerule advanceTime false");
-            CobbieTestSupport.command(server, "gamerule doMobSpawning false");
+            CobbieTestSupport.rule(server, GameRules.ADVANCE_TIME, false);
+            CobbieTestSupport.rule(server, GameRules.SPAWN_MOBS, false);
             CobbieTestSupport.command(server, "time set noon");
 
             theOwnerLeavingIsASeparationToo(server);
@@ -398,19 +399,17 @@ public final class CobbieSeparationTest implements FabricClientGameTest {
      * read-back is what makes the case fail loudly instead of proving nothing.
      */
     private static UUID zombieTargetingTheOwnerBeside(TestServerContext server) {
-        UUID id = server.computeOnServer(s -> {
+        BlockPos at = server.computeOnServer(s -> CobbieTestSupport.cobbie(s, 160).orElseThrow()
+                .blockPosition().offset(3, 0, 0));
+        UUID id = CobbieTestSupport.summon(server, "zombie", at, "{NoAI:1b,PersistenceRequired:1b}");
+        boolean armed = server.computeOnServer(s -> {
+            Entity found = s.overworld().getEntityInAnyDimension(id);
+            if (!(found instanceof Zombie zombie)) return false;
             ServerPlayer owner = CobbieTestSupport.owner(s);
-            CobbieEntity cobbie = CobbieTestSupport.cobbie(s, 160).orElseThrow();
-            BlockPos at = cobbie.blockPosition().offset(3, 0, 0);
-            CobbieTestSupport.command(s, "summon minecraft:zombie " + (at.getX() + 0.5) + " " + at.getY()
-                    + " " + (at.getZ() + 0.5) + " {NoAI:1b}");
-            List<Zombie> found = s.overworld().getEntitiesOfClass(Zombie.class, new AABB(at).inflate(3.0));
-            if (found.isEmpty()) return null;
-            Zombie zombie = found.get(0);
             zombie.setTarget(owner);
-            return zombie.getTarget() == owner ? zombie.getUUID() : null;
+            return zombie.getTarget() == owner;
         });
-        if (id == null) {
+        if (!armed) {
             throw new AssertionError("a zombie beside him did not take the owner as its target — the game"
                     + " allows this only against a survival player, so a creative world would produce this"
                     + " and prove nothing");

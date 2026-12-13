@@ -79,10 +79,11 @@ What replaces them is narrower, and none of it is plumbing:
 ## What this means for "everything a player can do"
 
 It is closer than the old document claimed, and the shape of what is left has changed. The table has
-**149 rows**: **124 are yes**, **6 are partial**, **no row is untested**, and **17 are no**, many of them
+**150 rows**: **126 are yes**, **5 are partial**, **no row is untested**, and **17 are no**, many of them
 structural (sleeping, crits, sailing a boat by hand) rather than unimplemented. One row is
-incidental and one is `n/a`. The counts are mechanical, and the old sentence here was stale by eleven
-rows; that is the failure this document keeps having, so it is now counted rather than remembered.
+incidental and one is `n/a`. The counts are mechanical, and this sentence has now been stale twice —
+by eleven rows once, and at 0.130.0 by one row and one status before the recount below. That is the
+failure this document keeps having, so it is counted rather than remembered.
 Since 0.87 six groups have moved: the elytra at **0.125.0** (a glide from a tower, steered, boosted, landed, and refused on flat ground), "kill a mob and take the loot" (0.89.0), the garden slice at 0.118.0
 (plant saplings and seeds, bonemeal, shear leaves and vines, lead an animal and tie it to a fence, tame a
 cat), the movement slice at 0.119.0 (sneaking, crawling under a one-block gap, and auto-jump), the

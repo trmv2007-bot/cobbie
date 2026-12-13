@@ -13,6 +13,7 @@ import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestSingleplayerContext;
 import net.minecraft.client.gui.screens.worldselection.WorldCreationUiState;
+import net.minecraft.world.level.gamerules.GameRules;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.Registries;
@@ -100,7 +101,7 @@ public final class CobbieBornFailingTest implements FabricClientGameTest {
             CobbieTestSupport.spawn(context, server);
             CobbieTestSupport.command(server, "cobbie stay");
             // The pair and flock rows are about absence, so nothing may wander into the scene.
-            CobbieTestSupport.command(server, "gamerule doMobSpawning false");
+            CobbieTestSupport.rule(server, GameRules.SPAWN_MOBS, false);
             CobbieTestSupport.permit(server, "building", true);
             CobbieTestSupport.permit(server, "containers", true);
             CobbieTestSupport.permit(server, "mining", true);

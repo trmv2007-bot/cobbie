@@ -9,6 +9,7 @@ import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestSingleplayerContext;
 import net.minecraft.client.gui.screens.worldselection.WorldCreationUiState;
+import net.minecraft.world.level.gamerules.GameRules;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.server.level.ServerPlayer;
@@ -66,7 +67,7 @@ public final class CobbieThrowablesTest implements FabricClientGameTest {
 			TestServerContext server = world.getServer();
 			CobbieTestSupport.spawn(context, server);
 			CobbieTestSupport.permit(server, "combat", true);
-			CobbieTestSupport.command(server, "gamerule advanceTime false");
+			CobbieTestSupport.rule(server, GameRules.ADVANCE_TIME, false);
 			CobbieTestSupport.command(server, "time set midnight");
 			CobbieTestSupport.command(server, "effect give @p minecraft:resistance 2400 4 true");
 
@@ -638,20 +639,22 @@ public final class CobbieThrowablesTest implements FabricClientGameTest {
 	}
 
 	private static UUID spawnZombie(TestServerContext server, BlockPos feet, boolean noGravity) {
-		return server.computeOnServer(s -> {
-			CobbieTestSupport.command(s, "summon minecraft:zombie " + (feet.getX() + 0.5) + " "
-					+ feet.getY() + " " + (feet.getZ() + 0.5) + " {NoAI:1b,"
-					+ (noGravity ? "NoGravity:1b," : "") + "PersistenceRequired:1b,Silent:1b}");
-			Zombie zombie = s.overworld().getEntitiesOfClass(Zombie.class,
-					new net.minecraft.world.phys.AABB(feet).inflate(2)).stream()
-					.filter(z -> z.isAlive() && z.getY() > feet.getY() - 1).findFirst()
-					.orElseThrow(() -> new AssertionError("the zombie never appeared at " + feet));
+		// By id, like the spider helper above: the nearest zombie afterwards is the previous one when a
+		// case places two, and then the throw is measured on a body the case never made.
+		UUID id = CobbieTestSupport.summon(server, "zombie", feet, "{NoAI:1b,"
+				+ (noGravity ? "NoGravity:1b," : "") + "PersistenceRequired:1b,Silent:1b}");
+		server.computeOnServer(s -> {
+			Entity found = s.overworld().getEntityInAnyDimension(id);
+			if (!(found instanceof Zombie zombie)) {
+				throw new AssertionError("the zombie " + id + " is not in the world");
+			}
 			if (zombie.getAttribute(net.minecraft.world.entity.ai.attributes.Attributes.ARMOR) != null) {
 				zombie.getAttribute(net.minecraft.world.entity.ai.attributes.Attributes.ARMOR).setBaseValue(0.0);
 			}
 			for (EquipmentSlot slot : EquipmentSlot.values()) zombie.setItemSlot(slot, ItemStack.EMPTY);
-			return zombie.getUUID();
+			return null;
 		});
+		return id;
 	}
 
 	/**

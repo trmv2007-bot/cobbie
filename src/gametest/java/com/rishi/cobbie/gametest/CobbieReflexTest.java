@@ -6,6 +6,7 @@ import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestSingleplayerContext;
 import net.minecraft.client.gui.screens.worldselection.WorldCreationUiState;
+import net.minecraft.world.level.gamerules.GameRules;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -74,10 +75,10 @@ public final class CobbieReflexTest implements FabricClientGameTest {
             // defence here cannot be a model answer that happened to be quick.
             CobbieTestSupport.command(server, "cobbie autonomy assistive");
             CobbieTestSupport.permit(server, "combat", true);
-            CobbieTestSupport.command(server, "gamerule advance_time false");
+            CobbieTestSupport.rule(server, GameRules.ADVANCE_TIME, false);
             CobbieTestSupport.command(server, "time set midnight");
-            CobbieTestSupport.command(server, "gamerule spawn_monsters false");
-            CobbieTestSupport.command(server, "gamerule natural_health_regeneration false");
+            CobbieTestSupport.rule(server, GameRules.SPAWN_MONSTERS, false);
+            CobbieTestSupport.rule(server, GameRules.NATURAL_HEALTH_REGENERATION, false);
 
             // The night's steady geometry: the owner stands still, the zombie is put on them, and the
             // companion is four blocks off with the owner between the two.
@@ -400,7 +401,10 @@ public final class CobbieReflexTest implements FabricClientGameTest {
             zombie.setPos(owner.getX(), owner.getY(), owner.getZ() + beyond);
             zombie.setTarget(owner);
             zombie.addTag("reflexFixture");
-            level.addFreshEntity(zombie);
+            if (!level.addFreshEntity(zombie)) {
+                throw new AssertionError("the game refused to place the reflex zombie " + beyond
+                        + " blocks from the owner, so this case has no attacker");
+            }
             return zombie.getUUID();
         });
     }

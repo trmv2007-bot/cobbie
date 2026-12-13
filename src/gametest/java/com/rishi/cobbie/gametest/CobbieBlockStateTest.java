@@ -8,6 +8,7 @@ import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestSingleplayerContext;
 import net.minecraft.client.gui.screens.worldselection.WorldCreationUiState;
+import net.minecraft.world.level.gamerules.GameRules;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.Difficulty;
 import net.minecraft.world.item.Item;
@@ -59,7 +60,7 @@ public final class CobbieBlockStateTest implements FabricClientGameTest {
             CobbieTestSupport.spawn(context, server);
             CobbieTestSupport.permit(server, "building", true);
             CobbieTestSupport.command(server, "cobbie stay");
-            CobbieTestSupport.command(server, "gamerule doMobSpawning false");
+            CobbieTestSupport.rule(server, GameRules.SPAWN_MOBS, false);
 
             // Feet height on the flat world, and a strip of lanes to the owner's south: each case owns
             // six blocks of it, with the oracle square three east of the subject's.

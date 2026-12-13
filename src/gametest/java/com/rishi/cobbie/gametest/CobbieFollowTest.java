@@ -1,6 +1,6 @@
 package com.rishi.cobbie.gametest;
 
-import com.rishi.cobbie.entity.CobbieEntities;
+import com.rishi.cobbie.entity.CobbieEntity;
 import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext;
@@ -8,15 +8,10 @@ import net.fabricmc.fabric.api.client.gametest.v1.context.TestSingleplayerContex
 import net.minecraft.client.gui.screens.worldselection.WorldCreationUiState;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.MinecraftServer;
-import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.Difficulty;
-import net.minecraft.world.entity.Entity;
-import net.minecraft.world.entity.PathfinderMob;
 import net.minecraft.world.level.levelgen.presets.WorldPresets;
-import net.minecraft.world.phys.AABB;
 
-import java.util.List;
 import java.util.Set;
 
 /**
@@ -45,12 +40,7 @@ public final class CobbieFollowTest implements FabricClientGameTest {
             context.waitFor(mc -> mc.player != null && mc.level != null, 200);
 
             TestServerContext server = world.getServer();
-            server.computeOnServer(s -> {
-                ServerPlayer owner = s.getPlayerList().getPlayers().get(0);
-                s.getCommands().performPrefixedCommand(owner.createCommandSourceStack(), "/spawncobbie");
-                return null;
-            });
-            server.waitFor(s -> !cobbieNearOwner(s).isEmpty(), 400);
+            CobbieTestSupport.spawn(context, server);
 
             // Move the owner ~12 blocks away with a real teleport: absSnapTo on a ServerPlayer only
             // moves him server-side, and the client's next position packet snaps him straight back.
@@ -80,11 +70,9 @@ public final class CobbieFollowTest implements FabricClientGameTest {
             }
             double after = server.computeOnServer(CobbieFollowTest::distance);
 
-            List<Entity> cobbie = server.computeOnServer(CobbieFollowTest::cobbieNearOwner);
-            if (cobbie.isEmpty()) {
-                throw new AssertionError("Cobbie gone after follow test");
-            }
-            if (!((PathfinderMob) cobbie.get(0)).isAlive()) {
+            CobbieEntity cobbie = server.computeOnServer(s -> CobbieTestSupport.cobbie(s)
+                    .orElseThrow(() -> new AssertionError("Cobbie gone after follow test")));
+            if (!cobbie.isAlive()) {
                 throw new AssertionError("Cobbie died during follow test");
             }
 
@@ -99,27 +87,9 @@ public final class CobbieFollowTest implements FabricClientGameTest {
         }
     }
 
+    /** The distance to the body that is his, by owner — not to whichever body the box came back with. */
     private static double distance(MinecraftServer server) {
-        ServerPlayer owner = server.getPlayerList().getPlayers().get(0);
-        ServerLevel level = server.overworld();
-        List<Entity> found = level.getEntities((Entity) null,
-                new AABB(owner.blockPosition()).inflate(48, 32, 48),
-                e -> e.getType() == CobbieEntities.COBBIE);
-        if (found.isEmpty()) {
-            return -1;
-        }
-        Entity c = found.get(0);
-        return owner.distanceTo(c);
-    }
-
-    private static List<Entity> cobbieNearOwner(MinecraftServer server) {
-        if (server.getPlayerList().getPlayers().isEmpty()) {
-            return List.of();
-        }
-        ServerPlayer owner = server.getPlayerList().getPlayers().get(0);
-        ServerLevel level = server.overworld();
-        return level.getEntities((Entity) null,
-                new AABB(owner.blockPosition()).inflate(48, 32, 48),
-                e -> e.getType() == CobbieEntities.COBBIE);
+        var found = CobbieTestSupport.cobbie(server);
+        return found.isEmpty() ? -1 : CobbieTestSupport.owner(server).distanceTo(found.get());
     }
 }

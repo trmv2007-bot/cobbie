@@ -9,6 +9,7 @@ import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestSingleplayerContext;
 import net.minecraft.client.gui.screens.worldselection.WorldCreationUiState;
+import net.minecraft.world.level.gamerules.GameRules;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -53,7 +54,7 @@ public final class CobbieThreatTest implements FabricClientGameTest {
             CobbieTestSupport.permit(server, "combat", true);
             // Midnight, and pinned: a summoned zombie burns in daylight, and a fire tick is a health
             // drop that is not his swing — the one number this measurement cannot have inside it.
-            CobbieTestSupport.command(server, "gamerule advanceTime false");
+            CobbieTestSupport.rule(server, GameRules.ADVANCE_TIME, false);
             CobbieTestSupport.command(server, "time set midnight");
             CobbieTestSupport.command(server, "effect give @p minecraft:resistance 1200 4 true");
             CobbieTestSupport.command(server, "effect give @p minecraft:regeneration 1200 2 true");
@@ -306,22 +307,10 @@ public final class CobbieThreatTest implements FabricClientGameTest {
     }
 
     private static UUID summonZombie(TestServerContext server, BlockPos at) {
-        return server.computeOnServer(s -> {
-            // A proximity search finds whatever zombie is already there, and two spawn spots two
-            // blocks apart made this return the previous zombie: both variables named one body, and
-            // the priority case measured a single zombie against itself. Identify the new body by what
-            // was already there before the summon, not by the closest one after it.
-            java.util.Set<UUID> before = s.overworld()
-                    .getEntitiesOfClass(Zombie.class, new AABB(at).inflate(4)).stream()
-                    .map(Entity::getUUID)
-                    .collect(java.util.stream.Collectors.toSet());
-            CobbieTestSupport.command(s, "summon minecraft:zombie " + (at.getX() + 0.5) + " " + at.getY()
-                    + " " + (at.getZ() + 0.5) + " {NoAI:1b}");
-            return s.overworld().getEntitiesOfClass(Zombie.class, new AABB(at).inflate(2)).stream()
-                    .filter(z -> !before.contains(z.getUUID()))
-                    .findFirst().map(Entity::getUUID)
-                    .orElseThrow(() -> new AssertionError("no zombie appeared at " + at));
-        });
+        // By the id the summon made, never by the closest body after it: two spawn spots two blocks
+        // apart once made this answer the previous zombie, both variables named one body, and the
+        // priority case measured a single zombie against itself.
+        return CobbieTestSupport.summon(server, "zombie", at, "{NoAI:1b,PersistenceRequired:1b}");
     }
 
     /** Ask for a fight and report which hostile the plan itself chose. */
