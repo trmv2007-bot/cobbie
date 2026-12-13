@@ -267,7 +267,7 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	 * is bounded by {@code exploration_radius} instead, and without this it was bounded by the
 	 * smaller of the two — which is why "explore" barely left the spot.
 	 */
-	private static final String EXPLORE_WALK = "explore";
+	public static final String EXPLORE_WALK = "explore";
 
 	/** Blocks a companion must never break, whatever the model asks for. */
 	private static final Set<Block> PROTECTED = Set.of(
@@ -458,6 +458,8 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	/** True while the plan running is a project he started, so an owner instruction can cancel it. */
 	private boolean initiativePlan;
 	private long initiativePlanId;
+	/** What family that project came from, so a rule-cancellation can leave a mark on the same card. */
+	private com.rishi.cobbie.opportunity.Opportunity.Kind initiativeKind;
 	/**
 	 * The plan id whose ending he has already spoken on his own path (the separation return says why it
 	 * dropped his own project). The narrator's generic closing line is skipped for that one plan, so he
@@ -468,6 +470,9 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	/** When he may ask the model what to do next: changes wake it, a slow heartbeat keeps it honest. */
 	private final com.rishi.cobbie.opportunity.OpportunityCadence opportunityCadence =
 			new com.rishi.cobbie.opportunity.OpportunityCadence();
+	/** Marks a rule-cancelled card leaves, so the assessor does not offer the same family here again. */
+	private final com.rishi.cobbie.opportunity.RuleCooldowns ruleCooldowns =
+			new com.rishi.cobbie.opportunity.RuleCooldowns();
 	/** The tick the owner last asked him for anything: he does not start work mid-sentence. */
 	private int lastOwnerContactTick;
 
@@ -841,6 +846,7 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		if (refusal == null) {
 			initiativePlan = true;
 			initiativePlanId = tasks.latestPlanId();
+			initiativeKind = opportunity.kind();
 			Metrics.ownInitiative(initiativePlanId);
 			planOrigin = this.blockPosition().immutable();
 			interruptedPlan = opportunity.request();
@@ -863,6 +869,11 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	/** The cadence that decides when he may ask what to do next: exposed for the cycle and its tests. */
 	public com.rishi.cobbie.opportunity.OpportunityCadence opportunityCadence() {
 		return opportunityCadence;
+	}
+
+	/** The marks a rule-cancelled card leaves, so the assessor can withhold the same family here. */
+	public com.rishi.cobbie.opportunity.RuleCooldowns ruleCooldowns() {
+		return ruleCooldowns;
 	}
 
 	/**
@@ -3172,6 +3183,15 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		long abandoned = initiativePlanId;
 		if (!tasks.abandon(reason)) return false;
 		autonomyMetrics.settled(abandoned, running.status(), System.currentTimeMillis());
+		// A plan a rule cancelled leaves a mark: the assessor must not offer the same family in the
+		// same place until the cooldown ends. The owner's square is the situation the card failed in,
+		// not the far square the body happened to stop on.
+		ServerPlayer away = owner();
+		BlockPos spot = away != null ? away.blockPosition() : this.blockPosition();
+		if (initiativeKind != null) {
+			ruleCooldowns.cancelled(initiativeKind, spot.getX(), spot.getZ(), this.tickCount);
+		}
+		initiativeKind = null;
 		initiativePlan = false;
 		initiativePlanId = 0L;
 		endingToldByMe = running.id();
@@ -3316,21 +3336,7 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		int radius = Math.max(8, CobbieConfig.getExplorationRadius());
 		ServerPlayer owner = owner();
 		BlockPos centre = owner != null ? owner.blockPosition() : this.blockPosition();
-
-		BlockPos target = null;
-		for (int attempt = 0; attempt < 12 && target == null; attempt++) {
-			double angle = this.random.nextDouble() * Math.PI * 2;
-			double distance = radius * (0.55 + this.random.nextDouble() * 0.45);
-			int x = centre.getX() + (int) Math.round(Math.cos(angle) * distance);
-			int z = centre.getZ() + (int) Math.round(Math.sin(angle) * distance);
-			int surface = level().getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x, z);
-			BlockPos stand = new BlockPos(x, surface, z);
-			if (!level().isLoaded(stand)) continue;
-			if (level().getFluidState(stand).is(FluidTags.WATER)) continue; // not the sea floor
-			if (level().getBlockState(stand.below()).isAir()) continue;      // needs ground
-			if (stand.distSqr(this.blockPosition()) < 64) continue;          // actually go somewhere
-			target = stand;
-		}
+		BlockPos target = wanderTargetNear(centre, radius);
 		if (target == null) return;
 
 		List<ActionIntent> steps = new ArrayList<>();
@@ -3349,6 +3355,33 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 			return;
 		}
 		offerPlan("looking around a bit", steps);
+	}
+
+	/**
+	 * A square to wander to: on loaded ground, between about half and all of {@code radius} around
+	 * {@code centre}, and at least eight blocks from where he stands now — so a wander actually goes
+	 * somewhere. The caller chooses the radius; the assessor's bounded {@code find} passes what the
+	 * separation limit allows, and the chat verb passes {@code exploration_radius}.
+	 *
+	 * @return the square, or null when twelve tries found no ground he could stand on
+	 */
+	public BlockPos wanderTargetNear(BlockPos centre, int radius) {
+		int reach = Math.max(8, radius);
+		BlockPos from = this.blockPosition();
+		for (int attempt = 0; attempt < 12; attempt++) {
+			double angle = this.random.nextDouble() * Math.PI * 2;
+			double distance = reach * (0.55 + this.random.nextDouble() * 0.45);
+			int x = centre.getX() + (int) Math.round(Math.cos(angle) * distance);
+			int z = centre.getZ() + (int) Math.round(Math.sin(angle) * distance);
+			int surface = level().getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x, z);
+			BlockPos stand = new BlockPos(x, surface, z);
+			if (!level().isLoaded(stand)) continue;
+			if (level().getFluidState(stand).is(FluidTags.WATER)) continue; // not the sea floor
+			if (level().getBlockState(stand.below()).isAir()) continue;      // needs ground
+			if (stand.distSqr(from) < 64) continue;                          // actually go somewhere
+			return stand;
+		}
+		return null;
 	}
 
 	private static ActionIntent exploreWalk(BlockPos pos) {
@@ -11065,6 +11098,20 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		if (!canStandAt(pos)) return false;
 		double navLimit = Math.max(8, CobbieConfig.getNavigationRange());
 		if (blockPosition().distSqr(pos) > navLimit * navLimit) return false;
+		if (blockPosition().closerThan(pos, 1.5)) return true;
+		return getNavigation().createPath(pos, 1) != null;
+	}
+
+	/**
+	 * Whether a wander's walk would start: the same gate {@link #startWalk} applies to a step carrying
+	 * {@link #EXPLORE_WALK}, asked before the assessor offers the bounded {@code find}. The wander's
+	 * range is the wider of navigation and exploration, exactly as the step's own gate reads it.
+	 */
+	public boolean canExploreTo(BlockPos pos) {
+		if (!canStandAt(pos)) return false;
+		double exploreLimit = Math.max(8, Math.max(CobbieConfig.getNavigationRange(),
+				CobbieConfig.getExplorationRadius()));
+		if (blockPosition().distSqr(pos) > exploreLimit * exploreLimit) return false;
 		if (blockPosition().closerThan(pos, 1.5)) return true;
 		return getNavigation().createPath(pos, 1) != null;
 	}

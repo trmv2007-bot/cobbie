@@ -1,5 +1,6 @@
 package com.rishi.cobbie.opportunity;
 
+import com.rishi.cobbie.Cobbie;
 import com.rishi.cobbie.action.ActionIntent;
 import com.rishi.cobbie.action.ActionVocabulary;
 import com.rishi.cobbie.config.CobbieConfig;
@@ -118,10 +119,12 @@ public final class OpportunityAssessor {
 		lighting(found, cobbie);
 		finding(found, cobbie);
 
-		// The owner's standing prohibitions come off last, and before the ids are handed out, so a list
-		// he was told never to offer is not a list with a gap in its numbering. Nothing here ranks: a
-		// removal is a fact about the owner's words, and the model still chooses among what is left.
-		return Shortlist.assemble(OwnerVeto.keep(cobbie, found));
+		// Two removals after the families have spoken, both before the ids are handed out so the list
+		// stays dense: a card a rule would stop before its last step is not an offer, and neither is a
+		// family a rule cancelled here a moment ago. Then the owner's standing prohibitions.
+		List<Opportunity> possible = completable(cobbie, found);
+		possible = remembered(cobbie, possible);
+		return Shortlist.assemble(OwnerVeto.keep(cobbie, possible));
 	}
 
 	// ------------------------------------------------------------------
@@ -500,11 +503,98 @@ public final class OpportunityAssessor {
 				List.of(new ActionIntent(ActionVocabulary.LIGHT, "", at.getX(), at.getY(), at.getZ(), ""))));
 	}
 
-	/** Ground he has not walked. The only candidate that takes him away from his owner. */
+	/**
+	 * Ground he has not walked, bounded to what the return rule permits.
+	 *
+	 * <p>The wander used to be handed to the executor as a bare {@code explore} step: the target was
+	 * picked later, from {@code exploration_radius} around the owner (48 by default), so the nearest
+	 * square it could choose was 26.4 blocks from the owner while the return rule cancels past 24. The
+	 * card could start and could not finish. This builds the two walks itself — out and back — from a
+	 * target inside {@link Completability#findRadius}, so what the model chooses is exactly what runs
+	 * and the furthest step is a number the assessor already checked.
+	 */
 	private static void finding(List<Opportunity> out, CobbieEntity cobbie) {
 		if (!CobbieConfig.permits(ActionVocabulary.EXPLORE)) return;
+		ServerPlayer owner = cobbie.owner();
+		BlockPos centre = owner != null ? owner.blockPosition() : cobbie.blockPosition();
+		int separation = CobbieConfig.getSeparationLimitBlocks();
+		double fromOwner = owner == null ? 0.0 : Math.sqrt(cobbie.distanceToSqr(owner));
+
+		// A rule-cancelled family is still the same situation even when the geometry would now allow a
+		// shorter errand, so the mark is checked before the bound.
+		if (owner != null) {
+			RuleCooldowns.Mark mark = cobbie.ruleCooldowns().mark(Opportunity.Kind.FIND, cobbie.tickCount);
+			if (mark != null && cobbie.ruleCooldowns().holds(Opportunity.Kind.FIND,
+					owner.getBlockX(), owner.getBlockZ(), cobbie.tickCount, separation)) {
+				findDecision("find not offered: the separation rule cancelled one at " + mark.ownerX()
+						+ " " + mark.ownerZ() + " here; " + mark.remaining(cobbie.tickCount)
+						+ " ticks of the " + RuleCooldowns.COOLDOWN_TICKS + "-tick cooldown left");
+				return;
+			}
+		}
+
+		int radius;
+		if (owner == null) {
+			radius = Math.max(Completability.MIN_ERRAND_BLOCKS, CobbieConfig.getExplorationRadius());
+		} else {
+			if (fromOwner > separation - Completability.SEPARATION_GUARD) {
+				findDecision("find not offered: you are " + (int) Math.ceil(fromOwner)
+						+ " blocks off, past the " + separation
+						+ "-block line, so the errand would be cancelled before it began");
+				return;
+			}
+			radius = Completability.findRadius(separation, CobbieConfig.getNavigationRange(),
+					CobbieConfig.getExplorationRadius(), fromOwner);
+			if (radius < 0) {
+				findDecision("find not offered: " + (int) fromOwner + " blocks from you and a "
+						+ separation + "-block limit leave no errand of "
+						+ Completability.MIN_ERRAND_BLOCKS + " blocks");
+				return;
+			}
+		}
+
+		BlockPos target = cobbie.wanderTargetNear(centre, radius);
+		if (target == null) {
+			findDecision("find not offered: no loaded square inside " + radius + " blocks of "
+					+ (owner == null ? "me" : "you") + " had ground to stand on");
+			return;
+		}
+		if (owner != null
+				&& Math.sqrt(target.distSqr(centre)) > separation - Completability.SEPARATION_GUARD) {
+			findDecision("find not offered: the nearest square " + target.toShortString() + " is "
+					+ Math.round(Math.sqrt(target.distSqr(centre))) + " blocks from you, at the "
+					+ separation + "-block line");
+			return;
+		}
+		if (!cobbie.canExploreTo(target)) {
+			findDecision("find not offered: no way from here to " + target.toShortString()
+					+ " inside the wander's " + findViewById() + " blocks");
+			return;
+		}
+		if (!cobbie.canStandAt(centre)) {
+			findDecision("find not offered: there is no room to stand by you to walk back to");
+			return;
+		}
+
+		List<ActionIntent> steps = new ArrayList<>(2);
+		steps.add(exploreWalk(target));
+		if (!target.equals(centre)) steps.add(exploreWalk(centre));
+		double reach = Math.max(fromOwner, Math.sqrt(target.distSqr(centre)));
+		if (!Completability.fits(Opportunity.Kind.FIND, steps.size(), 400, reach,
+				CobbieConfig.getPlanStepLimit(), CobbieConfig.getTaskTimeoutSeconds() * 20, separation)) {
+			findDecision("find not offered: the planner's own limits (" + steps.size() + " steps of "
+					+ CobbieConfig.getPlanStepLimit() + ", ~400t of "
+					+ CobbieConfig.getTaskTimeoutSeconds() * 20 + ") would end it early");
+			return;
+		}
+
+		int blocks = (int) Math.round(Math.sqrt(target.distSqr(centre)));
+		findDecision("find offered bounded: " + target.toShortString() + " is " + blocks
+				+ " block(s) from " + (owner == null ? "me" : "you") + ", inside the "
+				+ separation + "-block separation limit and the " + findViewById() + "-block wander");
 		out.add(new Opportunity(null, Opportunity.Kind.FIND,
-				"nothing is close to hand and I do not know this ground yet",
+				"nothing is close to hand; the ground " + radius + " blocks around "
+						+ (owner == null ? "me" : "you") + " is not walked yet",
 				"a bearing on what is around, and maybe something worth doing",
 				List.of(),
 				400,
@@ -512,7 +602,29 @@ public final class OpportunityAssessor {
 				0,
 				List.of("you speak", "something worth doing turns up"),
 				"looking around a bit",
-				List.of(new ActionIntent(ActionVocabulary.EXPLORE, "", 0, 0, 0, ""))));
+				steps));
+	}
+
+	private static ActionIntent exploreWalk(BlockPos pos) {
+		return new ActionIntent(ActionVocabulary.WALK_TO, "", pos.getX(), pos.getY(), pos.getZ(),
+				CobbieEntity.EXPLORE_WALK);
+	}
+
+	/** The wander verb's own range: the wider of the navigation and exploration budgets. */
+	private static int findViewById() {
+		return Math.max(8, Math.max(CobbieConfig.getNavigationRange(), CobbieConfig.getExplorationRadius()));
+	}
+
+	/** The last line the find builder wrote, for the in-game class and for a person reading the log. */
+	private static volatile String lastFindDecision = "find not asked yet";
+
+	public static String lastFindDecision() {
+		return lastFindDecision;
+	}
+
+	private static void findDecision(String line) {
+		lastFindDecision = line;
+		Cobbie.LOGGER.info("[assessor] {}", line);
 	}
 
 	/**
@@ -669,6 +781,79 @@ public final class OpportunityAssessor {
 			// a note that cannot be read is not a reason to offer nothing
 		}
 		return "";
+	}
+
+	/**
+	 * The rule check the executor will apply, asked before the card is offered: the runner's step and
+	 * time ceilings, and the return rule's line around the owner. The furthest point is read off the
+	 * card's own steps, never estimated from a family's usual radius.
+	 */
+	private static List<Opportunity> completable(CobbieEntity cobbie, List<Opportunity> found) {
+		ServerPlayer owner = cobbie.owner();
+		int stepLimit = CobbieConfig.getPlanStepLimit();
+		int timeoutTicks = CobbieConfig.getTaskTimeoutSeconds() * 20;
+		int separation = CobbieConfig.getSeparationLimitBlocks();
+		List<Opportunity> kept = new ArrayList<>(found.size());
+		for (Opportunity o : found) {
+			double reach = owner == null ? -1.0 : furthestFrom(cobbie, o, owner.blockPosition());
+			if (Completability.fits(o.kind(), o.steps().size(), o.estimatedTicks(), reach,
+					stepLimit, timeoutTicks, separation)) {
+				kept.add(o);
+				continue;
+			}
+			Cobbie.LOGGER.info("[assessor] {} not offered: its own rules would end it early"
+					+ " (furthest {} block(s) of a {}-block line, {} step(s) of {}, ~{}t of {})",
+					o.kind().label(), (int) Math.round(reach),
+					separation - Completability.SEPARATION_GUARD, o.steps().size(), stepLimit,
+					o.estimatedTicks(), timeoutTicks);
+		}
+		return kept;
+	}
+
+	/** The furthest the body would stand from the owner while these steps run. */
+	private static double furthestFrom(CobbieEntity cobbie, Opportunity o, BlockPos owner) {
+		double furthest = Math.sqrt(cobbie.blockPosition().distSqr(owner));
+		for (ActionIntent step : o.steps()) {
+			if (!hasPlace(step)) continue;
+			BlockPos at = new BlockPos(step.x(), step.y(), step.z());
+			furthest = Math.max(furthest, Math.sqrt(at.distSqr(owner)));
+		}
+		return furthest;
+	}
+
+	/**
+	 * Whether the step names a square. {@code needsPosition} covers the verbs that cannot exist
+	 * without one; the coordinate test covers the ones that carry a place without being in that set
+	 * ({@code attack}, {@code collect}, {@code farm}) and leaves the all-zero payloads of
+	 * {@code explore}, {@code fetch} and {@code craft} out of the arithmetic.
+	 */
+	private static boolean hasPlace(ActionIntent step) {
+		return ActionVocabulary.needsPosition(step.action())
+				|| step.x() != 0 || step.y() != 0 || step.z() != 0;
+	}
+
+	/** A family a rule cancelled here recently is not offered again in the same situation. */
+	private static List<Opportunity> remembered(CobbieEntity cobbie, List<Opportunity> found) {
+		ServerPlayer owner = cobbie.owner();
+		if (owner == null || found.isEmpty()) return found;
+		int samePlace = CobbieConfig.getSeparationLimitBlocks();
+		List<Opportunity> kept = new ArrayList<>(found.size());
+		for (Opportunity o : found) {
+			// The card that answers the separation rule must never be withheld by it.
+			if (o.kind() != Opportunity.Kind.RETURN
+					&& cobbie.ruleCooldowns().holds(o.kind(), owner.getBlockX(), owner.getBlockZ(),
+							cobbie.tickCount, samePlace)) {
+				RuleCooldowns.Mark mark = cobbie.ruleCooldowns().mark(o.kind(), cobbie.tickCount);
+				Cobbie.LOGGER.info("[assessor] {} not offered: a rule cancelled one at {} {} here, "
+						+ "{} ticks of the {} left", o.kind().label(),
+						mark == null ? "?" : mark.ownerX(), mark == null ? "?" : mark.ownerZ(),
+						mark == null ? 0 : mark.remaining(cobbie.tickCount),
+						RuleCooldowns.COOLDOWN_TICKS);
+				continue;
+			}
+			kept.add(o);
+		}
+		return kept;
 	}
 
 	/** Flat ground within reach that nothing occupies and nobody he can see is standing on. */
