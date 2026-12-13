@@ -1430,6 +1430,11 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 
 	/** Is there a furnace there, and does he know what that thing cooks into? */
 	private String smeltCannotStart(ActionIntent intent, BlockPos pos, ServerLevel serverLevel) {
+		// The same first sentence the smelt itself begins with: a gate that passes a job the verb
+		// refuses is how a plan gets born only to die at its first step.
+		if (!CobbieConfig.isContainersAllowed()) {
+			return "I am not allowed to use furnaces — /cobbie permit containers on";
+		}
 		Container furnace = Containers.resolve(serverLevel, pos, owner(), CobbieConfig.isEnderChestAllowed());
 		if (furnace == null || !Containers.isFurnace(furnace)) return "there's no furnace there";
 		String input = resolveItemId(intent.target());
@@ -1450,13 +1455,32 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		return null;
 	}
 
-	/** Is there a pile at all? "pick up" with nothing on the ground is not a job. */
+	/**
+	 * Whether the pile on this square would fit in his bag — the pick-up's own first question, asked by
+	 * the start gate and by the run so that "my bag has no room" is one answer in two places.
+	 *
+	 * <p>A stack either fits whole or is not taken at all ({@code add} refuses a partial one), so the
+	 * answer is "any of these would fit", which is what {@code collectAt} then spends.
+	 */
+	private String collectRoomRefusal(BlockPos pos) {
+		for (ItemEntity item : level().getEntitiesOfClass(ItemEntity.class,
+				new AABB(pos).inflate(2.0), ItemEntity::isAlive)) {
+			ItemStack stack = item.getItem();
+			if (stack.isEmpty() || skippedItems.contains(item.getUUID())) continue;
+			if (fitsInInventory(List.of(stack))) return null;
+		}
+		return "my bag has no room at " + describe(pos);
+	}
+
+	/** Is there a pile at all, could he walk to it, and is there room for it? */
 	private String collectCannotStart() {
 		ItemEntity nearest = nearestCollectable();
 		if (nearest == null) return "there's nothing to pick up around here";
 		double navLimit = Math.max(8, CobbieConfig.getNavigationRange());
-		return this.blockPosition().distSqr(nearest.blockPosition()) > navLimit * navLimit
-				? "that's further than i'll walk for it" : null;
+		if (this.blockPosition().distSqr(nearest.blockPosition()) > navLimit * navLimit) {
+			return "that's further than i'll walk for it";
+		}
+		return collectRoomRefusal(nearest.blockPosition());
 	}
 
 	/** Is there anything he is allowed to fight? The hunting rule's own sentence when it is the reason. */
@@ -9900,6 +9924,8 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	}
 
 	private ActionOutcome collectAt(BlockPos pos) {
+		String noRoom = collectRoomRefusal(pos);
+		if (noRoom != null) return ActionOutcome.fail("collect", noRoom);
 		List<ItemEntity> items = level().getEntitiesOfClass(ItemEntity.class,
 				new AABB(pos).inflate(2.0), ItemEntity::isAlive);
 		int bagBefore = bagTotal();
@@ -10137,6 +10163,10 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	/** The furnace job he could start right now, or null when there is nothing to cook or nowhere to cook it. */
 	public Kitchen kitchen() {
 		if (!(level() instanceof ServerLevel serverLevel)) return null;
+		// A furnace he is not allowed to use is not a kitchen. The smelt step refuses with this switch
+		// as its first sentence, so a kitchen offered without it was a plan whose last step could never
+		// run — the promise-before-the-check defect, one verb down.
+		if (!CobbieConfig.isContainersAllowed()) return null;
 		if (!hunger.carriesOnlyRawFood()) return null;
 
 		String fuelName = furnaceFuelFromBag();
@@ -10938,14 +10968,19 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 
 	/**
 	 * Whether he could actually start on this block, judged by the rules the step itself will apply:
-	 * the break gate, the drop gate, somewhere to stand, and room for what comes out. An announced
-	 * project that cannot take its first step is a promise made before the check.
+	 * the break gate, the drop gate, somewhere to stand, the walk to it, and room for what comes out.
+	 * An announced project that cannot take its first step is a promise made before the check.
 	 *
-	 * <p>Both break and drop gates are asked because {@code beginMining} asks both: an oak log in a
-	 * survival world is a slow bare-handed break the executor refuses for want of an axe, while a
+	 * <p>Both break and drop gates are asked because a mine step asks both in its own way: an oak log in
+	 * a survival world is a slow bare-handed break the executor refuses for want of an axe, while a
 	 * stone block is a break it will do but a drop that yields nothing. 0.134.0's unscripted session
-	 * offered "3 oak log within reach" to a body with no axe and the executor refused it at start;
-	 * the assessor and the step must not answer different questions.
+	 * offered "3 oak log within reach" to a body with no axe and the executor refused it at start.
+	 *
+	 * <p>The walk half is {@link #mineCannotStart} asked, not restated: 0.135.0 answered "somewhere to
+	 * stand" here while the verb answered "somewhere to stand <b>inside my navigation range</b>", so a
+	 * pile just out of range was a card whose first step was a walk the verb would not take.
+	 * The drop gate and the room for the drops are the card's own additions — they are what makes its
+	 * benefit ("material for tools, planks and repairs") true, which the verb does not promise.
 	 */
 	public boolean canStartMining(BlockPos pos) {
 		if (!(level() instanceof ServerLevel serverLevel) || !serverLevel.isLoaded(pos)) return false;
@@ -10957,7 +10992,7 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		if (breakRefusal(state, id, hardness) != null) return false;
 		if (dropRefusal(state, id, hardness) != null) return false;
 		if (pos.equals(this.blockPosition().below()) && fatalDigNote(pos) != null) return false;
-		if (standingSpotNear(pos) == null) return false;
+		if (mineCannotStart(id, pos) != null) return false;
 		return fitsInInventory(Block.getDrops(state, serverLevel, pos, null, this, bestToolFor(state)));
 	}
 

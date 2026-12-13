@@ -7,6 +7,7 @@ import com.rishi.cobbie.config.CobbieConfig;
 import com.rishi.cobbie.entity.CobbieEntity;
 import com.rishi.cobbie.memory.OperationalMemory;
 import com.rishi.cobbie.presence.ThreatWatch;
+import com.rishi.cobbie.task.TaskRunner;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -38,7 +39,10 @@ import java.util.UUID;
  * after the exact check its first step will run: {@code canStartMining} for a block, {@code canPlace}
  * for a square, the legality rule and line of sight for a fight, a real path for a walk. An opportunity
  * that cannot take its first step is not offered at all — the promise-before-the-check defect this
- * codebase keeps finding, closed by construction rather than by care.
+ * codebase keeps finding, closed by construction rather than by care. Those per-family reads say there
+ * is something to act on; the gate that decides whether the card may be offered is {@link #startable},
+ * which asks the executor's own {@code cannotStart} of the card's first step, so a family and the verb
+ * it would hand the step to cannot answer different questions.
  *
  * <p>Which families are produced today, and what is missing from the rest of the brief's list:
  *
@@ -119,10 +123,12 @@ public final class OpportunityAssessor {
 		lighting(found, cobbie);
 		finding(found, cobbie);
 
-		// Two removals after the families have spoken, both before the ids are handed out so the list
-		// stays dense: a card a rule would stop before its last step is not an offer, and neither is a
-		// family a rule cancelled here a moment ago. Then the owner's standing prohibitions.
-		List<Opportunity> possible = completable(cobbie, found);
+		// Three removals after the families have spoken, all before the ids are handed out so the list
+		// stays dense: a card whose own first step the executor would refuse is not an offer, nor is a
+		// card a rule would stop before its last step, nor a family a rule cancelled here a moment ago.
+		// Then the owner's standing prohibitions.
+		List<Opportunity> possible = startable(cobbie, found);
+		possible = completable(cobbie, possible);
 		possible = remembered(cobbie, possible);
 		return Shortlist.assemble(OwnerVeto.keep(cobbie, possible));
 	}
@@ -309,6 +315,11 @@ public final class OpportunityAssessor {
 	 * Something on the ground he can walk to: restocking his own bag, which is what {@code replenish} means
 	 * here. Eating is not offered — that is his body's own policy at {@code EAT_AT}, and offering it would
 	 * be offering something that happens without a decision.
+	 *
+	 * <p>Picking something up is only worth offering when there is room for it, and that is the verb's
+	 * own first question rather than a second one here: the pick-up step is built, then handed to the
+	 * executor's gate, so a full bag and the verb that would say "my bag has no room" agree by
+	 * construction.
 	 */
 	private static void collecting(List<Opportunity> out, CobbieEntity cobbie) {
 		if (!CobbieConfig.permits(ActionVocabulary.COLLECT)) return;
@@ -318,6 +329,10 @@ public final class OpportunityAssessor {
 		BlockPos at = item.blockPosition();
 		if (!cobbie.canWalkTo(at)) return;
 		String what = stack.getHoverName().getString();
+		ActionIntent pickUp = new ActionIntent(ActionVocabulary.COLLECT, "", at.getX(), at.getY(), at.getZ(), "");
+		// The pick-up's own first question, which includes whether his bag has room for it: a full bag
+		// was offered a job the verb answers "my bag has no room" to.
+		if (cobbie.cannotStart(pickUp) != null) return;
 		out.add(new Opportunity(null, Opportunity.Kind.REPLENISH,
 				"a " + what + " is lying " + (int) Math.sqrt(cobbie.distanceToSqr(item)) + " blocks away",
 				"in the bag rather than on the ground",
@@ -327,7 +342,7 @@ public final class OpportunityAssessor {
 				2,
 				List.of("someone else takes it", "you speak"),
 				"picking up the " + what,
-				List.of(new ActionIntent(ActionVocabulary.COLLECT, "", at.getX(), at.getY(), at.getZ(), ""))));
+				List.of(pickUp)));
 	}
 
 	/**
@@ -633,9 +648,12 @@ public final class OpportunityAssessor {
 	 *
 	 * <p>This is the one kind of help that is not a fight, and it is gated the way the others are: the
 	 * permission, then a source that already exists — the item in his bag, or a container he remembers
-	 * as holding it near enough to walk to ({@code CobbieEntity.fetchCouldStart}). The block is whatever
-	 * the game says the held stack is ({@link net.minecraft.world.item.BlockItem}), never a list of
-	 * building materials, and "nearly out" is their own inventory's count.
+	 * as holding it near enough to walk to ({@code CobbieEntity.fetchCouldStart}). That is deliberately
+	 * the stricter half of the verb's own planning question: a box he can merely see is worth opening
+	 * when the owner asked, and is not a reason to volunteer, so the two answers differ in the safe
+	 * direction and neither refuses a card it has accepted. The block is whatever the game says the held
+	 * stack is ({@link net.minecraft.world.item.BlockItem}), never a list of building materials, and
+	 * "nearly out" is their own inventory's count.
 	 *
 	 * <p>He is not deciding to help. He is saying what could be started, and the model still chooses —
 	 * one of these among the fights, the crops and the cooking, or waiting.
@@ -781,6 +799,38 @@ public final class OpportunityAssessor {
 			// a note that cannot be read is not a reason to offer nothing
 		}
 		return "";
+	}
+
+	/**
+	 * The executor's own first-step gate, asked of the card's first step before the card is offered.
+	 *
+	 * <p>Each family builds its candidate only after the check its first step will run, and each of those
+	 * checks is a second copy of a question the body already answers for itself
+	 * ({@code CobbieEntity#cannotStart}). Copies drift: 0.135.0's {@code canStartMining} asked the break
+	 * and drop gates but not the walk to the block, so the shortlist offered a pile further than his own
+	 * reach rules allow and the executor refused it at step one. This filter makes the promise and the
+	 * refusal one answer for <b>every</b> family, present and future, by construction rather than by
+	 * remembering: the card is built, then handed to the same gate the runner calls before it mints a
+	 * plan id.
+	 *
+	 * <p>Only the first step is judged, and that is the whole point of it being the first: a later step
+	 * may depend on an earlier one having done its work. A card whose first step is a walk is judged on
+	 * that walk's own gate; the family's read of the world stays, because a family that has nothing to
+	 * act on should not build a card at all.
+	 */
+	static List<Opportunity> startable(TaskRunner.Executor gate, List<Opportunity> found) {
+		List<Opportunity> kept = new ArrayList<>(found.size());
+		for (Opportunity o : found) {
+			ActionIntent first = o.steps().get(0);
+			String refusal = gate.cannotStart(first);
+			if (refusal == null) {
+				kept.add(o);
+				continue;
+			}
+			Cobbie.LOGGER.info("[assessor] {} not offered: {} would refuse its first step ({})",
+					o.kind().label(), first.action(), refusal);
+		}
+		return kept;
 	}
 
 	/**
