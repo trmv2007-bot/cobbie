@@ -92,6 +92,15 @@ public final class CobbieConfig {
 	/** The key as the config file has it. An environment-provided key is never written back. */
 	private static String persistedApiKey = "";
 	private static String llmProvider = BrainPresets.DEFAULT_PROVIDER;
+	/**
+	 * The brain as the config file has it. An environment override (the {@code COBBIE_*} variables,
+	 * and the {@code -Pcobbie.session.brain} run parameter that feeds them) is a measurement setting
+	 * for this process only: the next save must keep what the file said, or the run after this one
+	 * inherits a provider nobody chose.
+	 */
+	private static String persistedBaseUrl = BrainPresets.DEFAULT_BASE_URL;
+	private static String persistedModel = BrainPresets.DEFAULT_MODEL;
+	private static String persistedProvider = BrainPresets.DEFAULT_PROVIDER;
 	private static double temperature = 0.7;
 	// Hosted reasoners spend 100-250 tokens thinking before they answer. A 300-token budget was
 	// cutting the answer off and coming back empty; 800 leaves room for the thinking and the reply.
@@ -241,10 +250,13 @@ public final class CobbieConfig {
 		}
 
 		llmBaseUrl = str(root, "base_url", llmBaseUrl);
+		persistedBaseUrl = llmBaseUrl;
 		llmModel = str(root, "model", llmModel);
+		persistedModel = llmModel;
 		llmApiKey = str(root, "api_key", llmApiKey);
 		persistedApiKey = llmApiKey;
 		llmProvider = normProvider(str(root, "provider", llmProvider));
+		persistedProvider = llmProvider;
 		temperature = dbl(root, "temperature", temperature, 0.0, 2.0);
 		maxTokens = integer(root, "max_tokens", maxTokens, 32, 8192);
 		initiativeAllowed = bool(root, "initiative_allowed", initiativeAllowed);
@@ -593,9 +605,11 @@ public final class CobbieConfig {
 	public static void save() {
 		try {
 			JsonObject root = new JsonObject();
-			root.addProperty("provider", llmProvider);
-			root.addProperty("base_url", llmBaseUrl);
-			root.addProperty("model", llmModel);
+			// What the file said, not what an environment override put in force: a run that names its
+			// brain must not leave that brain behind as the next run's default.
+			root.addProperty("provider", persistedProvider);
+			root.addProperty("base_url", persistedBaseUrl);
+			root.addProperty("model", persistedModel);
 			root.addProperty("api_key", persistedApiKey);
 			root.addProperty("temperature", temperature);
 			root.addProperty("max_tokens", maxTokens);

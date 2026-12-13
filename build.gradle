@@ -151,12 +151,35 @@ tasks.matching { it.name == "runClientGameTest" }.configureEach { t ->
 		def value = findProperty(key)
 		if (value != null && !value.isBlank()) t.jvmArgs "-D${key}=${value}"
 	}
+	// The brain a live session measures, as three comma-separated fields: provider, base URL, model.
+	// A measurement setting, never a default - the run says what answered instead of inheriting a
+	// file from the last experiment. It travels through the COBBIE_* variables the mod already reads
+	// for exactly this, which are memory-only and never written back to a config file. A model tag
+	// carries its own colon (lfm2.5:8b), which is why the separator is a comma; the value needs no
+	// shell quoting. Example: -Pcobbie.session.brain=ollama,http://127.0.0.1:11434,lfm2.5:8b
+	def brain = findProperty("cobbie.session.brain")
+	def brainFields = null
+	if (brain != null && !brain.isBlank()) {
+		def fields = brain.split(",", -1)*.trim()
+		if (fields.size() != 3 || fields.any { it.isEmpty() }) {
+			throw new GradleException("cobbie.session.brain wants provider,baseUrl,model — three"
+					+ " comma-separated fields, got '" + brain + "'")
+		}
+		brainFields = fields
+	}
 	// 0.17.0: the suite talks to a real model. Let the surrounding environment supply one without any
 	// key reaching a file: the same COBBIE_* variables the mod reads at runtime.
 	if (t instanceof JavaExec) {
 		['COBBIE_PROVIDER', 'COBBIE_BASE_URL', 'COBBIE_MODEL', 'COBBIE_API_KEY'].each { key ->
 			def value = System.getenv(key)
 			if (value != null && !value.isBlank()) t.environment(key, value)
+		}
+		// The named brain outranks the ambient environment, so a run cannot be measured against a
+		// provider someone exported earlier in the same shell.
+		if (brainFields != null) {
+			t.environment 'COBBIE_PROVIDER', brainFields[0]
+			t.environment 'COBBIE_BASE_URL', brainFields[1]
+			t.environment 'COBBIE_MODEL', brainFields[2]
 		}
 	}
 }
