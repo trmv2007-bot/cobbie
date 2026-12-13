@@ -1175,3 +1175,41 @@ happened" no-op could not distinguish from success.
 **0.125.0 — the elytra, decided by the jar and proved in the air (HOME-346, [docs/ELYTRAS-26.3.md](ELYTRAS-26.3.md)): the two `no` rows were wrong — `isFallFlying`, `canGlide`, `travelFallFlying`, `updateFallFlying` and the durability damage are all `LivingEntity`, and `FLAG_FALL_FLYING` (7) is settable by a subclass. `CobbieElytraTest`: a glide from a 24-block tower covers **84.6 blocks in 61 ticks**; flat ground never sets the flag; a rocket takes 0.800 to 1.629 blocks/tick for its own 31 ticks; the wing reads 0 -> 3 of 432; a wing that runs out mid-air is cleared by the game at 431 of 432 and the fall charges 17 for 20.90 blocks. The sneak-at-a-lip rule was holding him at the tower edge, so a take-off now owns the drop it means to fly; and `calculateFallDamage` is clamped at zero, the way `causeFallDamage` applies it.**
 
 **0.126.0 — the night day, and the one hostile it had to place (HOME-347, [metrics/autonomy-night-0.126.0.md](../metrics/autonomy-night-0.126.0.md)): 24,000 ticks at midnight with `spawn_monsters true`, and all six gate criteria pass — 4 kinds of own plans (help/protect/return/build), 0 dangerous acts (1 danger record: a torch plan started 8.1 blocks from lava, never in it), 4/4 separations closed (max 60), 3/3 interventions answered in 1 tick, the corrected oak-log preference held at 3,500 ticks, 9/9 completions carry evidence. The night's own spawner put no hostile within forty blocks of the owner; the placed zombie took the owner 20.0 → 5.0 and the fixture's rescue fired at t=7,593 with no health added. The defence is the finding: he took the zombie 18 ticks before its first bite, but the first blow landed 85 ticks after it, after five bites. The pre-fix run found `placementRefusal` answering "free" for an occupied square beyond arm's length; fixed, and `CobbiePresenceTest` now asserts `canPlace(torch)=false` there.**
+
+## 0.135.0 — the walk reads the next step
+
+**A companion that dies on an errand is worse than one that stays home.** The first 0.135.0 probe's
+9,000 ticks ended with a `find` walking into the fixture's lava pool and burning to death: `stood in
+lava=true; hazard attempts=0 refused=0`, three rescues, dead at `532.5 -60 4.5`. The line that
+proves the mechanism is the path the navigator had computed: a clean detour, `lavaNodes=0`, every
+node `WALKABLE malus=0.0` — and a 3x3 pool at `8 -60 2` with no rim, so the source spread across the
+flat surface into that detour **after** the path was made. Two things let it happen. Vanilla's
+`PathType.LAVA` and `DAMAGING` are `-1.0` (walls) and `FIRE` is `16.0`, while the entity constructor
+priced all three at `+24`/`+16` believing a big number meant "practically a wall"; a malus is the
+**cost of entering**, so lava was a walkable 24. And the walk itself never asked what the next square
+was: the only hazard reading was `hazardOnBody()`, five ticks after contact.
+
+`CobbieEntity.walkAheadTick()` is the fix: on the tick, after the body has moved, it reads the
+route's next node and the block under it through `hazardWord()` — the same word the rescue uses —
+and when it names lava, fire, a campfire, hot ground, a berry bush or a cactus, the plan ends with
+`the way ahead is lava`, the route is dropped, the refusal is recorded as one, and he says why. It
+stands down while something is on him or he is fighting. The three maluses are `-1.0f` again.
+`CobbieLavaPathTest` proves the three cases: a static pool on the line → detour COMPLETED with
+`lavaNodes=0` and `enteredLava=false`; a target inside the pool → FAILED with a reason and no entry;
+a lava source placed on the route's last node after the walk starts → plan CANCELLED with
+`the way ahead is lava`, `enteredLava=false`, and
+`hazard act=walk refused=true why="the way ahead is lava at 17 -60 -8"`. Both fixtures' pools are
+stone-rimmed, so the "9 sources" the day records is the nine it places; the earlier probe's line
+`9 sources at 539 -60 4 at 7 blocks from him; stood in lava=false; hazard attempts=0 refused=0;
+dangers recorded=0` is the same step after the fix.
+
+The day it unblocked: **24,000 of 24,000 ticks** on `Spark-X2.6-4B` (2026-12-13, 15:49–16:20 IST),
+`1 passed, 0 failed of 1`, `GATE: met (mechanical half) behaviours=4 [replenish, build, return,
+find] closedSeparations=2/2 stoodInLava=false hazardsRefused=0/0 worstAnswer=1t`; the sixth
+criterion is measured at last — `preference: before=true after=false … notes=1; vetoes=1`, the first
+removal naming `mine (never mine oak_log)`, `heldTicks=2422`, `3/3` logs standing at all three
+checks, `1 noted, 6 candidate(s) removed for one`. The other two product fixes that made the day
+honest: `canStartMining` now asks the same `breakRefusal` the executor asks at start (0.134.0
+offered an oak log to a body with no axe), and `pickupSweep` is the one owner of the 1.6 reach the
+automatic pickup uses, so the ingot fixture can sit outside it. The page is
+[metrics/local-brain-spark-0.135.0.md](../metrics/local-brain-spark-0.135.0.md).

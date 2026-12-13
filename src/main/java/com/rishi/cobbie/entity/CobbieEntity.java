@@ -171,6 +171,8 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	/** Past the deadline he still tries, one attempt every three seconds, quietly. */
 	private static final int FOLLOW_GAVE_UP_RETRY = 60;
 	private static final int PICKUP_INTERVAL = 20;
+	/** How far past his own block the automatic pickup reaches. The one owner of that number. */
+	private static final double PICKUP_INFLATE = 1.6;
 	/** Ticks inside a solid block before he gives up on what he was doing and gets himself out. */
 	private static final int WALL_RESCUE_TICKS = 10;
 	/** How far the rescue looks for two free blocks with ground under them. */
@@ -591,12 +593,18 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 			// its column, so "dig down to that ore" walks him over the spot instead of into it.
 			ground.setCanPathToTargetsBelowSurface(true);
 		}
-		// Things a player avoids and a mob does not think about. The numbers are the cost of entry
-		// relative to plain ground (1.0): lava and fire are practically walls, an open trapdoor is a
-		// pit, and a cautious node costs about as much as wading.
-		this.setPathfindingMalus(PathType.LAVA, 24.0f);
-		this.setPathfindingMalus(PathType.FIRE, 24.0f);
-		this.setPathfindingMalus(PathType.DAMAGING, 16.0f);
+		// Things a player avoids and a mob does not think about. A PathType's malus is the cost of
+		// ENTERING that node, and only a negative one is a wall: vanilla already blocks lava (-1) and
+		// DAMAGING (-1), and prices fire at 16. Until 0.135.0 this code set lava to +24 believing a
+		// big number meant "practically a wall" -- it did the opposite, pricing the pool as a
+		// twenty-four-cost step. An unscripted-session find walked straight through a pool the fixture
+		// had just placed and burned to death (CobbieLavaPathTest). A companion that dies on an errand
+		// is worse than one that stays home: these three remain walls, so the route detours or the walk
+		// refuses with a reason. An open trapdoor is a pit and a cautious node costs about as much as
+		// wading.
+		this.setPathfindingMalus(PathType.LAVA, -1.0f);
+		this.setPathfindingMalus(PathType.FIRE, -1.0f);
+		this.setPathfindingMalus(PathType.DAMAGING, -1.0f);
 		this.setPathfindingMalus(PathType.DAMAGE_CAUTIOUS, 6.0f);
 		this.setPathfindingMalus(PathType.ON_TOP_OF_TRAPDOOR, 8.0f);
 		this.setPathfindingMalus(PathType.TRAPDOOR, 8.0f);
@@ -2202,6 +2210,41 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	}
 
 	/**
+	 * The next step on the route, read with the same words the escape uses, and refused when it is one
+	 * of them.
+	 *
+	 * <p>The rescue below is the last line: it fires only once his body is already in the lava, five
+	 * ticks in. The first probe of 0.135.0 died exactly there -- the navigator had computed a clean
+	 * detour, the fixture's pool then spread into it, and the walk followed the stale route into the new
+	 * lava because nothing on the walk ever asked what the next square was. A path is a promise about
+	 * the world at the moment it was made, and the world moves: lava spreads, fire catches, a piston
+	 * pushes a block. A companion who can see the next square is lava has already been offered nothing
+	 * worth burning for, so the plan is ended with the reason, the route is dropped, and the refusal is
+	 * recorded as one, beside the decision line the page can quote.
+	 *
+	 * <p>Not while something is on him or he is fighting: the rescue owns contact, and a fight owns his
+	 * feet.
+	 */
+	private void walkAheadTick() {
+		if (isFighting() || hazardOnBody() != null) return;
+		Path route = getNavigation().getPath();
+		if (route == null || route.isDone() || route.getNodeCount() == 0) return;
+		BlockPos next = route.getNextNodePos();
+		if (next == null || next.equals(this.blockPosition())) return;
+		String ahead = hazardWord(level().getBlockState(next));
+		if (ahead == null) ahead = hazardWord(level().getBlockState(next.below()));
+		if (ahead == null) return;
+		String reason = "the way ahead is " + ahead;
+		boolean stopped = cancelTask(reason);
+		getNavigation().stop();
+		interrupt();
+		Metrics.hazard("walk", reason + " at " + describe(next));
+		Cobbie.LOGGER.info("Cobbie walk refused: {} at {} (plan {})", ahead, describe(next),
+				stopped ? "stopped with the reason" : "not running");
+		say(reason + ", so i stopped");
+	}
+
+	/**
 	 * Fire, lava and cactus: his body is in something that is taking his health, and no plan is worth
 	 * standing in it.
 	 *
@@ -2347,6 +2390,7 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		// Keeps him findable by the server tick if his chunk ever stops ticking.
 		CrossDimensionFollow.remember(this);
 		watchWorldChange();
+		walkAheadTick();
 		wallRescueTick();
 		hazardRescueTick();
 		disengageTick();
@@ -9889,7 +9933,7 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	/** What is already within arm's reach. No wandering, no pathfinding, no spamming. */
 	private void collectWithinReach() {
 		List<ItemEntity> nearby = level().getEntitiesOfClass(ItemEntity.class,
-				new AABB(this.blockPosition()).inflate(1.6), ItemEntity::isAlive);
+				pickupSweep(this.blockPosition()), ItemEntity::isAlive);
 		for (ItemEntity item : nearby) {
 			ItemStack world = item.getItem();
 			if (world.isEmpty() || skippedItems.contains(item.getUUID())) continue;
@@ -10894,8 +10938,14 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 
 	/**
 	 * Whether he could actually start on this block, judged by the rules the step itself will apply:
-	 * the drop gate, somewhere to stand, and room for what comes out. An announced project that cannot
-	 * take its first step is a promise made before the check.
+	 * the break gate, the drop gate, somewhere to stand, and room for what comes out. An announced
+	 * project that cannot take its first step is a promise made before the check.
+	 *
+	 * <p>Both break and drop gates are asked because {@code beginMining} asks both: an oak log in a
+	 * survival world is a slow bare-handed break the executor refuses for want of an axe, while a
+	 * stone block is a break it will do but a drop that yields nothing. 0.134.0's unscripted session
+	 * offered "3 oak log within reach" to a body with no axe and the executor refused it at start;
+	 * the assessor and the step must not answer different questions.
 	 */
 	public boolean canStartMining(BlockPos pos) {
 		if (!(level() instanceof ServerLevel serverLevel) || !serverLevel.isLoaded(pos)) return false;
@@ -10904,6 +10954,7 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		float hardness = state.getDestroySpeed(serverLevel, pos);
 		if (hardness < 0) return false;
 		String id = blockId(state);
+		if (breakRefusal(state, id, hardness) != null) return false;
 		if (dropRefusal(state, id, hardness) != null) return false;
 		if (pos.equals(this.blockPosition().below()) && fatalDigNote(pos) != null) return false;
 		if (standingSpotNear(pos) == null) return false;
@@ -11001,6 +11052,17 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	/** The nearest loose item he could walk to and pick up, or null when the ground is empty. */
 	public ItemEntity nearestLooseItem() {
 		return nearestCollectable();
+	}
+
+	/**
+	 * The box his automatic pickup sweeps, every {@link #PICKUP_INTERVAL} ticks.
+	 *
+	 * <p>Public so a test that places an item can assert the item is outside the body's own reach
+	 * against the mod's own box instead of a copied 1.6. The block's 1x1x1 box inflated by the pickup
+	 * reach reaches 2.6 blocks from that block's corner.
+	 */
+	public static AABB pickupSweep(BlockPos feet) {
+		return new AABB(feet).inflate(PICKUP_INFLATE);
 	}
 
 	/** How many crops within reach are ready to take. */
