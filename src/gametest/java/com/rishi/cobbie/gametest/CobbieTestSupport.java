@@ -112,6 +112,37 @@ final class CobbieTestSupport {
         return found.isEmpty() ? Optional.empty() : Optional.of((CobbieEntity) found.get(0));
     }
 
+    /** One entity by id, or null when it is gone. */
+    static Entity entity(MinecraftServer server, java.util.UUID id) {
+        return server.overworld().getEntity(id);
+    }
+
+    /**
+     * Summon exactly one new entity and return it, by diffing the ids around {@code at} rather than
+     * matching the nearest body.
+     *
+     * <p>A spawn helper that matched by proximity returned the previous zombie in 0.127.0 — one body
+     * was measured against itself — and a measurement taken against the wrong body reads like a code
+     * defect. The diff makes "the body this case prepared" a fact rather than a hope.
+     */
+    static java.util.UUID summonNew(TestServerContext server, String summon, Class<? extends Entity> type,
+                                    BlockPos at) {
+        return server.computeOnServer(s -> {
+            java.util.Set<java.util.UUID> before = s.overworld()
+                    .getEntitiesOfClass(type, new AABB(at).inflate(24)).stream()
+                    .map(Entity::getUUID).collect(java.util.stream.Collectors.toSet());
+            command(s, summon);
+            List<? extends Entity> fresh = s.overworld()
+                    .getEntitiesOfClass(type, new AABB(at).inflate(24)).stream()
+                    .filter(e -> !before.contains(e.getUUID())).toList();
+            if (fresh.size() != 1) {
+                throw new AssertionError("expected one new " + type.getSimpleName() + " at " + at
+                        + " but found " + fresh.size() + " — the summon did not do what the case assumes");
+            }
+            return fresh.get(0).getUUID();
+        });
+    }
+
     static CobbieEntity spawn(ClientGameTestContext context, TestServerContext server) {
         awaitQuietBrain(server);
         command(server, "spawncobbie");

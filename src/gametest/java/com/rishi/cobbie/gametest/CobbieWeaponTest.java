@@ -76,6 +76,7 @@ public final class CobbieWeaponTest implements FabricClientGameTest {
                 shieldCase(server);
                 zeroDamageThornsIsNotNarrated(server);
                 thornsNarrationCase(server);
+                thornsHitArmsTheReflex(server);
             } finally {
                 setRetreatFraction(wasFraction);
             }
@@ -169,6 +170,11 @@ public final class CobbieWeaponTest implements FabricClientGameTest {
 
     private static void zeroDamageThornsIsNotNarrated(TestServerContext server) {
         BlockPos cobbieAt = reset(server);
+        // The incoming thorns hit makes the zombie his last hurt, and 0.127.0's reflex answers that
+        // on the next tick. The reflex's blow leaves the zombie inside the game's ten-tick hurt
+        // window, so the outgoing zero-damage hit is swallowed and the case reads as if Resistance V
+        // failed. Narration is what this case measures; combat is not part of it, so it is off.
+        CobbieTestSupport.permit(server, "combat", false);
         UUID zombie = server.computeOnServer(s -> {
             BlockPos at = cobbieAt.offset(0, 0, 2);
             CobbieTestSupport.command(s, "summon minecraft:zombie " + (at.getX() + 0.5) + " " + at.getY()
@@ -223,6 +229,7 @@ public final class CobbieWeaponTest implements FabricClientGameTest {
                 return null;
             });
             clean(server, zombie);
+            CobbieTestSupport.permit(server, "combat", true);
         }
     }
 
@@ -233,6 +240,10 @@ public final class CobbieWeaponTest implements FabricClientGameTest {
      */
     private static void thornsNarrationCase(TestServerContext server) {
         BlockPos cobbieAt = reset(server);
+        // Same fixture reason as the zero-damage case: the incoming half makes the zombie his last
+        // hurt, and a reflex blow would both add a hurt window and make a second receipt possible.
+        // The narration is the subject; combat is switched off for it.
+        CobbieTestSupport.permit(server, "combat", false);
         UUID zombie = server.computeOnServer(s -> {
             BlockPos at = cobbieAt.offset(0, 0, 2);
             CobbieTestSupport.command(s, "summon minecraft:zombie " + (at.getX() + 0.5) + " " + at.getY()
@@ -271,6 +282,64 @@ public final class CobbieWeaponTest implements FabricClientGameTest {
             });
             awaitThornsLine(server, "thorns hurt me", "incoming");
             System.out.println("[weapon] outgoing and incoming thorns each produced one spoken receipt");
+        } finally {
+            clean(server, zombie);
+            CobbieTestSupport.permit(server, "combat", true);
+        }
+    }
+
+    /**
+     * Why the two thorns cases switch combat off.
+     *
+     * <p>0.127.0's reflex answers any blow that lands on him, and a thorns hit is a blow: the zombie
+     * becomes his last hurt, he swings back, and that swing leaves the zombie inside the game's
+     * ten-tick hurt window. The outgoing zero-damage hit in the case above is then swallowed and reads
+     * as "Resistance V did not block" — the cause is the reflex, not the resistance. With combat on
+     * the zombie loses health after its own thorns hit; with combat off it does not.
+     */
+    private static void thornsHitArmsTheReflex(TestServerContext server) {
+        float answered = reflexAnswer(server, true);
+        float silent = reflexAnswer(server, false);
+        if (!(answered > 0.0f)) {
+            throw new AssertionError("with combat on, a thorns hit from a zombie did not make the reflex"
+                    + " answer it: the zombie lost " + answered + " health in 40 ticks, so the zero-damage"
+                    + " case's red has another cause");
+        }
+        if (silent != 0.0f) {
+            throw new AssertionError("with combat off, the same thorns hit still cost the zombie " + silent
+                    + " health");
+        }
+        System.out.println("[weapon] a thorns hit from a zombie arms the reflex: combat on cost the zombie "
+                + answered + " health, combat off " + silent
+                + " — which is why the two narration cases switch it off");
+        CobbieTestSupport.permit(server, "combat", true);
+    }
+
+    /** How much health a zombie loses in 40 ticks after its thorns hit lands on Cobbie. */
+    private static float reflexAnswer(TestServerContext server, boolean combat) {
+        BlockPos cobbieAt = reset(server);
+        CobbieTestSupport.permit(server, "combat", combat);
+        UUID zombie = server.computeOnServer(s -> {
+            BlockPos at = cobbieAt.offset(0, 0, 2);
+            CobbieTestSupport.command(s, "summon minecraft:zombie " + (at.getX() + 0.5) + " " + at.getY()
+                    + " " + (at.getZ() + 0.5) + " {NoAI:1b}");
+            return s.overworld().getEntitiesOfClass(Zombie.class, new AABB(at).inflate(2)).stream()
+                    .findFirst().map(Entity::getUUID).orElseThrow();
+        });
+        try {
+            float before = server.computeOnServer(s -> {
+                CobbieEntity cobbie = CobbieTestSupport.cobbie(s).orElseThrow();
+                Zombie attacker = (Zombie) entity(s, zombie);
+                if (attacker == null) throw new AssertionError("the zombie vanished before the thorns hit");
+                cobbie.setLastHurtByMob(null);
+                cobbie.hurtServer(s.overworld(), s.overworld().damageSources().thorns(attacker), 1.0f);
+                return attacker.getHealth();
+            });
+            CobbieTestSupport.elapsed(server, 40);
+            return server.computeOnServer(s -> {
+                Entity found = entity(s, zombie);
+                return found instanceof Zombie z ? before - z.getHealth() : before;
+            });
         } finally {
             clean(server, zombie);
         }

@@ -4675,7 +4675,7 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		// The cheap answer first: a weapon is only worth reaching for when the swing is otherwise
 		// ready, so the bag is read once per cooldown instead of once per tick.
 		if (attackStrength() < 1.0f) return false;
-		raiseBestWeapon();
+		raiseBestWeapon(target);
 		if (attackStrength() < 1.0f) return false;   // a weapon he just picked up needs its own cooldown
 		if (!this.hasLineOfSight(target)) return false;
 		if (!this.getAttackRangeWith(this.getMainHandItem())
@@ -4710,6 +4710,26 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	}
 
 	/**
+	 * What the game says this stack would cost the body in front of him: the item's own damage figure
+	 * with the enchantment effects that apply to that body already in it, plus its own attack bonus.
+	 *
+	 * <p>{@code EnchantmentHelper.modifyDamage} and {@code Item.getAttackDamageBonus} are the two
+	 * calls {@code Mob.doHurtTarget} makes on the swing itself, so the number here is the number the
+	 * blow would deal — a Sharpness V sword beats a bare one of the same base damage, Smite beats both
+	 * against an undead target, and a mace on the way down carries its smash bonus. The candidate is
+	 * judged by its own modifiers and its own enchantments, never by the weapon currently in his hand.
+	 */
+	private double strikeFigure(ItemStack stack, LivingEntity target) {
+		AttributeInstance damage = this.getAttribute(Attributes.ATTACK_DAMAGE);
+		double base = (damage == null ? 1.0 : damage.getBaseValue()) + weaponFigure(stack)[0];
+		if (target == null || !(level() instanceof ServerLevel serverLevel)) return base;
+		net.minecraft.world.damagesource.DamageSource source = stack.getDamageSource(this);
+		float modified = net.minecraft.world.item.enchantment.EnchantmentHelper.modifyDamage(
+				serverLevel, stack, target, source, (float) base);
+		return modified + stack.getItem().getAttackDamageBonus(target, modified, source);
+	}
+
+	/**
 	 * The stated order among weapons the game rates the same on both figures: a sword, then an axe,
 	 * then a pickaxe. It is a preference, not a damage figure — the damage is the game's, and this
 	 * only breaks a tie it leaves. A sword is the tool for a fight; a pickaxe is what he digs with.
@@ -4721,22 +4741,27 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		return 3;
 	}
 
-	/** Whether {@code challenger} is the better weapon: the game's damage, then its speed, then the rung. */
-	private static boolean betterWeapon(ItemStack challenger, ItemStack incumbent) {
+	/**
+	 * Whether {@code challenger} is the better weapon against {@code target}: what the game says it
+	 * would deal that body, then its speed, then the rung.
+	 */
+	private boolean betterWeapon(ItemStack challenger, ItemStack incumbent, LivingEntity target) {
+		double challengerDamage = strikeFigure(challenger, target);
+		double incumbentDamage = strikeFigure(incumbent, target);
+		if (challengerDamage != incumbentDamage) return challengerDamage > incumbentDamage;
 		double[] a = weaponFigure(challenger);
 		double[] b = weaponFigure(incumbent);
-		if (a[0] != b[0]) return a[0] > b[0];
 		if (a[1] != b[1]) return a[1] > b[1];
 		return weaponRung(challenger) < weaponRung(incumbent);
 	}
 
-	/** The bag slot of the best weapon he carries, or -1 when he is carrying none. */
-	private int bestWeaponSlot() {
+	/** The bag slot of the best weapon he carries for this target, or -1 when he is carrying none. */
+	private int bestWeaponSlot(LivingEntity target) {
 		int best = -1;
 		for (int i = 0; i < inventory.getContainerSize(); i++) {
 			ItemStack stack = inventory.getItem(i);
 			if (stack.isEmpty() || weaponFigure(stack)[0] <= 0.0) continue;
-			if (best < 0 || betterWeapon(stack, inventory.getItem(best))) best = i;
+			if (best < 0 || betterWeapon(stack, inventory.getItem(best), target)) best = i;
 		}
 		return best;
 	}
@@ -4748,11 +4773,12 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	 * every tick would be a scan for nothing. Swapping restarts the cooldown, as it does for a player
 	 * who changes item, so he never lands a full-strength hit with a weapon he just picked up.
 	 */
-	private void raiseBestWeapon() {
-		int slot = bestWeaponSlot();
+	private void raiseBestWeapon(LivingEntity target) {
+		int slot = bestWeaponSlot(target);
 		if (slot < 0) return;
 		ItemStack inHand = this.getMainHandItem();
-		if (!inHand.isEmpty() && weaponFigure(inHand)[0] > 0.0 && !betterWeapon(inventory.getItem(slot), inHand)) {
+		if (!inHand.isEmpty() && weaponFigure(inHand)[0] > 0.0
+				&& !betterWeapon(inventory.getItem(slot), inHand, target)) {
 			return;
 		}
 		ItemStack taken = inventory.getItem(slot).copyWithCount(1);
