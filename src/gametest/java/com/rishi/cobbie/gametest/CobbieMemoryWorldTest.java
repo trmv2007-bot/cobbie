@@ -104,11 +104,34 @@ public final class CobbieMemoryWorldTest implements FabricClientGameTest {
             }
             System.out.println("[gametest] container learned from the world: " + OperationalMemory.listing(ownerId).trim());
 
-            // 2. Against a set of memories, the prompt gets the ones that bear on the request.
-            CobbieTestSupport.command(server, "cobbie remember the boat is by the lake");
-            CobbieTestSupport.command(server, "cobbie remember the roof is dangerous");
-            CobbieTestSupport.command(server, "cobbie remember camp is at "
-                    + (start.getX() + 300) + " " + start.getY() + " " + start.getZ());
+            // 2. Against a set of memories, the prompt gets the ones that bear on the request. They are
+            // seeded through the path an owner's own sentence takes — "cobbie remember" is a chat phrase
+            // answered by OwnerWords and WorldMemory, not a subcommand; the only occurrence of
+            // /cobbie remember was the help line, and the fixture was born asserting a command that has
+            // never been registered.
+            server.computeOnServer(s -> {
+                CobbieEntity cobbie = CobbieTestSupport.cobbie(s).orElseThrow();
+                for (String said : List.of("the boat is by the lake", "the roof is dangerous",
+                        "camp is at " + (start.getX() + 300) + " " + start.getY() + " " + start.getZ())) {
+                    com.rishi.cobbie.memory.OwnerWords.Said statement =
+                            com.rishi.cobbie.memory.OwnerWords.parse(said);
+                    if (statement == null) {
+                        throw new AssertionError("the fixture's own sentence is not one the owner path "
+                                + "reads: " + said);
+                    }
+                    WorldMemory.learnFromOwner(cobbie, ownerId, statement.subject(), statement.fact(),
+                            statement.at(), statement.x(), statement.y(), statement.z());
+                }
+                return null;
+            });
+            List<OperationalMemory.Entry> seeded = server.computeOnServer(s -> OperationalMemory.entries(ownerId));
+            for (String subject : List.of("boat", "roof", "camp")) {
+                if (seeded.stream().noneMatch(e -> subject.equals(e.subject()))) {
+                    throw new AssertionError("the fixture's \"" + subject + "\" memory was not written, so "
+                            + "the relevance assertion below would be about nothing: "
+                            + OperationalMemory.listing(ownerId));
+                }
+            }
             String block = server.computeOnServer(s -> WorldMemory.promptBlock(
                     CobbieTestSupport.cobbie(s).orElseThrow(), ownerId, "put the iron in the chest"));
             if (!block.contains(CHEST_SUBJECT)) {

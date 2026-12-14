@@ -44,7 +44,10 @@ public final class CobbieRespawnTest implements FabricClientGameTest {
                 throw new AssertionError("Cobbie did not die", t);
             }
             try {
-                server.waitFor(s -> s.getTickCount() >= killTick + 39, 20);
+                // waitFor evaluates its predicate up to the budget, one tick per failed evaluation, so a
+                // wait for `killTick + 39` needs at least 39 of them: a 20-tick budget could only pass
+                // when the preceding death wait happened to burn the other twenty.
+                server.waitFor(s -> s.getTickCount() >= killTick + 39, 40);
                 if (server.computeOnServer(s -> CobbieTestSupport.cobbie(s).isPresent())) {
                     throw new AssertionError("Cobbie respawned before the 40-tick delay elapsed");
                 }

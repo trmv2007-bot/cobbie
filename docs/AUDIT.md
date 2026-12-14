@@ -1049,6 +1049,12 @@ change to it has to be argued from what the test was for:
   reply as talk). The row was moved to where a `walk-to` really is offered, and the reason is written in
   the test, because a missing row with no explanation is how a family table stops being evidence.
 
+**A fourth premise dies when the helper tells the truth.** 0.129.0 made `command()` run its command
+through a sink, `cobbie()` answer only with a living companion, and the parse check refuse a command the
+dispatcher cannot parse; the fixtures that read through the old leniency went red with no product change
+(`CobbieHungerTest`, `CobbieRideTest`'s death case, `CobbieMemoryWorldTest`), and each read at the call
+site like a product failure. A helper's semantics are part of the fixture's premise.
+
 ## The batch that proved nothing
 
 One 25-class run in this slice was invalidated by compiling while the client was running: the class files
