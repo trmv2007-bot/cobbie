@@ -106,12 +106,25 @@ public final class CobbieInteractTest implements FabricClientGameTest {
                 throw new AssertionError("The lead was not spent");
             }
 
-            // 3. A rod: refused with the reason, and no bobber left in the world to lie for him.
+            // 3. A rod: refused with the reason where the instruction is read, and no bobber left in the
+            //    world to lie for him. 0.104.0 moved this refusal in front of the plan
+            //    (useCannotStart), so a fixture that expects a born-then-failed plan is asserting the
+            //    defect that fix removed.
+            long beforeRod = server.computeOnServer(s ->
+                    CobbieTestSupport.cobbie(s).orElseThrow().latestPlanId());
             String rod = use(server, "fishing_rod", 0, 0, 0, "");
-            if (rod != null) throw new AssertionError("rod refused outright: " + rod);
-            CobbieTestSupport.awaitPlanSettled(server, 400);
-            if (!reportSays(server, "cannot fish")) {
-                throw new AssertionError("A fishing cast was not refused with the reason: " + lastReport(server));
+            if (rod == null) {
+                throw new AssertionError("A fishing rod was accepted as a plan; it is refused where the "
+                        + "instruction is read");
+            }
+            if (!rod.toLowerCase(java.util.Locale.ROOT).contains("cannot fish")) {
+                throw new AssertionError("The rod's refusal does not say why: " + rod);
+            }
+            long afterRod = server.computeOnServer(s ->
+                    CobbieTestSupport.cobbie(s).orElseThrow().latestPlanId());
+            if (afterRod != beforeRod) {
+                throw new AssertionError("The refused rod still minted plan " + afterRod
+                        + "; a job that cannot start must not be born");
             }
             int bobbers = server.computeOnServer(s -> s.overworld().getEntitiesOfClass(
                     net.minecraft.world.entity.projectile.FishingHook.class,
@@ -157,10 +170,6 @@ public final class CobbieInteractTest implements FabricClientGameTest {
         if (cobbie == null) return java.util.Optional.empty();
         return cobbie.level().getEntitiesOfClass(Cow.class, cobbie.getBoundingBox().inflate(12))
                 .stream().findFirst();
-    }
-
-    private static boolean reportSays(TestServerContext server, String text) {
-        return lastReport(server).toLowerCase(java.util.Locale.ROOT).contains(text.toLowerCase(java.util.Locale.ROOT));
     }
 
     private static String lastReport(TestServerContext server) {

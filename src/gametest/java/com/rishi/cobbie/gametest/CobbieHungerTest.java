@@ -20,9 +20,6 @@ import net.minecraft.world.item.Items;
 import net.minecraft.world.item.alchemy.PotionContents;
 import net.minecraft.world.item.alchemy.Potions;
 
-import java.util.ArrayList;
-import java.util.Collections;
-import java.util.List;
 import java.util.Locale;
 
 /**
@@ -47,19 +44,8 @@ public final class CobbieHungerTest implements FabricClientGameTest {
 
     private static final float EPS = 1.0e-3f;
 
-    /** Everything the client is told, in order — the same collector the panel test uses. */
-    private static final List<String> HEARD = Collections.synchronizedList(new ArrayList<>());
-
-    static {
-        net.fabricmc.fabric.api.client.message.v1.ClientReceiveMessageEvents.GAME.register(
-                (message, overlay) -> HEARD.add(message.getString()));
-    }
-
     @Override
     public void runTest(ClientGameTestContext context) {
-        synchronized (HEARD) {
-            HEARD.clear();
-        }
         try (TestSingleplayerContext world = CobbieTestSupport.createFlatWorld(context,
                 Difficulty.NORMAL, WorldCreationUiState.SelectedGameMode.CREATIVE)) {
             CobbieTestSupport.awaitWorld(context);
@@ -479,17 +465,13 @@ public final class CobbieHungerTest implements FabricClientGameTest {
         if (lines[1] == null || !lines[1].contains("food 13/20")) {
             throw new AssertionError("The panel does not carry his hunger: \"" + lines[1] + "\"");
         }
-        CobbieTestSupport.command(server, "cobbie status");
-        CobbieTestSupport.elapsed(server, 5);
-        boolean shown = false;
-        synchronized (HEARD) {
-            for (String heard : HEARD) {
-                if (heard.contains("Food:") && heard.contains("/20")) shown = true;
-            }
-        }
-        if (!shown) {
-            throw new AssertionError("/cobbie status never printed his food: the client heard "
-                    + (HEARD.isEmpty() ? "nothing" : String.join(" | ", HEARD)));
+        // The command's reply is chat, which a test cannot read back: CobbieTestSupport.command runs it
+        // through a sink so a parse rejection is caught (0.129.0), and captureCommand is the helper that
+        // keeps the answer instead of the client's message listener — which never sees it.
+        String reply = CobbieTestSupport.captureCommand(server, "cobbie status");
+        if (!reply.contains("Food:") || !reply.contains(line)) {
+            throw new AssertionError("/cobbie status does not print his food (" + line + "): \""
+                    + (reply.isBlank() ? "nothing" : reply.trim()) + "\"");
         }
         System.out.println("[gametest] hunger: \"" + line + "\" on the panel and in /cobbie status");
     }

@@ -188,7 +188,6 @@ public final class CobbieToolChoiceTest implements FabricClientGameTest {
 
     private void noToolOfTheRightSortIsARefusal(TestServerContext server) {
         awaitIdle(server, 60);
-        long before = latestId(server);
         BlockPos obsidian = server.computeOnServer(s -> {
             CobbieEntity cobbie = CobbieTestSupport.cobbie(s).orElseThrow();
             emptyBag(cobbie);
@@ -197,34 +196,34 @@ public final class CobbieToolChoiceTest implements FabricClientGameTest {
             cobbie.addItem(new ItemStack(Items.WOODEN_PICKAXE, 1));
             return squareBeside(s, cobbie, "minecraft:obsidian");
         });
-        server.computeOnServer(s -> {
-            CobbieTestSupport.cobbie(s).orElseThrow().offerPlan("mine that obsidian",
+        // Since 0.135.0 the refusal comes where the card is offered, before a plan id exists: the same
+        // contract this case was written for ("no tool of the right sort is a refusal rather than a broken
+        // block"), asked one step earlier. A fixture that waits for a born-then-failed plan is waiting for
+        // a record the start gate is designed never to create.
+        String[] answer = server.computeOnServer(s -> {
+            CobbieEntity cobbie = CobbieTestSupport.cobbie(s).orElseThrow();
+            long before = cobbie.latestPlanId();
+            String said = cobbie.offerPlan("mine that obsidian",
                     List.of(new ActionIntent(ActionVocabulary.MINE, "minecraft:obsidian",
                             obsidian.getX(), obsidian.getY(), obsidian.getZ(), "")));
-            return null;
+            return new String[] {said, String.valueOf(before), String.valueOf(cobbie.latestPlanId())};
         });
-        TaskPlan plan = settledPlan(server, before, "mine that obsidian", 400,
-                "A mine of obsidian with a wooden pickaxe never settled");
-
-        require(plan.status() == TaskPlan.Status.FAILED,
-                "a wooden pickaxe cannot have obsidian, so the job has to be refused rather than reported done: "
-                        + plan.report());
+        require(answer[0] != null,
+                "a wooden pickaxe cannot have obsidian, so the job has to be refused rather than reported done");
+        require(answer[0].contains("proper tool"),
+                "the refusal has to name what he is missing, and it reads \"" + answer[0] + "\"");
+        require(answer[1].equals(answer[2]),
+                "the refusal still minted plan " + answer[2] + " after " + answer[1]
+                        + "; a job that cannot start must not be born");
         require(server.computeOnServer(s -> s.overworld().getBlockState(obsidian).is(Blocks.OBSIDIAN)),
                 "FALSE REFUSAL: the obsidian is gone, so he broke a block the game would not have paid out for — "
-                        + plan.report());
-        // The reason lives on the failed step, which is where the narrator reads it from too.
-        StringBuilder why = new StringBuilder(plan.failureReason() == null ? "" : plan.failureReason());
-        for (com.rishi.cobbie.task.TaskStep step : plan.steps()) {
-            if (step.status() == com.rishi.cobbie.task.TaskStep.Status.FAILED) why.append(' ').append(step.result());
-        }
-        String reason = why.toString().toLowerCase(Locale.ROOT);
-        require(reason.contains("proper tool"),
-                "the refusal has to name what he is missing, and it reads \"" + why + "\" — " + plan.report());
+                        + answer[0]);
         Wear wear = wearOf(server);
         require(wear.damage(Items.WOODEN_PICKAXE) == 0,
                 "a refused job must not wear the tool he was honest enough not to use: it reads "
                         + wear.damage(Items.WOODEN_PICKAXE));
-        System.out.println("[toolchoice] refusal: \"" + why + "\", obsidian still standing, wooden pickaxe unworn");
+        System.out.println("[toolchoice] refusal: \"" + answer[0].trim()
+                + "\", obsidian still standing, wooden pickaxe unworn, no plan born");
     }
 
     // ==================================================================

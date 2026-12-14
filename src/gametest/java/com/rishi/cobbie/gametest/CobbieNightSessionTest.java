@@ -298,6 +298,11 @@ public final class CobbieNightSessionTest implements FabricClientGameTest {
             }
             cobbie.addItem(new ItemStack(Items.IRON_SWORD));
             cobbie.addItem(new ItemStack(Items.IRON_PICKAXE));
+            // The axe is the night's own lesson: since 0.135.0 the assessor asks breakRefusal before it
+            // offers a card, and an oak log (hardness 2.0) is refused to a bare hand in survival. The day
+            // fixture carries one for exactly this reason; without it the preference step has no candidate
+            // to remove and measures nothing.
+            cobbie.addItem(new ItemStack(Items.IRON_AXE));
             cobbie.addItem(new ItemStack(Items.TORCH, 8));
             cobbie.addItem(new ItemStack(Items.COBBLESTONE, 8));
             // North: away from the hut and the work, so anything coming from the east or south is
@@ -310,7 +315,7 @@ public final class CobbieNightSessionTest implements FabricClientGameTest {
         System.out.println("[night] scene: hut at " + coords(scene.hut()) + " (2 torches, bed at "
                 + coords(scene.bedFoot()) + "), seam at " + coords(scene.seam()) + ", logs at "
                 + coords(scene.origin().offset(4, 0, 0)) + ", ingot at " + coords(scene.origin().offset(3, 0, 0))
-                + "; he carries a sword, a pick, 8 torches and 8 cobblestone");
+                + "; he carries a sword, a pick, an axe, 8 torches and 8 cobblestone");
         return scene;
     }
 
@@ -685,6 +690,8 @@ public final class CobbieNightSessionTest implements FabricClientGameTest {
                         + offeredAtNewVein + " (" + standingAtNew + "/3); " + (target - from)
                         + " ticks later offered=" + offeredLater + " (" + standingLater + "/3); own"
                         + " oak-log plan after=" + minedAfter);
+        if (!offeredBefore) failures.add("no oak-log candidate was offered before the correction at night,"
+                + " so the before/after pair has nothing to separate (does he carry an axe?)");
         if (noted < 1) failures.add("the correction was not noted at night: preferences=" + noted);
         if (removed < 1) failures.add("the correction removed no candidate at night: vetoes=" + removed);
         if (offeredAfter) failures.add("40 ticks after \"never mine oak_log\" the night list still offers it");

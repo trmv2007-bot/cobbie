@@ -2,7 +2,9 @@ package com.rishi.cobbie.gametest;
 
 import com.rishi.cobbie.action.ActionIntent;
 import com.rishi.cobbie.action.ActionVocabulary;
+import com.rishi.cobbie.config.CobbieConfig;
 import com.rishi.cobbie.entity.CobbieEntity;
+import com.rishi.cobbie.opportunity.Completability;
 import com.rishi.cobbie.opportunity.Opportunity;
 import com.rishi.cobbie.opportunity.OpportunityAssessor;
 import com.rishi.cobbie.opportunity.OpportunityCycle;
@@ -16,6 +18,7 @@ import net.minecraft.client.gui.screens.worldselection.WorldCreationUiState;
 import net.minecraft.world.level.gamerules.GameRules;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.Difficulty;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityTypes;
@@ -319,7 +322,23 @@ public final class CobbiePermissionTest implements FabricClientGameTest {
                         feet.offset(0, 0, 6));
                 List<BlockPos> freePile = List.of(feet.offset(0, 0, -4), feet.offset(0, 0, -5),
                         feet.offset(0, 0, -6));
-                CobbieTestSupport.teleportOwner(server, 24, 0, 0);
+                // The owner has to be inside the separation line and inside the return radius: parked at
+                // 24 blocks (32 in 0.137.0's run, because the cases before it move him relatively) every
+                // mining card is measured against the walk-home rule, the shortlist collapses to a single
+                // return, and this case measures the separation guard instead of the memory.
+                double away = server.computeOnServer(s -> {
+                    ServerPlayer owner = CobbieTestSupport.owner(s);
+                    BlockPos beside = feet.offset(4, 0, 0);
+                    owner.teleportTo(s.overworld(), beside.getX() + 0.5, beside.getY(), beside.getZ() + 0.5,
+                            java.util.Set.of(), 0.0F, 0.0F, true);
+                    return Math.sqrt(owner.distanceToSqr(feet.getX() + 0.5, feet.getY(), feet.getZ() + 0.5));
+                });
+                int separation = CobbieConfig.getSeparationLimitBlocks();
+                if (away > separation - Completability.SEPARATION_GUARD) {
+                    throw new AssertionError("the fixture left the owner " + Math.round(away)
+                            + " blocks from the companion, past the " + separation + "-block line: the "
+                            + "shortlist would answer only return");
+                }
                 server.computeOnServer(s -> {
                     CobbieEntity cobbie = CobbieTestSupport.cobbie(s).orElseThrow();
                     com.rishi.cobbie.memory.WorldMemory.learnFromOwner(cobbie, cobbie.getOwner(), "home",

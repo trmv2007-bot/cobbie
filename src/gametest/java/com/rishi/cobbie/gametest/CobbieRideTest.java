@@ -3,6 +3,7 @@ package com.rishi.cobbie.gametest;
 import com.rishi.cobbie.action.ActionIntent;
 import com.rishi.cobbie.action.ActionVocabulary;
 import com.rishi.cobbie.entity.CobbieEntity;
+import com.rishi.cobbie.task.TaskPlan;
 import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext;
@@ -434,40 +435,50 @@ public final class CobbieRideTest implements FabricClientGameTest {
                 throw new AssertionError("The boat never reached driving speed", failure);
             }
 
-            server.computeOnServer(s -> {
+            // The body that dies is the one both questions are about. Since 0.129.0
+            // CobbieTestSupport.cobbie() answers only with a living companion, and the respawned one is a
+            // new entity with its own plan store, so asking the world for "the companion" after death
+            // can answer neither the release nor the plan. The TaskPlan is held instead: it is the same
+            // object for as long as the runner keeps it, and death has to mark it CANCELLED.
+            TaskPlan drive = server.computeOnServer(s ->
+                    CobbieTestSupport.cobbie(s).orElseThrow().planById(driveId));
+            if (drive == null) {
+                throw new AssertionError("The drive had no plan " + driveId + " to cancel");
+            }
+            if (drive.id() != driveId) {
+                throw new AssertionError("The captured plan is " + drive.id() + ", not the drive " + driveId);
+            }
+            String deathState = server.computeOnServer(s -> {
                 CobbieEntity cobbie = CobbieTestSupport.cobbie(s).orElseThrow();
                 cobbie.setHealth(0.0F);
                 cobbie.die(s.overworld().damageSources().genericKill());
-                return null;
-            });
-            awaitPlan(server, driveId, 200);
-
-            boolean released = server.computeOnServer(s -> {
-                CobbieEntity cobbie = CobbieTestSupport.cobbie(s).orElseThrow();
                 Entity craft = s.overworld().getEntity(fixture.boat().getUUID());
-                return !cobbie.isAlive() && cobbie.getVehicle() == null
+                boolean released = !cobbie.isAlive() && cobbie.getVehicle() == null
                         && craft instanceof net.minecraft.world.entity.vehicle.boat.AbstractBoat boat
                         && boat.getPassengers().isEmpty()
                         && boat.getDeltaMovement().horizontalDistance() <= 0.01
                         && !boat.getPaddleState(net.minecraft.world.entity.vehicle.boat.AbstractBoat.PADDLE_LEFT)
                         && !boat.getPaddleState(net.minecraft.world.entity.vehicle.boat.AbstractBoat.PADDLE_RIGHT);
+                if (released) return "released";
+                return "alive=" + cobbie.isAlive() + " vehicle=" + cobbie.getVehicle()
+                        + " passengers=" + (craft == null ? "none" : craft.getPassengers())
+                        + " velocity=" + (craft == null ? "none" : craft.getDeltaMovement())
+                        + " paddles=" + (craft instanceof net.minecraft.world.entity.vehicle.boat.AbstractBoat boat
+                        ? boat.getPaddleState(net.minecraft.world.entity.vehicle.boat.AbstractBoat.PADDLE_LEFT)
+                                + "/" + boat.getPaddleState(net.minecraft.world.entity.vehicle.boat.AbstractBoat.PADDLE_RIGHT)
+                        : "not-a-boat");
             });
-            if (!released) {
-                String state = server.computeOnServer(s -> {
-                    CobbieEntity cobbie = CobbieTestSupport.cobbie(s).orElseThrow();
-                    Entity craft = s.overworld().getEntity(fixture.boat().getUUID());
-                    return "alive=" + cobbie.isAlive() + " vehicle=" + cobbie.getVehicle()
-                            + " passengers=" + (craft == null ? "none" : craft.getPassengers())
-                            + " velocity=" + (craft == null ? "none" : craft.getDeltaMovement())
-                            + " paddles=" + (craft instanceof net.minecraft.world.entity.vehicle.boat.AbstractBoat boat
-                            ? boat.getPaddleState(net.minecraft.world.entity.vehicle.boat.AbstractBoat.PADDLE_LEFT)
-                                    + "/" + boat.getPaddleState(net.minecraft.world.entity.vehicle.boat.AbstractBoat.PADDLE_RIGHT)
-                            : "not-a-boat");
-                });
-                throw new AssertionError("Death left Cobbie controlling or riding the boat: " + state);
+            if (!"released".equals(deathState)) {
+                throw new AssertionError("Death left Cobbie controlling or riding the boat: " + deathState);
             }
-            String planState = server.computeOnServer(s -> CobbieTestSupport.cobbie(s).orElseThrow()
-                    .planById(driveId).status().name());
+            try {
+                server.waitFor(s -> drive.isFinished(), 200);
+            } catch (Throwable failure) {
+                String state = server.computeOnServer(s -> drive.status() + ": " + drive.report());
+                throw new AssertionError("Vehicle plan " + driveId + " did not settle after death: "
+                        + state, failure);
+            }
+            String planState = server.computeOnServer(s -> drive.status().name());
             if (!"CANCELLED".equals(planState)) {
                 throw new AssertionError("Death did not cancel the active drive: " + planState);
             }
@@ -577,15 +588,17 @@ public final class CobbieRideTest implements FabricClientGameTest {
 
     private static void awaitPlan(TestServerContext server, long planId, int ticks) {
         try {
-            server.waitFor(s -> {
-                var plan = CobbieTestSupport.cobbie(s).orElseThrow().planById(planId);
-                return plan != null && plan.isFinished();
-            }, ticks);
+            server.waitFor(s -> CobbieTestSupport.cobbie(s)
+                    .map(cobbie -> cobbie.planById(planId))
+                    .map(plan -> plan.isFinished())
+                    .orElse(false), ticks);
         } catch (Throwable failure) {
-            String state = server.computeOnServer(s -> {
-                var plan = CobbieTestSupport.cobbie(s).orElseThrow().planById(planId);
-                return plan == null ? "missing plan" : plan.status() + ": " + plan.report();
-            });
+            String state = server.computeOnServer(s -> CobbieTestSupport.cobbie(s)
+                    .map(cobbie -> {
+                        var plan = cobbie.planById(planId);
+                        return plan == null ? "missing plan" : plan.status() + ": " + plan.report();
+                    })
+                    .orElse("no companion — dead, awaiting respawn, or gone"));
             throw new AssertionError("Vehicle plan " + planId + " did not settle: " + state, failure);
         }
     }
