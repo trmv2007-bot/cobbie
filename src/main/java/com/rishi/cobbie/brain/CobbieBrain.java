@@ -494,7 +494,6 @@ public final class CobbieBrain {
 		if (!plan.problems().isEmpty()) {
 			Cobbie.LOGGER.warn("Cobbie dropped actions from a reply: {}", plan.problems());
 		}
-		rememberTurn(speakerId, said, plan.answer());
 
 		List<ActionIntent> allowed = new ArrayList<>();
 		List<String> blocked = new ArrayList<>();
@@ -516,6 +515,10 @@ public final class CobbieBrain {
 		}
 
 		String first = refusal == null ? spoken : Narrator.spokenRefusal(refusal);
+		// The turn he remembers is the line the owner actually heard. Before this it was the model's
+		// sentence, which is a different thing whenever the offer replaced a promise with a refusal or
+		// the reply named no place: the promise then sat in history as if it had been spoken.
+		rememberTurn(speakerId, said, first);
 		player.sendSystemMessage(cobbieSays(said_by, first));
 		if (ownerId != null && !ownerId.equals(speakerId)) {
 			ServerPlayer owner = said_by.owner();

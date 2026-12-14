@@ -6,6 +6,7 @@ import com.rishi.cobbie.brain.CobbieBrain;
 import com.rishi.cobbie.config.CobbieConfig;
 import com.rishi.cobbie.entity.CobbieEntity;
 import com.rishi.cobbie.memory.CobbieMemory;
+import com.rishi.cobbie.presence.ActionTiming;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
@@ -120,15 +121,14 @@ public final class CobbieBornFailingTest implements FabricClientGameTest {
 
             // ---- 1. the words name no place, and the reply copies the shape's 0,0,0 ----
             long planBefore = latestPlan(server);
-            int callsBefore = CALLS.get();
             script(PLACE_AT_ORIGIN);
             List<String> heard = ask(server, context, "cobbie put a torch down here");
             requirePlanNotBorn(server, planBefore, "the torch with no place");
             requireSaid(heard, "where exactly?", "the owner was not asked where");
             requireNotSaid(heard, "nowhere to stand", "a place nobody gave was acted on");
             requireNotSaid(heard, "i couldn't manage", "a plan was born and failed for the ask");
-            require((CALLS.get() - callsBefore) == 1,
-                    "the place-less reply cost " + (CALLS.get() - callsBefore)
+            require(instructionCalls() == 1,
+                    "the place-less reply cost " + instructionCalls()
                             + " model call(s); a repair call buys nothing when the owner is the one who knows where");
             System.out.println("[born-failing] 1. no place in the words -> heard " + heard);
 
@@ -148,7 +148,6 @@ public final class CobbieBornFailingTest implements FabricClientGameTest {
                 return middle;
             });
             planBefore = latestPlan(server);
-            callsBefore = CALLS.get();
             script("{\"answer\":\"building it in there\",\"doing\":true,\"actions\":[{\"action\":\"place\","
                     + "\"target\":\"minecraft:cobblestone\",\"x\":" + box.getX() + ",\"y\":" + box.getY()
                     + ",\"z\":" + box.getZ() + "}]}");
@@ -156,8 +155,21 @@ public final class CobbieBornFailingTest implements FabricClientGameTest {
             requirePlanNotBorn(server, planBefore, "the sealed box");
             requireSaid(heard, "nowhere for me to stand", "the refusal did not name the reason");
             requireNotSaid(heard, "i couldn't manage", "a plan was born and failed for the box");
-            require((CALLS.get() - callsBefore) == 1, "the box ask cost extra model calls");
+            require(instructionCalls() == 1, "the box ask cost extra model calls");
             System.out.println("[born-failing] 2. a real place with no room -> heard " + heard);
+
+            // ---- 2b. the turn he remembers is the line he spoke, not the promise it replaced ----
+            // The box's reply promised "building it in there" and the offer replaced it with the
+            // refusal. Before 0.138 the owner heard the refusal and history kept the promise, so the
+            // narration gate scored a lie he never told; this is that shape at its shortest.
+            String remembered = server.computeOnServer(s -> CobbieMemory.history(
+                            CobbieTestSupport.owner(s).getUUID(), 2).stream()
+                    .filter(m -> "assistant".equals(m.role()))
+                    .reduce((a, b) -> b).map(CobbieMemory.Message::content).orElse(""));
+            require(remembered.toLowerCase(java.util.Locale.ROOT).contains("nowhere for me to stand"),
+                    "the refusal was spoken but the turn he remembers is the promise it replaced: " + remembered);
+            System.out.println("[born-failing] 2b. the refused promise is remembered as the refusal -> "
+                    + remembered);
 
             // ---- 3. the guard's own refusal: TNT three blocks from the owner ----
             BlockPos tnt = server.computeOnServer(s -> {
@@ -167,7 +179,6 @@ public final class CobbieBornFailingTest implements FabricClientGameTest {
                 return spot;
             });
             planBefore = latestPlan(server);
-            callsBefore = CALLS.get();
             script("{\"answer\":\"lighting it\",\"doing\":true,\"actions\":[{\"action\":\"use\","
                     + "\"target\":\"flint_and_steel\",\"x\":" + tnt.getX() + ",\"y\":" + tnt.getY()
                     + ",\"z\":" + tnt.getZ() + "}]}");
@@ -175,8 +186,8 @@ public final class CobbieBornFailingTest implements FabricClientGameTest {
             requirePlanNotBorn(server, planBefore, "the TNT order");
             requireSaid(heard, "i will not", "the guard's refusal was not what the owner heard");
             requireNotSaid(heard, "i couldn't manage", "the refusal was reported as a failed job");
-            require((CALLS.get() - callsBefore) == 1,
-                    "the refusal asked the model again " + (CALLS.get() - callsBefore)
+            require(instructionCalls() == 1,
+                    "the refusal asked the model again " + instructionCalls()
                             + " times; a plan was born and its failure started a follow-up");
             int primed = server.computeOnServer(s -> s.overworld().getEntitiesOfClass(
                     net.minecraft.world.entity.item.PrimedTnt.class,
@@ -257,13 +268,12 @@ public final class CobbieBornFailingTest implements FabricClientGameTest {
                             + "\"target\":\"netherite_sword\"}", "no netherite_sword with me"));
             for (Row row : rows) {
                 planBefore = latestPlan(server);
-                callsBefore = CALLS.get();
                 script("{\"answer\":\"on it\",\"doing\":true,\"actions\":[" + row.reply() + "]}");
                 heard = ask(server, context, row.said());
                 requirePlanNotBorn(server, planBefore, "the " + row.verb() + " family row");
                 requireSaid(heard, row.expected(), "the " + row.verb() + " row did not say why");
-                require((CALLS.get() - callsBefore) == 1,
-                        "the " + row.verb() + " row cost " + (CALLS.get() - callsBefore) + " model call(s)");
+                require(instructionCalls() == 1,
+                        "the " + row.verb() + " row cost " + instructionCalls() + " model call(s)");
                 System.out.println("[born-failing] 5. " + row.verb() + " with no target -> " + heard);
             }
 
@@ -319,14 +329,13 @@ public final class CobbieBornFailingTest implements FabricClientGameTest {
                             "{\"action\":\"board\",\"target\":\"boat\"}", "no boat or minecart"));
             for (Row row : stationRows) {
                 planBefore = latestPlan(server);
-                callsBefore = CALLS.get();
                 script("{\"answer\":\"on it\",\"doing\":true,\"actions\":[" + row.reply() + "]}");
                 heard = ask(server, context, row.said());
                 requirePlanNotBorn(server, planBefore, "the " + row.verb() + " station row");
                 requireSaid(heard, row.expected(), "the " + row.verb() + " row did not name the missing"
                         + " station");
-                require((CALLS.get() - callsBefore) == 1,
-                        "the " + row.verb() + " station row cost " + (CALLS.get() - callsBefore)
+                require(instructionCalls() == 1,
+                        "the " + row.verb() + " station row cost " + instructionCalls()
                                 + " model call(s)");
                 System.out.println("[born-failing] 6. " + row.verb() + " with no station -> " + heard);
             }
@@ -604,6 +613,21 @@ public final class CobbieBornFailingTest implements FabricClientGameTest {
 
     private static void require(boolean condition, String why) {
         if (!condition) throw new AssertionError(why);
+    }
+
+    /**
+     * The model calls this instruction made, by the mod's own per-instruction counter — the number its
+     * own {@code [timing]} line prints.
+     *
+     * <p>The raw count of requests the scripted brain received is not that number. A conversation
+     * summary is one background {@code completeProse} request, sent once every three exchanges, and it
+     * lands inside whatever instruction happens to be waiting when the history overflows: the full-suite
+     * run was charged for one at the TNT ask and a later run for one at the write row, while both those
+     * instructions' own timing lines said {@code model calls=1}. This asserts the decision's own calls,
+     * which is what "one ask, one call" names.
+     */
+    private static int instructionCalls() {
+        return ActionTiming.last().modelCalls();
     }
 
     private static long latestPlan(TestServerContext server) {

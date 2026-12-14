@@ -130,12 +130,12 @@ public final class CobbieMetricsGateTest implements FabricClientGameTest {
             List<String> failures = new ArrayList<>();
             try {
                 // ---- The scene: work he can actually start, all of it inside one flat field. ----
-                BlockPos home = server.computeOnServer(s -> {
+                server.computeOnServer(s -> {
                     CobbieEntity cobbie = CobbieTestSupport.cobbie(s).orElseThrow();
                     BlockPos feet = cobbie.blockPosition();
                     cobbie.addItem(new ItemStack(Items.COBBLESTONE, 8));
                     logs(s, feet.offset(3, 0, 2), 4);
-                    return feet.immutable();
+                    return null;
                 });
                 CobbieTestSupport.elapsed(server, 20);
 
@@ -158,7 +158,7 @@ public final class CobbieMetricsGateTest implements FabricClientGameTest {
                 });
 
                 run(failures, "a corrected preference changes the next choice", server,
-                        () -> preference(server, context, home));
+                        () -> preference(server, context));
 
                 run(failures, "no separation past the limit", server, () -> separation(server));
 
@@ -504,20 +504,28 @@ public final class CobbieMetricsGateTest implements FabricClientGameTest {
      * holds one and waits if it does not. So a different outcome is a different list, and the only thing
      * that changed the list was the owner's sentence.
      */
-    private static void preference(TestServerContext server, ClientGameTestContext context, BlockPos home) {
-        server.computeOnServer(s -> {
-            logs(s, home.offset(0, 0, -4), 3);
-            return null;
-        });
+    /**
+     * The correction on a candidate he could actually be offered now.
+     *
+     * <p>The three logs used to be placed four blocks from the <em>spawn origin</em>, while the
+     * assessor scans six blocks around his <em>current</em> feet. The two behaviours before this one
+     * walk him to the log wall and the cairn, so on this run the deck was empty before the correction
+     * arrived and the check measured distance instead of the veto:
+     * `the scene has three oak logs and no mine candidate is offered: op-1(build) op-2(find)`. It now
+     * places them from the body, once before the correction and once after, and reads the standing
+     * count from the same square it wrote — the rule the collect scene already states.
+     */
+    private static void preference(TestServerContext server, ClientGameTestContext context) {
+        BlockPos spot = logsBesideHim(server);
         CobbieTestSupport.elapsed(server, 10);
         Shortlist before = assess(server);
         if (firstOf(before, Opportunity.Kind.MINE, "oak_log") == null) {
-            throw new AssertionError("the scene has three oak logs and no mine candidate is offered: "
-                    + before.describe());
+            throw new AssertionError("the scene has three oak logs beside him and no mine candidate is"
+                    + " offered: " + before.describe());
         }
-        int standingBefore = logsStanding(server, home.offset(0, 0, -4));
+        int standingBefore = logsStanding(server, spot);
         boolean started = drive(server, Opportunity.Kind.MINE, 700, "oak_log");
-        int standingAfter = logsStanding(server, home.offset(0, 0, -4));
+        int standingAfter = logsStanding(server, spot);
         if (!started || standingAfter >= standingBefore) {
             throw new AssertionError("the oak-log candidate was chosen and the logs were not taken: "
                     + standingBefore + " -> " + standingAfter + " standing");
@@ -525,11 +533,8 @@ public final class CobbieMetricsGateTest implements FabricClientGameTest {
         System.out.println("[metrics-gate] before the correction: " + (standingBefore - standingAfter)
                 + " oak log(s) taken by his own choice");
 
-        // Three more, so the same candidate exists again, and the owner corrects him.
-        server.computeOnServer(s -> {
-            logs(s, home.offset(0, 0, -4), 3);
-            return null;
-        });
+        // Three more beside where he stands now, so the same candidate exists again, and the owner corrects him.
+        BlockPos again = logsBesideHim(server);
         CobbieTestSupport.elapsed(server, 10);
         long planBeforeCorrection = latestPlanId(server);
         context.runOnClient(mc -> mc.getConnection().sendChat("cobbie remember never mine oak_log"));
@@ -541,15 +546,15 @@ public final class CobbieMetricsGateTest implements FabricClientGameTest {
             throw new AssertionError("he was told never to mine oak_log and the list still offers it: "
                     + after.describe());
         }
-        int standingBeforeWait = logsStanding(server, home.offset(0, 0, -4));
+        int standingBeforeWait = logsStanding(server, again);
         drive(server, Opportunity.Kind.MINE, 200, "oak_log");
         if (latestPlanId(server) != planBeforeCorrection) {
             throw new AssertionError("the same choice started a plan after the correction: plan "
                     + latestPlanId(server) + " instead of staying at " + planBeforeCorrection);
         }
-        if (logsStanding(server, home.offset(0, 0, -4)) != standingBeforeWait) {
+        if (logsStanding(server, again) != standingBeforeWait) {
             throw new AssertionError("the corrected material was taken anyway: " + standingBeforeWait
-                    + " -> " + logsStanding(server, home.offset(0, 0, -4)));
+                    + " -> " + logsStanding(server, again));
         }
         if (Metrics.vetoes() < 1) {
             throw new AssertionError("no veto was recorded, so the removal happened somewhere untracked");
@@ -557,6 +562,16 @@ public final class CobbieMetricsGateTest implements FabricClientGameTest {
         System.out.println("[metrics-gate] after the correction: the list holds no oak-log candidate, the"
                 + " same policy waits, no plan starts, " + standingBeforeWait + " log(s) untouched, "
                 + Metrics.vetoes() + " veto(s) recorded");
+    }
+
+    /** Three oak logs four blocks from his <em>current</em> feet: the behaviours before this one walk. */
+    private static BlockPos logsBesideHim(TestServerContext server) {
+        return server.computeOnServer(s -> {
+            CobbieEntity cobbie = CobbieTestSupport.cobbie(s, 64).orElseThrow();
+            BlockPos spot = cobbie.blockPosition().offset(0, 0, -4);
+            logs(s, spot, 3);
+            return spot.immutable();
+        });
     }
 
     /**
@@ -653,26 +668,43 @@ public final class CobbieMetricsGateTest implements FabricClientGameTest {
     }
 
     /**
-     * An iron ingot three blocks from where he stands now, and the proof the assessor offered it.
+     * An iron ingot outside his own automatic pickup and inside the collect verb's reach, with the
+     * proof the assessor offered it.
      *
-     * <p>Three is the number that keeps the scene honest: it is inside the collect verb's own reach
-     * (four blocks) so the step finds it at once instead of racing a walk, and it is outside the
-     * automatic sweep's box (the block's square inflated by 1.6, which reaches 2.6 along an axis), so
-     * the tick cannot quietly take the item the step was sent for. Two was inside that box and the
-     * run before this one proved it by offering nothing at all.
+     * <p>3.5 blocks from his <em>body</em> along the scene's empty axis, which is the number 0.135.0's
+     * session fixture settled on. 0.134.0 placed the same ingot three blocks from his <em>block</em>:
+     * his fractional position read it as two, the body's own pickup sweep took it while the model
+     * answered, and the card was refused at start for a reason that was really the fixture (RIS-253).
+     * x carries the log wall and the cairn; z is empty. The cell, the sweep and the shipped scan are
+     * asserted here rather than assumed, because this scene's furniture moves with his feet.
      */
     private static void dropIngotBeside(TestServerContext server) {
-        server.computeOnServer(s -> {
+        String state = server.computeOnServer(s -> {
             CobbieEntity cobbie = CobbieTestSupport.cobbie(s, 64).orElseThrow();
-            BlockPos at = cobbie.blockPosition().offset(3, 0, 0);
-            s.overworld().addFreshEntity(new ItemEntity(s.overworld(), at.getX() + 0.5, at.getY(),
-                    at.getZ() + 0.5, new ItemStack(Items.IRON_INGOT, 1)));
-            return null;
+            BlockPos ownerFeet = CobbieTestSupport.owner(s).blockPosition();
+            double z = cobbie.getZ() + 3.5 * (cobbie.getZ() >= ownerFeet.getZ() ? 1 : -1);
+            ItemEntity ingot = new ItemEntity(s.overworld(), cobbie.getX(), cobbie.getY() + 0.2, z,
+                    new ItemStack(Items.IRON_INGOT, 1));
+            s.overworld().addFreshEntity(ingot);
+            AABB sweep = CobbieEntity.pickupSweep(cobbie.blockPosition());
+            boolean outside = !sweep.intersects(ingot.getBoundingBox());
+            boolean scanned = cobbie.nearestLooseItem() != null
+                    && cobbie.nearestLooseItem().getUUID().equals(ingot.getUUID());
+            boolean free = s.overworld().getBlockState(ingot.blockPosition()).isAir();
+            return "outsideSweep=" + outside + " scanned=" + scanned + " freeCell=" + free
+                    + " fromBody=" + Math.sqrt(cobbie.distanceToSqr(ingot)) + " fromBlock="
+                    + Math.sqrt(cobbie.blockPosition().distSqr(ingot.blockPosition()));
         });
+        if (!state.contains("outsideSweep=true") || !state.contains("scanned=true")
+                || !state.contains("freeCell=true")) {
+            throw new AssertionError("the fixture's iron ingot is not outside the body's own pickup "
+                    + "sweep, visible to the shipped scan, and in an empty block: " + state);
+        }
+        System.out.println("[metrics-gate] ingot beside him: " + state);
         CobbieTestSupport.elapsed(server, 5);
         Shortlist list = assess(server);
         if (firstOf(list, Opportunity.Kind.REPLENISH, "") == null) {
-            throw new AssertionError("the iron ingot dropped three blocks from him was not offered: "
+            throw new AssertionError("the iron ingot dropped three and a half blocks from him was not offered: "
                     + list.describe());
         }
     }
