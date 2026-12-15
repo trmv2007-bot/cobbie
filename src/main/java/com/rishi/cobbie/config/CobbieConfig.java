@@ -709,6 +709,16 @@ public final class CobbieConfig {
 		return true;
 	}
 
+	/** Set the chat activation mode at runtime. */
+	public static boolean setChatMode(String raw) {
+		ensureLoaded();
+		ChatMode parsed = ChatMode.parse(raw, null);
+		if (parsed == null) return false;
+		chatMode = parsed;
+		save();
+		return true;
+	}
+
 	/** Set the autonomy mode at runtime (used by {@code /cobbie autonomy <mode>}). */
 	public static boolean setAutonomyMode(String raw) {
 		ensureLoaded();
