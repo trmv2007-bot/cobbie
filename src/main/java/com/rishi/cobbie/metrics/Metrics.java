@@ -141,6 +141,16 @@ public final class Metrics {
     private static int hazardsRefused;
     private static int preferences;
     private static int vetoes;
+    /**
+     * Questions answered from the game without the model, and lines that went on to it.
+     *
+     * <p>The whole point of a fast path is that it is narrow, and the only way to see that from outside
+     * is the split: a session where every line is a fast answer means general conversation is being
+     * swallowed, which would be a worse bug than the one this fixes. Both halves are counted and both
+     * write a line, so the ratio is auditable after the fact.
+     */
+    private static int fastAnswers;
+    private static int fastPasses;
 
     // ---- distance ----
     private static double maxDistance = -1;
@@ -201,6 +211,8 @@ public final class Metrics {
             hazardsRefused = 0;
             preferences = 0;
             vetoes = 0;
+            fastAnswers = 0;
+            fastPasses = 0;
             maxDistance = -1;
             distanceSamples = 0;
             gapsPastLimit = 0;
@@ -458,6 +470,51 @@ public final class Metrics {
         }
     }
 
+    /**
+     * A question answered from the game instead of the model.
+     *
+     * <p>One line per answer, with the shape and the exact words he said: the shape totals the split,
+     * and the sentence is what makes a wrong answer visible without a debugger. {@code q=none} is never
+     * written — a line either names the question that was answered or it goes out as a
+     * {@link #fastPass}.
+     */
+    public static void fastAnswer(int tick, String question, String line) {
+        synchronized (LOCK) {
+            lastTick = tick;
+            fastAnswers++;
+            line("fast answer q=" + clean(question, 24) + " line=\"" + clean(line, 120) + "\"");
+        }
+    }
+
+    /**
+     * A line that was not a fact question and went to the brain.
+     *
+     * <p>This is the half that keeps the fast path honest. Without it, a matcher that grew too greedy
+     * would look like an improvement: every line answered, nothing waiting on a model, and no way to
+     * see the conversation that stopped happening.
+     */
+    public static void fastPass(int tick, String words) {
+        synchronized (LOCK) {
+            lastTick = tick;
+            fastPasses++;
+            line("fast pass words=\"" + clean(words, 100) + "\"");
+        }
+    }
+
+    /** How many questions this session was answered from the game, without a model. */
+    public static int fastAnswers() {
+        synchronized (LOCK) {
+            return fastAnswers;
+        }
+    }
+
+    /** How many lines this session were not facts and went on to the brain. */
+    public static int fastPasses() {
+        synchronized (LOCK) {
+            return fastPasses;
+        }
+    }
+
     // ------------------------------------------------------------------
     // The totals a person reads
     // ------------------------------------------------------------------
@@ -482,6 +539,8 @@ public final class Metrics {
                     + longestGapTicks + "t, peak " + (peakGapDistance < 0 ? "-" : peakGapDistance + " blocks")
                     + ", " + distanceSamples + " sample(s)");
             out.add("Preferences: " + preferences + " noted, " + vetoes + " candidate(s) removed for one");
+            out.add("Questions: " + fastAnswers + " answered from the game with no model, "
+                    + fastPasses + " line(s) went to the brain");
             out.add("Every event is one line: " + (sessionFile() == null ? "(no file)" : sessionFile().toString()));
             return out;
         }
@@ -500,7 +559,8 @@ public final class Metrics {
                     + " worstAnswer=" + (worstAnswerTicks < 0 ? "-" : worstAnswerTicks + "t")
                     + " hazards=" + hazardsTried + "/" + hazardsRefused + " refused"
                     + " maxDistance=" + (maxDistance < 0 ? "-" : Math.round(maxDistance))
-                    + " gaps=" + gapsPastLimit + " preferences=" + preferences + " vetoes=" + vetoes;
+                    + " gaps=" + gapsPastLimit + " preferences=" + preferences + " vetoes=" + vetoes
+                    + " fast=" + fastAnswers + " passed=" + fastPasses;
         }
     }
 

@@ -188,6 +188,18 @@ public final class CobbieBrain {
 			if (mentioned) sender.sendSystemMessage(cobbieSays(body, "spawn me with /spawncobbie first"));
 			return;
 		}
+
+		// 3a. Facts he already holds are answered from the game, before anything can get in the way.
+		// His bag is a list in a container, his position is a vector and his health is a number: asking
+		// a model about them is how "what do u have?" came back as "i couldn't turn that into a step".
+		// Deliberately ahead of the brain-configured check, the imperatives, the throttle and the
+		// batch window — a fact question must be answerable with no provider at all, and must never
+		// wait on a request already out for the previous line.
+		Facts.Kind asking = Facts.kind(text);
+		if (asking != null) {
+			if (answerFromTheGame(sender, body, asking)) return;
+		}
+
 		if (client == null) {
 			sender.sendSystemMessage(cobbieSays(body, "my brain is not configured - check config/cobbie.json"));
 			return;
@@ -210,6 +222,11 @@ public final class CobbieBrain {
 			if (mentioned) sender.sendSystemMessage(cobbieSays(body, "hold on, still thinking about the last thing"));
 			return;
 		}
+
+		// Everything past here is the model's. Recording the pass is what makes the fast path's
+		// narrowness measurable: a session with no lines in this half is a companion who stopped
+		// talking, not a companion who got faster.
+		com.rishi.cobbie.metrics.Metrics.fastPass(body.tickCount, text);
 
 		// 5. Orchestration: bursts are coalesced into one call, and concurrency is a queue rather
 		// than a "busy" reply. Two quick lines ("mine this", "and get coal") are one thought, not two
@@ -638,7 +655,7 @@ public final class CobbieBrain {
 			return;
 		}
 		if (t.startsWith("cobbie inventory") || t.startsWith("cobbie bag")) {
-			sender.sendSystemMessage(cobbieSays(body, "I am carrying: " + body.describeInventory()));
+			sender.sendSystemMessage(cobbieSays(body, Facts.inventoryLine(body)));
 			return;
 		}
 		if (t.startsWith("cobbie skills")) {
@@ -719,6 +736,32 @@ public final class CobbieBrain {
 		}
 	}
 
+	/**
+	 * Answer a fact question from the body and the world, in the tick it arrived.
+	 *
+	 * <p>No prompt, no plan, no queue and no model: {@link Facts} reads the number at answer time, the
+	 * line goes straight to the person who asked, and the timing record is closed with {@code model
+	 * calls=0} so the claim is in the log rather than in a sentence here.
+	 *
+	 * @return true when the line was spoken; false when the world could not supply the fact, so the
+	 *         question carries on to the brain instead of being answered with a guess.
+	 */
+	private static boolean answerFromTheGame(ServerPlayer sender, CobbieEntity body, Facts.Kind asking) {
+		Facts.Answer answer;
+		try {
+			answer = Facts.answer(body, sender, asking);
+		} catch (Throwable t) {
+			Cobbie.LOGGER.warn("Cobbie could not answer a {} question from the world: {}",
+					asking.label(), t.toString());
+			return false;
+		}
+		if (answer == null) return false;
+		body.answerTo(sender, answer.line());
+		com.rishi.cobbie.metrics.Metrics.fastAnswer(body.tickCount, answer.kind().label(), answer.line());
+		ActionTiming.resultSpoken(System.currentTimeMillis());
+		return true;
+	}
+
 	/** Execute a recognised short command without the model in the loop. */
 	private static void runImperative(ServerPlayer sender, CobbieEntity body, Imperatives.Hit hit) {
 		switch (hit.verb()) {
@@ -746,7 +789,7 @@ public final class CobbieBrain {
 						List.of(new ActionIntent(ActionVocabulary.FETCH, hit.target(), 0, 0, 0, hit.data())));
 				if (refusal != null) sender.sendSystemMessage(cobbieSays(body, refusal));
 			}
-			case "bag" -> sender.sendSystemMessage(cobbieSays(body, "I am carrying: " + body.describeInventory()));
+			case "bag" -> sender.sendSystemMessage(cobbieSays(body, Facts.inventoryLine(body)));
 			case "drop" -> {
 				// Urgent: whatever he was doing is parked and resumes afterwards, not thrown away.
 				String refusal = body.offerUrgentPlan("drop " + hit.target(),
