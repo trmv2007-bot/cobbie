@@ -10772,6 +10772,12 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		return BuiltInRegistries.ITEM.getKey(stack.getItem()).toString();
 	}
 
+	/** The same id without Minecraft's own namespace: "oak_log", not "minecraft:oak_log" out loud. */
+	private String spokenId(ItemStack stack) {
+		String id = itemId(stack);
+		return id.startsWith("minecraft:") ? id.substring("minecraft:".length()) : id;
+	}
+
 	/** Try to store {@code stack} in {@code target}, mutating what did not fit. */
 	private static boolean add(ItemStack stack, Container target) {
 		if (stack == null || stack.isEmpty()) return true;
@@ -10985,6 +10991,68 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 			sb.append("(holding ").append(itemId(hand)).append(" x").append(hand.getCount()).append(')');
 		}
 		return sb.length() == 0 ? "empty" : sb.toString();
+	}
+
+	/**
+	 * How many things he is carrying in all, bag and hand counted once each.
+	 *
+	 * <p>The number behind "what do u have". It is read at answer time from the same two places
+	 * {@link #describeInventory()} walks, so a count and a list can never disagree.
+	 */
+	public int inventoryTotal() {
+		int total = 0;
+		for (int i = 0; i < inventory.getContainerSize(); i++) {
+			ItemStack stack = inventory.getItem(i);
+			if (!stack.isEmpty()) total += stack.getCount();
+		}
+		ItemStack hand = this.getMainHandItem();
+		if (!hand.isEmpty()) total += hand.getCount();
+		return total;
+	}
+
+	/**
+	 * The biggest {@code max} stacks, biggest first, as one clause — for an answer that has to fit on
+	 * one chat line. The remainder is counted rather than dropped: "and 3 more" is a fact, a silent
+	 * truncation is a lie about what he is carrying.
+	 */
+	public String describeInventoryBrief(int max) {
+		int limit = Math.max(1, max);
+		List<ItemStack> stacks = new java.util.ArrayList<>(inventory.getContainerSize());
+		for (int i = 0; i < inventory.getContainerSize(); i++) {
+			ItemStack stack = inventory.getItem(i);
+			if (!stack.isEmpty()) stacks.add(stack);
+		}
+		ItemStack hand = this.getMainHandItem();
+		if (!hand.isEmpty() && stacks.stream().noneMatch(s -> itemId(s).equals(itemId(hand)))) {
+			stacks.add(hand);
+		}
+		if (stacks.isEmpty()) return "empty";
+		stacks.sort(java.util.Comparator.comparingInt(ItemStack::getCount).reversed());
+		StringBuilder sb = new StringBuilder();
+		int listed = 0;
+		for (ItemStack stack : stacks) {
+			if (listed >= limit) break;
+			if (listed > 0) sb.append(", ");
+			sb.append(spokenId(stack)).append(" x").append(stack.getCount());
+			listed++;
+		}
+		int more = stacks.size() - listed;
+		if (more > 0) sb.append(" and ").append(more).append(" more");
+		return sb.toString();
+	}
+
+	/**
+	 * Answer a question from what he already knows: one line to the person who asked, recorded as
+	 * something he said, with no plan and no model behind it.
+	 *
+	 * <p>Direct rather than queued: a fact question is answered in the tick it arrives, so it cannot
+	 * sit behind a job, a batch window or a narration cooldown. The line is recorded like every other
+	 * line he says, so a later "did you tell me?" reads the words he actually used.
+	 */
+	public void answerTo(net.minecraft.server.level.ServerPlayer asker, String text) {
+		if (asker == null || text == null || text.isBlank()) return;
+		asker.sendSystemMessage(com.rishi.cobbie.brain.CobbieBrain.cobbieSays(this, text));
+		noteSaid(text);
 	}
 
 	/**
