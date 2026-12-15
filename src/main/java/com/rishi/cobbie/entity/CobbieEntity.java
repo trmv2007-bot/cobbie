@@ -6,6 +6,7 @@ import com.rishi.cobbie.action.ActionEvidence;
 import com.rishi.cobbie.action.ActionIntent;
 import com.rishi.cobbie.action.ActionOutcome;
 import com.rishi.cobbie.action.ActionVocabulary;
+import com.rishi.cobbie.action.BlockWords;
 import com.rishi.cobbie.action.MiningController;
 import com.rishi.cobbie.action.ToolChoice;
 import com.rishi.cobbie.actor.FakeActor;
@@ -468,6 +469,10 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	 * does not follow "i drifted too far" with "stopped, like you asked" — nobody asked.
 	 */
 	private long endingToldByMe = -1;
+	/** The chat-order plan whose single reply line is its closing result rather than a model ack. */
+	private long replyPlanId = -1L;
+	/** The plan whose abort reason the entity already spoke on the tick it ended, so it is said once. */
+	private long endingSpokenPlanId = -1L;
 	private final Metrics.Companion autonomyMetrics = new Metrics.Companion();
 	/** When he may ask the model what to do next: changes wake it, a slow heartbeat keeps it honest. */
 	private final com.rishi.cobbie.opportunity.OpportunityCadence opportunityCadence =
@@ -2148,6 +2153,79 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		return best;
 	}
 
+	/** A block a mine order can be handed: its registry path and the square it stands on. */
+	public record MineTarget(String target, int x, int y, int z) {}
+
+	/**
+	 * The nearest block of the kind the owner named that the mine verb's own gate accepts, or null.
+	 *
+	 * <p>This is the code half of "the model orders, the game locates": the model may name a verb and a
+	 * kind, but it must not do arithmetic on block positions. The candidate is checked with
+	 * {@link #mineCannotStart(String, BlockPos)} — the same question the start gate asks — so the
+	 * coordinate the order receives is one the verb will accept and the block at it is the kind asked for.
+	 */
+	public MineTarget nearestMineTarget(String words) {
+		if (words == null || words.isBlank() || !(level() instanceof ServerLevel serverLevel)) return null;
+		String kind = words.trim().toLowerCase(Locale.ROOT);
+		Block exact = resolveBlock(kind);
+		BlockPos feet = this.blockPosition();
+		int horizontal = Math.min(48, Math.max(8, CobbieConfig.getNavigationRange()));
+		BlockPos bestExactPos = null;
+		String bestExactId = null;
+		double bestExactDist = Double.MAX_VALUE;
+		BlockPos bestAnyPos = null;
+		String bestAnyId = null;
+		double bestAnyDist = Double.MAX_VALUE;
+		for (int dx = -horizontal; dx <= horizontal; dx++) {
+			for (int dz = -horizontal; dz <= horizontal; dz++) {
+				if (dx * dx + dz * dz > horizontal * horizontal) continue;
+				for (int dy = -4; dy <= 8; dy++) {
+					BlockPos at = feet.offset(dx, dy, dz);
+					if (at.equals(feet) || !level().isLoaded(at)) continue;
+					BlockState state = serverLevel.getBlockState(at);
+					if (state.isAir() || PROTECTED.contains(state.getBlock())) continue;
+					boolean isExact = exact != null && state.is(exact);
+					String path = BuiltInRegistries.BLOCK.getKey(state.getBlock()).getPath();
+					if (!isExact && !BlockWords.matches(kind, path,
+							state.is(net.minecraft.tags.BlockTags.LOGS))) continue;
+					String id = blockId(state);
+					if (mineCannotStart(id, at) != null) continue;
+					double distance = feet.distSqr(at);
+					if (isExact) {
+						if (distance < bestExactDist) {
+							bestExactDist = distance;
+							bestExactPos = at.immutable();
+							bestExactId = path;
+						}
+					} else if (distance < bestAnyDist) {
+						bestAnyDist = distance;
+						bestAnyPos = at.immutable();
+						bestAnyId = path;
+					}
+				}
+			}
+		}
+		if (bestExactPos != null) {
+			return new MineTarget(bestExactId, bestExactPos.getX(), bestExactPos.getY(), bestExactPos.getZ());
+		}
+		if (bestAnyPos != null) {
+			return new MineTarget(bestAnyId, bestAnyPos.getX(), bestAnyPos.getY(), bestAnyPos.getZ());
+		}
+		return null;
+	}
+
+	/** Whether the owner's words name a block that exists at all, rather than a generic "block". */
+	public boolean knowsMineKind(String words) {
+		if (words == null || words.isBlank()) return false;
+		if (BlockWords.isLogKind(words)) return true;
+		for (Block block : BuiltInRegistries.BLOCK) {
+			if (block == Blocks.AIR) continue;
+			String path = BuiltInRegistries.BLOCK.getKey(block).getPath();
+			if (BlockWords.matches(words, path, false)) return true;
+		}
+		return false;
+	}
+
 
 	/**
 	 * A plan is a list of coordinates in one world. When a portal or a teleport changes the world
@@ -2441,7 +2519,9 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		String report = tasks.takeReport();
 		if (report != null) {
 			com.rishi.cobbie.task.TaskPlan settledPlan = tasks.plan();
-			if (initiativePlan && settledPlan != null && settledPlan.id() == initiativePlanId) {
+			boolean ownProjectEnding = initiativePlan && settledPlan != null
+					&& settledPlan.id() == initiativePlanId;
+			if (ownProjectEnding) {
 				autonomyMetrics.settled(initiativePlanId, settledPlan.status(), System.currentTimeMillis());
 				initiativePlan = false;
 				initiativePlanId = 0L;
@@ -2450,9 +2530,11 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 					settledPlan == null ? 0 : settledPlan.steps().size());
 			// A plan the world took away ends with a reason, said here rather than left to the settled job
 			// line: "partly done" behind it is a report, and a companion who stops without one is a
-			// companion who stopped for no visible cause.
+			// companion who stopped for no visible cause. The brain knows this plan already spoke its
+			// ending, so it does not say a second line on the next tick.
 			if (settledPlan != null && !settledPlan.abortReason().isBlank()) {
 				sayToOwner(settledPlan.abortReason());
+				endingSpokenPlanId = settledPlan.id();
 			}
 			// A plan ended by the separation return has already been explained in that episode's own
 			// words; the narrator's generic closing line for it would be a second account, and for a
@@ -2460,7 +2542,7 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 			boolean endingAlreadySaid = settledPlan != null && settledPlan.id() == endingToldByMe;
 			if (endingAlreadySaid) endingToldByMe = -1;
 			if (!endingAlreadySaid) {
-				com.rishi.cobbie.brain.CobbieBrain.reportPlanSettled(this, settledPlan);
+				com.rishi.cobbie.brain.CobbieBrain.reportPlanSettled(this, settledPlan, !ownProjectEnding);
 			}
 		}
 
@@ -4995,15 +5077,22 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 	@Override
 	public void onStepStarted(TaskStep step) {
 		if (step == null) return;
-		Metrics.answered(this.tickCount, "started " + step.intent().action());
-		narrator.offer(Narrator.stepStart(step.intent()));
+		TaskPlan current = tasks.plan();
+		boolean ownProject = current != null && initiativePlan && current.id() == initiativePlanId;
+		boolean replyPlan = current != null && isReplyPlan(current.id());
+		if (!ownProject) Metrics.answered(this.tickCount, "started " + step.intent().action());
+		if (!replyPlan) narrator.offer(Narrator.stepStart(step.intent()));
 	}
 
 	@Override
 	public void onStepSettled(TaskStep step, ActionOutcome outcome) {
 		if (step == null) return;
-		narrator.offer(Narrator.stepResult(step.intent(),
-				outcome != null && outcome.success(), outcome == null ? null : outcome.summary()));
+		TaskPlan current = tasks.plan();
+		if (current != null && isReplyPlan(current.id())) return;
+		// A failed step is reported once, by the plan's closing line with its reason; a second
+		// per-step failure line behind that is the duplicate this class refuses to say.
+		if (outcome == null || !outcome.success()) return;
+		narrator.offer(Narrator.stepResult(step.intent(), true, outcome.summary()));
 	}
 
 	/**
@@ -5015,7 +5104,31 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 		if (intent == null) return;
 		com.rishi.cobbie.memory.WorldMemory.recordStuck(this, getOwner(), intent, attempts,
 				com.rishi.cobbie.task.RepeatWatch.WINDOW_MILLIS);
-		Metrics.answered(this.tickCount, "stuck on " + intent.action());
+		TaskPlan current = tasks.plan();
+		boolean ownProject = current != null && initiativePlan && current.id() == initiativePlanId;
+		if (!ownProject) Metrics.answered(this.tickCount, "stuck on " + intent.action());
+	}
+
+	/** Marks a plan started from an owner's chat order: its closing result is the one reply line. */
+	public void markReplyPlan(long planId) {
+		if (planId > 0) this.replyPlanId = planId;
+	}
+
+	public boolean isReplyPlan(long planId) {
+		return planId > 0 && planId == replyPlanId;
+	}
+
+	public void clearReplyPlan(long planId) {
+		if (planId == replyPlanId) replyPlanId = -1L;
+	}
+
+	/** True once, when the entity itself already spoke this plan's ending reason. */
+	public boolean consumeEndingSpoken(long planId) {
+		if (planId > 0 && planId == endingSpokenPlanId) {
+			endingSpokenPlanId = -1L;
+			return true;
+		}
+		return false;
 	}
 
 	private ActionOutcome startWalk(ActionIntent intent) {
