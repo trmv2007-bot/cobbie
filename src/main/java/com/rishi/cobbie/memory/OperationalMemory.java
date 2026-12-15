@@ -20,6 +20,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import com.rishi.cobbie.metrics.DiskIO;
 
 /**
  * What he knows about the world and the owner's wishes, and how much of it to put in front of a small
@@ -463,7 +464,7 @@ public final class OperationalMemory {
 
 			if (file.getParent() != null) Files.createDirectories(file.getParent());
 			Path tmp = file.resolveSibling(file.getFileName() + ".tmp");
-			Files.writeString(tmp, GSON.toJson(root));
+			DiskIO.writeString(tmp, GSON.toJson(root));
 			try {
 				Files.move(tmp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
 			} catch (IOException noAtomicMove) {
@@ -482,7 +483,7 @@ public final class OperationalMemory {
 		Path file = file();
 		if (file == null || !Files.exists(file)) return;
 		try {
-			read(JsonParser.parseString(Files.readString(file)).getAsJsonObject());
+			read(JsonParser.parseString(DiskIO.readString(file)).getAsJsonObject());
 		} catch (Throwable t) {
 			Cobbie.LOGGER.warn("Cobbie's memory file is unreadable ({}); starting fresh", t.toString());
 			PAGES.clear();

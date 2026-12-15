@@ -30,6 +30,41 @@ class CobbieConfigTest {
     }
 
     @Test
+    void thePlanBudgetIsSixtySecondsForAFreshConfig() {
+        // A file with no read_timeout at all: the shipped plan budget, not a silent zero.
+        assertEquals(60, CobbieConfig.planTimeoutFrom(new JsonObject(), 30));
+        assertEquals(60, CobbieConfig.planTimeoutFrom(new JsonObject(), 150));
+    }
+
+    @Test
+    void aPreSplitReadTimeoutBecomesThePlanBudget() {
+        // 0.143.0 wrote one read_timeout. It becomes the longest of the three budgets rather than
+        // being ignored, so a slow local install keeps the room it had tuned.
+        JsonObject old = new JsonObject();
+        old.addProperty("read_timeout", 150);
+        assertEquals(150, CobbieConfig.planTimeoutFrom(old, 150));
+    }
+
+    @Test
+    void anExplicitPlanTimeoutWinsOverTheLegacyKey() {
+        JsonObject root = new JsonObject();
+        root.addProperty("read_timeout", 150);
+        root.addProperty("plan_timeout", 60);
+        assertEquals(60, CobbieConfig.planTimeoutFrom(root, 150));
+    }
+
+    @Test
+    void anOutOfRangePlanTimeoutIsClampedNotAccepted() {
+        JsonObject tiny = new JsonObject();
+        tiny.addProperty("plan_timeout", 1);
+        assertEquals(5, CobbieConfig.planTimeoutFrom(tiny, 45));
+
+        JsonObject huge = new JsonObject();
+        huge.addProperty("plan_timeout", 5000);
+        assertEquals(600, CobbieConfig.planTimeoutFrom(huge, 45));
+    }
+
+    @Test
     void anOutOfRangeSeparationLimitIsClampedToTheMovementRange() {
         JsonObject tooSmall = new JsonObject();
         tooSmall.addProperty("separation_limit_blocks", 1);

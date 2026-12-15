@@ -132,6 +132,13 @@ public class CobbieConfigScreen extends Screen {
         o.addProperty("connect_timeout", 5);
         o.addProperty("read_timeout", 30);
         o.addProperty("max_retries", 1);
+        o.addProperty("choice_timeout", 20);
+        o.addProperty("chat_timeout", 30);
+        o.addProperty("plan_timeout", 60);
+        o.addProperty("choice_retries", 1);
+        o.addProperty("chat_retries", 1);
+        o.addProperty("plan_retries", 1);
+        o.addProperty("ollama_keep_alive", "30m");
         o.addProperty("personality", "warm, curious, a little playful; a good friend who is never scary");
         o.addProperty("autonomy_mode", "ASSISTIVE");
         o.addProperty("plan_step_limit", 6);
@@ -175,8 +182,12 @@ public class CobbieConfigScreen extends Screen {
         numberField("temperature", "Temperature", 0.0, 2.0, 0.1);
         intField("max_tokens", "Max Tokens", 32, 8192, 100);
         intField("connect_timeout", "Connect Timeout (s)", 1, 120, 1);
-        intField("read_timeout", "Read Timeout (s)", 5, 600, 10);
-        intField("max_retries", "Max Retries", 0, 8, 1);
+        intField("choice_timeout", "Choice Timeout (s)", 3, 120, 1);
+        intField("chat_timeout", "Chat Timeout (s)", 5, 600, 5);
+        intField("plan_timeout", "Plan Timeout (s)", 5, 600, 5);
+        intField("choice_retries", "Choice Retries", 0, 3, 1);
+        intField("chat_retries", "Chat Retries", 0, 3, 1);
+        intField("plan_retries", "Plan Retries", 0, 3, 1);
 
         header("Behaviour");
         textField("personality", "Personality", "warm, curious, a little playful");
@@ -493,8 +504,10 @@ public class CobbieConfigScreen extends Screen {
             return;
         }
         // Capped at a minute: a test button that sits for five minutes on a dead endpoint is not a
-        // test, it is a hang. The saved read_timeout is untouched and still governs real replies.
-        int testTimeout = Math.min(60, Math.max(5, getIntOr("read_timeout", 30)));
+        // test, it is a hang. It is a chat probe, so the chat budget is the closest of the three;
+        // read_timeout remains its fallback for a config written before the split.
+        int testTimeout = Math.min(60, Math.max(5,
+                getIntOr("chat_timeout", getIntOr("read_timeout", 20))));
         LlmClient client = new LlmClient(base, model, key, provider,
                 getDoubleOr("temperature", 0.7), getIntOr("max_tokens", 800),
                 getIntOr("connect_timeout", 5), testTimeout, 0);

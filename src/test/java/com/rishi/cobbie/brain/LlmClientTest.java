@@ -543,6 +543,97 @@ class LlmClientTest {
 		}
 	}
 
+	/** A server that answers only after a delay, with one thread per request. */
+	private static HttpServer slowest(int sleepMillis, java.util.concurrent.atomic.AtomicInteger calls) throws IOException {
+		HttpServer slow = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+		slow.createContext("/", exchange -> {
+			calls.incrementAndGet();
+			try {
+				Thread.sleep(sleepMillis);
+			} catch (InterruptedException interrupted) {
+				Thread.currentThread().interrupt();
+			}
+			byte[] body = "{\"choices\":[{\"message\":{\"content\":\"{\\\"choice\\\":\\\"op-1\\\"}\"}}]}"
+					.getBytes(StandardCharsets.UTF_8);
+			exchange.getResponseHeaders().add("Content-Type", "application/json");
+			exchange.sendResponseHeaders(200, body.length);
+			try (OutputStream out = exchange.getResponseBody()) {
+				out.write(body);
+			}
+		});
+		slow.setExecutor(java.util.concurrent.Executors.newCachedThreadPool(r -> {
+			Thread t = new Thread(r);
+			t.setDaemon(true);
+			return t;
+		}));
+		slow.start();
+		return slow;
+	}
+
+	@Test
+	void aChoiceTimesOutOnItsOwnBudgetAndNamesIt() throws Exception {
+		// 0.143.0 gave every request one read timeout, so a tiny card choice could sit for the plan's
+		// whole budget. Here the choice deadline is 1 s and the plan's is 5 s: the same server, two
+		// answers, and the quick one has to end inside its own number.
+		java.util.concurrent.atomic.AtomicInteger calls = new java.util.concurrent.atomic.AtomicInteger();
+		HttpServer slow = slowest(1500, calls);
+		try {
+			String slowBase = "http://127.0.0.1:" + slow.getAddress().getPort() + "/";
+			LlmClient client = new LlmClient(slowBase, "pooled-model", "", "openai", 0.4, 128,
+					new LlmClient.Timeouts(2, 1, 5, 5, 0, 0, 0), "30m");
+			long start = System.nanoTime();
+			LlmClient.Result choice = client.completeJson("s", "u").get(6, TimeUnit.SECONDS);
+			long choiceMs = (System.nanoTime() - start) / 1_000_000L;
+
+			assertFalse(choice.success());
+			assertTrue(choice.timedOut(), choice.error());
+			assertEquals("choice 1s", choice.expiredBudget());
+			assertTrue(choice.error().contains("choice 1s"), choice.error());
+			assertTrue(choiceMs < 1600, "the choice budget must end the wait, not the request: " + choiceMs + "ms");
+		} finally {
+			slow.stop(0);
+		}
+	}
+
+	@Test
+	void aLongerPurposeOutlivesTheChoiceBudget() throws Exception {
+		java.util.concurrent.atomic.AtomicInteger calls = new java.util.concurrent.atomic.AtomicInteger();
+		HttpServer slow = slowest(1500, calls);
+		try {
+			String slowBase = "http://127.0.0.1:" + slow.getAddress().getPort() + "/";
+			LlmClient client = new LlmClient(slowBase, "pooled-model", "", "openai", 0.4, 128,
+					new LlmClient.Timeouts(2, 1, 5, 5, 0, 0, 0), "30m");
+			long start = System.nanoTime();
+			LlmClient.Result plan = client.complete("s", List.of(), "u").get(6, TimeUnit.SECONDS);
+			long planMs = (System.nanoTime() - start) / 1_000_000L;
+
+			assertTrue(plan.success(), plan.error());
+			assertTrue(planMs >= 1400, "the server's delay must actually have been waited out: " + planMs + "ms");
+		} finally {
+			slow.stop(0);
+		}
+	}
+
+	@Test
+	void aChoiceGetsItsOwnRetry() throws Exception {
+		java.util.concurrent.atomic.AtomicInteger calls = new java.util.concurrent.atomic.AtomicInteger();
+		HttpServer slow = slowest(1200, calls);
+		try {
+			String slowBase = "http://127.0.0.1:" + slow.getAddress().getPort() + "/";
+			LlmClient client = new LlmClient(slowBase, "pooled-model", "", "openai", 0.4, 128,
+					new LlmClient.Timeouts(2, 1, 1, 5, 1, 0, 0), "30m");
+			long start = System.nanoTime();
+			LlmClient.Result choice = client.completeJson("s", "u").get(6, TimeUnit.SECONDS);
+			long elapsedMs = (System.nanoTime() - start) / 1_000_000L;
+
+			assertFalse(choice.success());
+			assertEquals(2, calls.get(), "choice_retries=1 means one retry, not the plan's");
+			assertTrue(elapsedMs < 3200, "two 1 s budgets plus one backoff, never a plan wait: " + elapsedMs + "ms");
+		} finally {
+			slow.stop(0);
+		}
+	}
+
 	@Test
 	void actionVocabularyIsTheOnlyWayThrough() {
 		// The runner and the parser share this list; anything outside it cannot be executed.

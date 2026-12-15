@@ -20,6 +20,7 @@ import java.util.EnumMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import com.rishi.cobbie.metrics.DiskIO;
 
 /**
  * The session's instrument: one line per event, and the totals a person can read afterwards.
@@ -934,8 +935,7 @@ public final class Metrics {
         if (target == null) return;
         try {
             if (target.getParent() != null) Files.createDirectories(target.getParent());
-            Files.writeString(target, line + System.lineSeparator(), StandardCharsets.UTF_8,
-                    StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+            DiskIO.appendString(target, line + System.lineSeparator());
         } catch (IOException | RuntimeException ignored) {
             // The counters are still right; a disk that will not take the file is reported by the game.
         }

@@ -255,42 +255,120 @@ public final class OpportunitySelector {
 	// The two parsers. Pure, and the seams every test drives.
 	// ------------------------------------------------------------------
 
+	/** How a card was named in the reply, or why it could not be read. Exactly one of these is set. */
+	record Read(String id, boolean isWait, String why, String failure) {
+		static Read picked(String id) {
+			return new Read(id, false, "", null);
+		}
+
+		static Read waited(String why) {
+			return new Read(null, true, why, null);
+		}
+
+		static Read failed(String why) {
+			return new Read(null, false, null, why);
+		}
+	}
+
 	/**
-	 * Read the model's answer against the list it was given. Pure, and the seam every test drives.
+	 * The keys a model has been seen to name its answer under, the shipped one first.
 	 *
-	 * <p>Accepted: exactly one JSON object with {@code choice} naming an id on the list, or
-	 * {@code choice:"wait"} with an optional {@code why}. Everything else — an empty string, prose, an
-	 * array, an id that is not on the list — fails closed to WAIT with a reason naming the problem.
+	 * <p>Measured against the live KeyPool gateway on 2026-12-15: asked for {@code {"choice":"op-N"}},
+	 * {@code nvidia/nemotron-3-ultra-550b} answered {@code {"card":"op-1","action":"find","target":
+	 * "cave resources"}}. The card was right and a strict key reader called it a failed decision.
+	 * A brain that is smarter than the previous one must not make the mod look dumber.
+	 */
+	private static final List<String> CHOICE_KEYS = List.of("choice", "card", "id", "pick", "option");
+
+	/** A bare id is read only from a reply this short; a paragraph with an id in it is prose. */
+	private static final int MAX_BARE_REPLY = 160;
+
+	/** What a model says when it means WAIT in words rather than under the configured key. */
+	private static final Set<String> WAIT_WORDS = Set.of(
+			"wait", "none", "nothing", "skip", "no", "noop", "no-op", "hold", "standby", "idle");
+
+	/**
+	 * Read one answer against the ids it was given. Pure, and the seam every test drives.
+	 *
+	 * <p>Accepted: an id under {@code choice}, {@code card}, {@code id}, {@code pick} or
+	 * {@code option}; an id embedded in a short value under one of those keys ("I pick c4f2"); a bare
+	 * offered id anywhere in a short reply; or a WAIT word. The id is <b>validated against the offered
+	 * list</b>, so tolerance about the shape never turns a name nobody offered into a pick.
+	 */
+	static Read readChoice(List<String> ids, String modelText) {
+		if (ids == null || ids.isEmpty()) return Read.failed("nothing was offered");
+		if (modelText == null || modelText.isBlank()) return Read.failed("the model answered nothing");
+		String text = modelText.trim();
+		// An array is a different answer shape, and "the first element" is a guess about which of them it
+		// meant. Failing closed is the rule; being helpful here would be reading a choice out of a list.
+		int arrayAt = text.indexOf('[');
+		int objectAt = text.indexOf('{');
+		if (arrayAt >= 0 && (objectAt < 0 || arrayAt < objectAt)) {
+			return Read.failed("the answer was an array, not one object: " + shorten(text));
+		}
+		JsonObject object = firstObject(text);
+		if (object != null) {
+			for (String key : CHOICE_KEYS) {
+				JsonElement el = object.get(key);
+				if (el == null) continue;
+				if (!el.isJsonPrimitive()) {
+					// A key that means "the answer" holding an array or an object is a shape failure,
+					// not permission to read a bare id out of the raw JSON.
+					return Read.failed("the answer's " + key + " was not text: " + shorten(text));
+				}
+				// The first recognised key is the answer. If its value is not an offered id and not
+				// WAIT, that is a real failure; trying a second key would be inventing a different answer.
+				return fromValue(ids, el.getAsString(), object);
+			}
+			// An object with no recognised key is a different answer shape. A bare id inside one
+			// (`{"answer":"op-1"}`) is the plan's answer field, not a card name, so it is not read.
+			return Read.failed("the answer had no choice in it: " + shorten(text));
+		}
+		// No JSON at all: a short sentence that names exactly one offered id is still an answer.
+		if (text.length() <= MAX_BARE_REPLY) {
+			List<String> named = idsIn(ids, text);
+			if (named.size() == 1) return Read.picked(named.get(0));
+			if (named.size() > 1) {
+				return Read.failed("named more than one id: " + String.join(", ", named));
+			}
+		}
+		return Read.failed("the answer was not a JSON object: " + shorten(text));
+	}
+
+	/** A value under one of the answer keys: an offered id, WAIT, or a real failure. */
+	private static Read fromValue(List<String> ids, String raw, JsonObject object) {
+		String value = raw == null ? "" : raw.trim();
+		if (value.isEmpty()) return Read.failed("the model answered an empty choice");
+		if (WAIT_WORDS.contains(core(value))) {
+			String why = text(object, "why");
+			if (why.isBlank()) why = text(object, "reason");
+			return Read.waited(why.isBlank() ? "the model chose WAIT" : why);
+		}
+		String trimmed = core(value);
+		for (String id : ids) {
+			if (id != null && id.equalsIgnoreCase(trimmed)) return Read.picked(id);
+		}
+		List<String> inside = idsIn(ids, value);
+		if (inside.size() == 1) return Read.picked(inside.get(0));
+		if (inside.size() > 1) {
+			return Read.failed("named more than one id: " + String.join(", ", inside));
+		}
+		return Read.failed("chose '" + shorten(value) + "', which was not on the list");
+	}
+
+	/**
+	 * Read the model's answer against the list it was given. Accepted: an id under any key a model has
+	 * been seen to use, a bare id in a short reply, or a WAIT word. Everything else fails closed to WAIT
+	 * with a reason naming the problem, and the raw reply is logged by {@link #ask}.
 	 */
 	public static Decision parse(Shortlist list, String modelText) {
 		if (list == null || list.isEmpty()) return Decision.failedClosed("nothing was offered");
-		if (modelText == null || modelText.isBlank()) return Decision.failedClosed("the model answered nothing");
-		// An array is a different answer shape, and "the first element" is a guess about which of them it
-		// meant. Failing closed is the rule; being helpful here would be reading a choice out of a list.
-		int arrayAt = modelText.indexOf('[');
-		int objectAt = modelText.indexOf('{');
-		if (arrayAt >= 0 && (objectAt < 0 || arrayAt < objectAt)) {
-			return Decision.failedClosed("the answer was an array, not one object: " + shorten(modelText));
-		}
-		JsonObject object = firstObject(modelText);
-		if (object == null) {
-			return Decision.failedClosed("the answer was not a JSON object: " + shorten(modelText));
-		}
-		if (!object.has("choice") || !object.get("choice").isJsonPrimitive()) {
-			return Decision.failedClosed("the answer had no choice in it: " + shorten(modelText));
-		}
-		String choice = object.get("choice").getAsString().trim();
-		if (choice.equalsIgnoreCase("wait")) {
-			String why = object.has("why") && object.get("why").isJsonPrimitive()
-					? object.get("why").getAsString()
-					: object.has("reason") && object.get("reason").isJsonPrimitive()
-							? object.get("reason").getAsString()
-							: "none of them was worth it";
-			return Decision.rejected(why);
-		}
-		Opportunity picked = list.byId(choice);
+		Read read = readChoice(list.ids(), modelText);
+		if (read.failure() != null) return Decision.failedClosed(read.failure());
+		if (read.isWait()) return Decision.rejected(read.why());
+		Opportunity picked = list.byId(read.id());
 		if (picked == null) {
-			return Decision.failedClosed("chose '" + choice + "', which was not on the list");
+			return Decision.failedClosed("chose '" + read.id() + "', which was not on the list");
 		}
 		return Decision.pick(picked.id());
 	}
@@ -304,27 +382,44 @@ public final class OpportunitySelector {
 	 */
 	static Decision parseCards(List<Card> cards, String modelText) {
 		if (cards == null || cards.isEmpty()) return Decision.failedClosed("nothing was offered");
-		if (modelText == null || modelText.isBlank()) return Decision.failedClosed("the model answered nothing");
-		int arrayAt = modelText.indexOf('[');
-		int objectAt = modelText.indexOf('{');
-		if (arrayAt >= 0 && (objectAt < 0 || arrayAt < objectAt)) {
-			return Decision.failedClosed("the answer was an array, not one object: " + shorten(modelText));
-		}
-		JsonObject object = firstObject(modelText);
-		if (object == null) {
-			return Decision.failedClosed("the answer was not a JSON object: " + shorten(modelText));
-		}
-		if (!object.has("choice") || !object.get("choice").isJsonPrimitive()) {
-			return Decision.failedClosed("the answer had no choice in it: " + shorten(modelText));
-		}
-		String choice = object.get("choice").getAsString().trim();
-		if (choice.equalsIgnoreCase("wait")) {
-			return Decision.rejected("the model chose WAIT");
-		}
+		List<String> ids = new ArrayList<>(cards.size());
+		for (Card card : cards) ids.add(card.id());
+		Read read = readChoice(ids, modelText);
+		if (read.failure() != null) return Decision.failedClosed(read.failure());
+		if (read.isWait()) return Decision.rejected(read.why());
 		for (Card card : cards) {
-			if (card.id().equalsIgnoreCase(choice)) return Decision.pick(card.opportunity().id());
+			if (card.id().equalsIgnoreCase(read.id())) return Decision.pick(card.opportunity().id());
 		}
-		return Decision.failedClosed("chose '" + choice + "', which was not on the list");
+		return Decision.failedClosed("chose '" + read.id() + "', which was not on the list");
+	}
+
+	/** The offered ids that appear as whole tokens in the text, case-insensitively. */
+	private static List<String> idsIn(List<String> ids, String text) {
+		List<String> found = new ArrayList<>();
+		for (String id : ids) {
+			if (id == null || id.isBlank()) continue;
+			java.util.regex.Pattern token = java.util.regex.Pattern.compile(
+					"(?<![a-z0-9_-])" + java.util.regex.Pattern.quote(id) + "(?![a-z0-9_-])",
+					java.util.regex.Pattern.CASE_INSENSITIVE);
+			if (token.matcher(text).find() && !found.contains(id)) found.add(id);
+		}
+		return found;
+	}
+
+	/** An id stripped of the punctuation a model wraps around it, kept case-insensitive. */
+	private static String core(String value) {
+		return value.toLowerCase(Locale.ROOT).replaceAll("^[^a-z0-9]+|[^a-z0-9]+$", "");
+	}
+
+	/** A primitive field's text, or "" when it is absent or not a primitive. */
+	private static String text(JsonObject object, String key) {
+		JsonElement el = object.get(key);
+		if (el == null || !el.isJsonPrimitive()) return "";
+		try {
+			return el.getAsString().trim();
+		} catch (Exception notText) {
+			return "";
+		}
 	}
 
 	// ------------------------------------------------------------------
@@ -394,6 +489,12 @@ public final class OpportunitySelector {
 			} else {
 				raw = result.content();
 				decision = use == Style.PROSE ? parse(list, raw) : parseCards(cards, raw);
+				if (decision.origin() == Origin.FALLBACK_REJECTED) {
+					// A real failure is logged as one, with the reply quoted: the next reader has to be
+					// able to tell a bad answer from a bad parser without re-running the session.
+					Cobbie.LOGGER.warn("Cobbie could not read a choice from the model's answer: \"{}\"",
+							quote(raw));
+				}
 			}
 			Ask ask = new Ask(use, cards, decision, raw == null ? "" : detail(use, cards, raw));
 			notice(new Exchange(use, ask, system, user, raw, startedAt, System.currentTimeMillis()));
@@ -713,5 +814,12 @@ public final class OpportunitySelector {
 	private static String shorten(String text) {
 		String v = text.replaceAll("\\s+", " ").trim();
 		return v.length() <= 60 ? v : v.substring(0, 57) + "...";
+	}
+
+	/** The raw reply for a log line: one line, long enough to diagnose a shape. */
+	private static String quote(String text) {
+		if (text == null) return "";
+		String v = text.replaceAll("\\s+", " ").trim();
+		return v.length() <= 200 ? v : v.substring(0, 197) + "...";
 	}
 }

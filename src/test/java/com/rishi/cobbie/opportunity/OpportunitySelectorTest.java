@@ -84,11 +84,13 @@ class OpportunitySelectorTest {
 	}
 
 	@Test
-	void proseWithNoObjectFailsClosedInsteadOfReadingAnIdOutOfIt() {
+	void aShortSentenceNamingOneOfferedIdIsAnAnswer() {
+		// 0.144.0: the answer's id is read wherever the model put it, as long as the reply is short and
+		// the id was offered. The opposite rule called a correct pick a failed decision.
 		OpportunitySelector.Decision d = OpportunitySelector.parse(two(), "I think op-2 is the best one.");
-		assertTrue(d.isWait(), "a sentence naming an id is not an answer in the agreed shape");
-		assertEquals(OpportunitySelector.Origin.FALLBACK_REJECTED, d.origin());
-		assertTrue(d.why().contains("not a JSON object"), d.why());
+		assertFalse(d.isWait());
+		assertEquals(OpportunitySelector.Origin.MODEL, d.origin());
+		assertEquals("op-2", d.opportunityId());
 	}
 
 	@Test
