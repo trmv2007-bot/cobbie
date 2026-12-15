@@ -899,6 +899,14 @@ public final class CobbieBrain {
 				body.say("staying here");
 			}
 			case "collect" -> body.enqueue(new ActionIntent(ActionVocabulary.COLLECT, "", 0, 0, 0, ""));
+			case "scan" -> {
+				// A look, run as one step of a real plan so the count lands in the report it produces:
+				// the step's evidence is the scan's own numbers, "none within N blocks" included.
+				String what = hit.target() == null ? "" : hit.target();
+				String refusal = body.offerPlan("scan for " + (what.isBlank() ? "caves" : what.replace('_', ' ')),
+						List.of(new ActionIntent(ActionVocabulary.SCAN, what, 0, 0, 0, "")));
+				if (refusal != null) sender.sendSystemMessage(cobbieSays(body, refusal));
+			}
 			case "fetch" -> {
 				// Urgent: "bring me 16 iron" is for now, not a job queued behind a project. One step,
 				// and the count is checked against the owner's own bag before it is claimed.

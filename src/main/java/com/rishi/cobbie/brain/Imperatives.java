@@ -82,6 +82,14 @@ final class Imperatives {
 			String query = text.substring(text.indexOf("up") + 2).trim();
 			return query.isEmpty() ? null : new Hit("lookup", query);
 		}
+		// "scan for lava", "scan around for cows", "survey the ground": a look, not an errand. The words
+		// left are the owner's name for the thing, read by the scan in the same vocabulary the orders
+		// use. Only short lines match, which is what keeps a nine-word sentence that happens to open
+		// with "scan" on the fact path, where it is answered as the question it is.
+		if (head.equals("scan") || head.equals("survey") || head.equals("sweep") || head.equals("prospect")
+				|| head.equals("scout")) {
+			return new Hit("scan", scanTarget(words));
+		}
 		if (text.startsWith("search for ")) {
 			return new Hit("lookup", text.substring("search for ".length()).trim());
 		}
@@ -134,4 +142,21 @@ final class Imperatives {
 		}
 		return new Hit("fetch", target.toString(), String.valueOf(count));
 	}
+
+	/** Words that say where to look rather than what to look for: "scan around for the ground". */
+	private static final List<String> NOT_A_TARGET = List.of(
+			"around", "about", "for", "the", "area", "place", "location", "ground", "here", "nearby",
+			"near", "below", "under", "all", "some", "any", "scan", "survey", "sweep", "prospect", "scout");
+
+	/** The thing a scan order asks about, in the words the scan reads; blank means the caves. */
+	private static String scanTarget(List<String> words) {
+		StringBuilder target = new StringBuilder();
+		for (String word : words) {
+			if (FILLER.contains(word) || NOT_A_TARGET.contains(word)) continue;
+			if (target.length() > 0) target.append('_');
+			target.append(singular(word));
+		}
+		return target.toString();
+	}
+
 }

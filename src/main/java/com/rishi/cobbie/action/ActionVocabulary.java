@@ -84,10 +84,17 @@ public final class ActionVocabulary {
 	/** Write down what the owner just told him. Claims nothing about the world; his own notebook. */
 	public static final String REMEMBER = "remember";
 	public static final String LOOKUP = "lookup";
+	/**
+	 * Look at the ground and the creatures around him and say what is there — including that nothing is.
+	 * One verb because it is one question with one answer: target = a block kind ("lava", "logs", "iron ore"),
+	 * a creature ("cow", "mobs", "the hostile ones"), or "caves"; blank means the caves under him.
+	 * It loads no chunk and changes nothing, so it has no permission of its own.
+	 */
+	public static final String SCAN = "scan";
 	public static final String WAIT = "wait";
 
 	private static final Set<String> ALLOWED = new LinkedHashSet<>(List.of(
-			ANSWER, CHAT, FOLLOW, STAY, WAVE, WALK_TO, MINE, PLACE, WRITE, ATTACK, COLLECT, EAT, EXPLORE, LIGHT, GIVE, DROP, EQUIP, CRAFT, SMELT, TAKE, FETCH, PUT, USE, REPAIR, DYE, ENCHANT, ANVIL, RENAME, BOARD, DRIVE, STOP_VEHICLE, DISMOUNT, BREW, SMITH, GRIND, WEAVE, MAP, FARM, BREED, TRADE, PLANT, BONEMEAL, SHEAR, LEAD, TIE, RELEASE, TAME, BEACON, REMEMBER, LOOKUP, WAIT));
+			ANSWER, CHAT, FOLLOW, STAY, WAVE, WALK_TO, MINE, PLACE, WRITE, ATTACK, COLLECT, EAT, EXPLORE, LIGHT, GIVE, DROP, EQUIP, CRAFT, SMELT, TAKE, FETCH, PUT, USE, REPAIR, DYE, ENCHANT, ANVIL, RENAME, BOARD, DRIVE, STOP_VEHICLE, DISMOUNT, BREW, SMITH, GRIND, WEAVE, MAP, FARM, BREED, TRADE, PLANT, BONEMEAL, SHEAR, LEAD, TIE, RELEASE, TAME, BEACON, REMEMBER, LOOKUP, SCAN, WAIT));
 
 	/** Actions that are meaningless without an explicit target position. */
 	private static final Set<String> NEEDS_POSITION = Set.of(WALK_TO, MINE, PLACE, WRITE, LIGHT, TAKE, PUT, SMELT, DRIVE, PLANT, TIE);
@@ -204,6 +211,8 @@ public final class ActionVocabulary {
 			case "remember", "memorise", "memorize", "note", "note-down", "write-down", "keep-in-mind",
 					"bear-in-mind" -> REMEMBER;
 			case "look-up", "search", "wiki", "google" -> LOOKUP;
+			case "scan", "survey", "sweep", "prospect", "scout", "look-for", "search-area",
+					"what-is-around", "check-around" -> SCAN;
 			case "say", "speak", "tell" -> CHAT;
 			case "wander", "roam", "look-around" -> EXPLORE;
 			case "come", "come-here" -> FOLLOW;
@@ -269,6 +278,9 @@ public final class ActionVocabulary {
 			else if (BEACON.equals(verb)) sb.append(" (x,y,z of a beacon, or 0,0,0 for the nearest one;"
 					+ " target = the power, e.g. haste; data = primary (default) or secondary — a second"
 					+ " power needs the same power first, or regeneration, and a four-level pyramid)");
+			else if (SCAN.equals(verb)) sb.append(" (looks at the ground and the creatures around me and says what is"
+					+ " there, or that nothing is; target = a block kind like lava or iron ore, a creature"
+					+ " like cow or mobs, or caves; blank = the caves under me)");
 			else if (REMEMBER.equals(verb)) sb.append(" (writes down what the owner told you; target = what it is about,"
 					+ " data = what they said, x,y,z if it is a place)");
 		}

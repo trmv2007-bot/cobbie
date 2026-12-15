@@ -307,4 +307,30 @@ class FactsTest {
 		assertNull(Facts.kind("   "));
 		assertNull(Facts.kind(null));
 	}
+
+	@Test
+	void aShortLookIsAnOrderAndALongSentenceIsAQuestion() {
+		// "scan for lava" is the scan verb's: it runs as one step of a plan whose evidence is the
+		// scan's own count. The bound is the imperatives' own few-word one.
+		assertNull(Facts.kind("scan around for lava"));
+		assertNull(Facts.kind("scan for caves"));
+		assertNull(Facts.kind("survey the ground"));
+		// A sentence that happens to open with the word is still a question — and this is the sentence
+		// the whole cave answer was built for.
+		assertEquals(Facts.Kind.CAVE, Facts.kind("scan the location and tell me if u find any caves"));
+		// The questions the scan now answers keep their shapes.
+		assertEquals(Facts.Kind.ORE, Facts.kind("is there any iron ore near"));
+		assertEquals(Facts.Kind.CAVE, Facts.kind("are there caves here"));
+	}
+
+	@Test
+	void anOreQuestionAsksAboutTheOreItNamed() {
+		assertNull(Facts.kind("scan for iron ore"));
+		assertEquals("ore", Facts.oreWords("is there any ore nearby"));
+		assertEquals("diamond ore", Facts.oreWords("any diamonds around"));
+		assertEquals("iron ore", Facts.oreWords("is there any iron near"));
+		assertEquals("coal ore", Facts.oreWords("is there coal here"));
+		assertEquals("ancient debris", Facts.oreWords("any netherite here"));
+	}
+
 }
