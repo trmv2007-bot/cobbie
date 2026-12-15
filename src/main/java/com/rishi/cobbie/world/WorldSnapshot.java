@@ -242,7 +242,8 @@ public record WorldSnapshot(
 		return Double.isNaN(v) ? "?" : plain(v);
 	}
 
-	private static String phase(long timeOfDay) {
+	/** A tick of the day, in the game's four bands. Shared so the fast path names a time the same way. */
+	public static String phase(long timeOfDay) {
 		long d = Math.floorMod(timeOfDay, 24000L);
 		if (d < 12000) return "day";
 		if (d < 13700) return "dusk";

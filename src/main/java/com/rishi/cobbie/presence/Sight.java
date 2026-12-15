@@ -271,4 +271,15 @@ public final class Sight {
 	static List<String> creatureWords() {
 		return new ArrayList<>(CREATURES.values());
 	}
+
+	/**
+	 * The word for a mob, or its id cleaned up for the ones he has no word for.
+	 *
+	 * <p>The fast path answers "what is that" from the body the game points at, and an unknown mob
+	 * still has to be nameable: {@code minecraft:allay} reads as "allay", never as "something".
+	 */
+	public static String creatureName(String id) {
+		String word = creature(id);
+		return word != null ? word : strip(id).replace('_', ' ');
+	}
 }

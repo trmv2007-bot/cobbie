@@ -203,7 +203,7 @@ public final class CobbieBrain {
 		// wait on a request already out for the previous line.
 		Facts.Kind asking = Facts.kind(text);
 		if (asking != null) {
-			if (answerFromTheGame(sender, body, asking)) return;
+			if (answerFromTheGame(sender, body, asking, text)) return;
 		}
 
 		if (client == null) {
@@ -862,10 +862,11 @@ public final class CobbieBrain {
 	 * @return true when the line was spoken; false when the world could not supply the fact, so the
 	 *         question carries on to the brain instead of being answered with a guess.
 	 */
-	private static boolean answerFromTheGame(ServerPlayer sender, CobbieEntity body, Facts.Kind asking) {
+	private static boolean answerFromTheGame(ServerPlayer sender, CobbieEntity body, Facts.Kind asking,
+			String words) {
 		Facts.Answer answer;
 		try {
-			answer = Facts.answer(body, sender, asking);
+			answer = Facts.answer(body, sender, asking, words);
 		} catch (Throwable t) {
 			Cobbie.LOGGER.warn("Cobbie could not answer a {} question from the world: {}",
 					asking.label(), t.toString());

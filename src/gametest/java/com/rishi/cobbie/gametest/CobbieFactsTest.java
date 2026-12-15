@@ -3,6 +3,7 @@ package com.rishi.cobbie.gametest;
 import com.rishi.cobbie.brain.CobbieBrain;
 import com.rishi.cobbie.brain.Facts;
 import com.rishi.cobbie.entity.CobbieEntity;
+import com.rishi.cobbie.memory.WorldMemory;
 import com.rishi.cobbie.metrics.Metrics;
 import com.rishi.cobbie.presence.ActionTiming;
 import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
@@ -11,11 +12,15 @@ import net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestSingleplayerContext;
 import net.minecraft.client.gui.screens.worldselection.WorldCreationUiState;
 import net.minecraft.core.BlockPos;
+import net.minecraft.world.Container;
 import net.minecraft.world.Difficulty;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Blocks;
 
+import java.util.Map;
 import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -60,6 +65,36 @@ public final class CobbieFactsTest implements FabricClientGameTest {
 
     /** How far out he is allowed to have been when he answered, in blocks. He is standing still. */
     private static final int DRIFT = 1;
+
+    /** A summoned body that cannot move, despawn or talk: every number below is about a fixed thing. */
+    private static final String STILL = "{NoAI:1b,PersistenceRequired:1b,Silent:1b}";
+
+    /**
+     * One representative question per shape, so the timed pass asks every shape its own question.
+     *
+     * <p>Before 0.142.0 the pass called {@code answer(body, asker, kind)} with no words, which was
+     * fine while every kind could be answered from the body alone. Two of the new shapes need the
+     * question — the clock answers a night question with yes or no, and the stored-thing shape needs
+     * the noun — so the pass carries the words too and the map is asserted complete against the enum.
+     */
+    private static final Map<Facts.Kind, String> QUESTIONS = Map.ofEntries(
+            Map.entry(Facts.Kind.ORE, "is there any ore nearby"),
+            Map.entry(Facts.Kind.CAVE, "is there a cave nearby"),
+            Map.entry(Facts.Kind.WATER, "any water around"),
+            Map.entry(Facts.Kind.DISTANCE, "how far are you"),
+            Map.entry(Facts.Kind.POSITION, "where are you"),
+            Map.entry(Facts.Kind.INVENTORY, "what do you have"),
+            Map.entry(Facts.Kind.DOING, "what are you doing"),
+            Map.entry(Facts.Kind.HEALTH, "how are you feeling"),
+            Map.entry(Facts.Kind.SURROUNDINGS, "what can you see"),
+            Map.entry(Facts.Kind.TIME, "what time is it"),
+            Map.entry(Facts.Kind.BIOME, "what biome is this"),
+            Map.entry(Facts.Kind.MOBS, "are there mobs near"),
+            Map.entry(Facts.Kind.THAT, "what is that"),
+            Map.entry(Facts.Kind.LAVA, "is there lava near"),
+            Map.entry(Facts.Kind.STORED, "where is my chest"),
+            Map.entry(Facts.Kind.WHEREAMI, "where am i"),
+            Map.entry(Facts.Kind.MYHEALTH, "how many hearts"));
 
     @Override
     public void runTest(ClientGameTestContext context) {
@@ -191,6 +226,164 @@ public final class CobbieFactsTest implements FabricClientGameTest {
             String caveCovered = ask(context, server, "any caves nearby", line -> line.contains("under cover"));
             System.out.println("[gametest] facts cave: \"" + caveOpen + "\" then \"" + caveCovered + "\"");
 
+            // ---- the world's clock, read back from the game around the question ----
+            CobbieTestSupport.command(server, "time set midnight");
+            context.waitTicks(2);
+            long nightBefore = clock(server);
+            String night = ask(context, server, "is it night",
+                    line -> line.startsWith("yes") && line.contains("night"));
+            long nightAfter = clock(server);
+            boolean dark = server.computeOnServer(s -> s.overworld().isDarkOutside());
+            require(dark, "the game says the sky is bright at midnight, so the fixture did not set the night");
+            require(namesNumberIn(night, nightBefore, nightAfter),
+                    "the answer \"" + night + "\" does not name the clock between " + nightBefore
+                            + " and " + nightAfter + " (the game's own reading either side of the question)");
+            System.out.println("[gametest] facts night: \"" + night + "\" (clock " + nightBefore + ".."
+                    + nightAfter + ", isDarkOutside=" + dark + ")");
+
+            CobbieTestSupport.command(server, "time set noon");
+            context.waitTicks(2);
+            long dayBefore = clock(server);
+            String time = ask(context, server, "what time is it", line -> line.contains("on the world clock"));
+            long dayAfter = clock(server);
+            require(namesNumberIn(time, dayBefore, dayAfter),
+                    "the answer \"" + time + "\" does not name the clock between " + dayBefore
+                            + " and " + dayAfter);
+            require(time.contains("day"), "noon is day and the answer says \"" + time + "\"");
+            System.out.println("[gametest] facts time: \"" + time + "\" (clock " + dayBefore + ".."
+                    + dayAfter + ")");
+
+            // ---- the biome, read from the level rather than from his own perception ----
+            String biome = server.computeOnServer(s -> {
+                BlockPos feet = CobbieTestSupport.cobbie(s).orElseThrow().blockPosition();
+                return s.overworld().getBiome(feet).unwrapKey()
+                        .map(key -> key.identifier().getPath()).orElse("?");
+            });
+            require(!"?".equals(biome), "the level could not name the biome he is standing in");
+            String biomeLine = ask(context, server, "what biome is this", line -> line.contains("standing in"));
+            require(biomeLine.contains(biome.replace('_', ' ')),
+                    "the level says the biome is \"" + biome + "\" and the answer says \"" + biomeLine + "\"");
+            System.out.println("[gametest] facts biome: \"" + biomeLine + "\" (level says " + biome + ")");
+
+            // ---- creatures: a husk that cannot burn by day, and a cow further out ----
+            CobbieTestSupport.command(server, "difficulty normal");
+            BlockPos mobAt = server.computeOnServer(s -> CobbieTestSupport.cobbie(s).orElseThrow().blockPosition());
+            var husk = CobbieTestSupport.summon(server, "husk", mobAt.offset(6, 0, 0), STILL);
+            var cow = CobbieTestSupport.summon(server, "cow", mobAt.offset(-9, 0, 2), STILL);
+            context.waitTicks(2);
+            double huskDistance = server.computeOnServer(s -> {
+                Entity body = s.overworld().getEntity(husk);
+                require(body != null, "the summoned husk is not in the world");
+                return Math.sqrt(body.distanceToSqr(CobbieTestSupport.cobbie(s).orElseThrow()));
+            });
+            String huskType = server.computeOnServer(s ->
+                    EntityType.getKey(s.overworld().getEntity(husk).getType()).getPath());
+            require("husk".equals(huskType), "the world calls the summoned mob \"" + huskType + "\"");
+            require(server.computeOnServer(s -> s.overworld().getEntity(cow)) != null,
+                    "the summoned cow is not in the world");
+
+            String mobs = ask(context, server, "are there mobs near",
+                    line -> line.startsWith("the nearest is a "));
+            require(mobs.contains("husk"), "the nearest mob is the husk and the answer says \"" + mobs + "\"");
+            require(mobs.contains("1 hostile"), "one husk is hostile and the answer says \"" + mobs + "\"");
+            require(Math.abs(firstDistance(mobs) - Math.round(huskDistance)) <= 1,
+                    "the husk is " + Math.round(huskDistance) + " blocks out and the answer says \""
+                            + mobs + "\"");
+            System.out.println("[gametest] facts mobs: \"" + mobs + "\" (husk at " + Math.round(huskDistance)
+                    + " blocks, type " + huskType + ")");
+
+            String that = ask(context, server, "what is that",
+                    line -> line.startsWith("a ") && line.contains(" from me"));
+            require(that.contains("husk"), "the nearest body is the husk and the answer says \"" + that + "\"");
+            require(Math.abs(firstDistance(that) - Math.round(huskDistance)) <= 1,
+                    "the husk is " + Math.round(huskDistance) + " blocks out and the answer says \""
+                            + that + "\"");
+            System.out.println("[gametest] facts that: \"" + that + "\"");
+
+            // ---- lava, sealed in the dirt like the water fixture ----
+            double lavaDistance = server.computeOnServer(s -> {
+                CobbieEntity cobbie = CobbieTestSupport.cobbie(s).orElseThrow();
+                BlockPos feet = cobbie.blockPosition();
+                BlockPos under = feet.offset(-5, -2, 0);
+                s.overworld().setBlockAndUpdate(under, Blocks.LAVA.defaultBlockState());
+                // Block square to block square, which is how Nearby states its own distance: the
+                // answer is a block reading, not a hitbox reading.
+                return Math.sqrt(feet.distSqr(under));
+            });
+            String lava = ask(context, server, "is there lava near",
+                    line -> line.startsWith("lava ") || line.startsWith("no lava ") || line.startsWith("i am standing in lava"));
+            require(!lava.startsWith("no lava"), "lava was placed " + Math.round(lavaDistance)
+                    + " blocks away and the answer says \"" + lava + "\"");
+            require(Math.abs(firstDistance(lava) - Math.round(lavaDistance)) <= 1,
+                    "the lava is " + Math.round(lavaDistance) + " blocks out and the answer says \""
+                            + lava + "\"");
+            System.out.println("[gametest] facts lava: \"" + lava + "\" (lava at "
+                    + Math.round(lavaDistance) + " blocks)");
+
+            // ---- a container the memory knows about, holding one named thing ----
+            BlockPos chest = server.computeOnServer(s -> {
+                CobbieEntity cobbie = CobbieTestSupport.cobbie(s).orElseThrow();
+                BlockPos pos = cobbie.blockPosition().offset(4, 0, 4);
+                s.overworld().setBlockAndUpdate(pos, Blocks.CHEST.defaultBlockState());
+                Container container = (Container) s.overworld().getBlockEntity(pos);
+                require(container != null, "the chest has no container behind it");
+                container.setItem(0, new ItemStack(Items.OAK_WOOD, 7));
+                WorldMemory.observeContainer(cobbie, pos);
+                return pos;
+            });
+            int woodInChest = server.computeOnServer(s ->
+                    ((Container) s.overworld().getBlockEntity(chest)).getItem(0).getCount());
+            require(woodInChest == 7, "the chest does not hold the seven oak wood the answer will claim: "
+                    + woodInChest);
+            // The wood question first: both questions name the same chest, and two identical lines
+            // in a row cannot be told apart by the one channel this class reads (lastSpokenLine).
+            String whereWood = ask(context, server, "where did you put the wood",
+                    line -> line.contains("oak_wood"));
+            require(whereWood.contains(coords(chest)), "the wood is in the chest at " + coords(chest)
+                    + " and the answer says \"" + whereWood + "\"");
+            // A second stack, so the next answer is a different sentence about the same container.
+            server.computeOnServer(s -> {
+                Container container = (Container) s.overworld().getBlockEntity(chest);
+                container.setItem(1, new ItemStack(Items.TORCH, 3));
+                return null;
+            });
+            String whereChest = ask(context, server, "where is my chest", line -> line.contains(" chest at "));
+            require(whereChest.contains(coords(chest)), "the chest is at " + coords(chest)
+                    + " and the answer says \"" + whereChest + "\"");
+            require(whereChest.contains(woodInChest + " oak_wood"), "the chest holds " + woodInChest
+                    + " oak_wood and the answer says \"" + whereChest + "\"");
+            require(whereChest.contains("3 torch"), "the second stack is in the chest and the answer says \""
+                    + whereChest + "\"");
+            System.out.println("[gametest] facts stored: \"" + whereWood + "\" then \"" + whereChest + "\"");
+
+            // ---- the asker's own square and bar, which are the asker's and not his ----
+            BlockPos ownerBefore = server.computeOnServer(s -> CobbieTestSupport.owner(s).blockPosition());
+            String whereAmI = ask(context, server, "where am i", line -> line.startsWith("you are at "));
+            BlockPos ownerAfter = server.computeOnServer(s -> CobbieTestSupport.owner(s).blockPosition());
+            require(ownerBefore.equals(ownerAfter), "the owner moved from " + coords(ownerBefore) + " to "
+                    + coords(ownerAfter) + " while the question was asked");
+            require(whereAmI.contains(coords(ownerBefore)), "the owner is at " + coords(ownerBefore)
+                    + " and the answer says \"" + whereAmI + "\"");
+            System.out.println("[gametest] facts whereami: \"" + whereAmI + "\" (owner at "
+                    + coords(ownerBefore) + ")");
+
+            server.computeOnServer(s -> {
+                CobbieTestSupport.owner(s).setHealth(14.0f);
+                return null;
+            });
+            float ownerHealth = server.computeOnServer(s -> CobbieTestSupport.owner(s).getHealth());
+            require(ownerHealth == 14.0f, "the fixture did not put the owner on 14 health: " + ownerHealth);
+            String hearts = ask(context, server, "how many hearts", line -> line.startsWith("you are on "));
+            require(hearts.contains("14/20 health"), "the owner is on 14/20 health and the answer says \""
+                    + hearts + "\"");
+            require(hearts.contains("7 of 10 hearts"), "14 health is 7 hearts and the answer says \""
+                    + hearts + "\"");
+            server.computeOnServer(s -> {
+                CobbieTestSupport.owner(s).setHealth(20.0f);
+                return null;
+            });
+            System.out.println("[gametest] facts hearts: \"" + hearts + "\" (owner on " + ownerHealth + ")");
+
             // ---- nothing else happened ----
             int fastAnswers = Metrics.fastAnswers();
             int fastPasses = Metrics.fastPasses();
@@ -198,7 +391,7 @@ public final class CobbieFactsTest implements FabricClientGameTest {
                 throw new AssertionError(fastPasses + " line(s) were recorded as going to the brain; every"
                         + " line this class typed is a fact question");
             }
-            if (fastAnswers < 15) {
+            if (fastAnswers < 25) {
                 throw new AssertionError("only " + fastAnswers + " answers were recorded; every question above"
                         + " should have been one");
             }
@@ -217,11 +410,17 @@ public final class CobbieFactsTest implements FabricClientGameTest {
             long nanos = server.computeOnServer(s -> {
                 CobbieEntity cobbie = CobbieTestSupport.cobbie(s).orElseThrow();
                 Facts.Kind[] kinds = Facts.Kind.values();
+                if (QUESTIONS.size() != kinds.length) {
+                    throw new AssertionError("the question table has " + QUESTIONS.size()
+                            + " entries for " + kinds.length + " shapes, so one shape would be timed"
+                            + " without being asked");
+                }
                 long started = System.nanoTime();
                 int answered = 0;
                 StringBuilder said = new StringBuilder();
                 for (Facts.Kind kind : kinds) {
-                    Facts.Answer answer = Facts.answer(cobbie, CobbieTestSupport.owner(s), kind);
+                    Facts.Answer answer = Facts.answer(cobbie, CobbieTestSupport.owner(s), kind,
+                            QUESTIONS.get(kind));
                     if (answer == null) continue;
                     answered++;
                     if (said.length() > 0) said.append(" | ");
@@ -244,6 +443,32 @@ public final class CobbieFactsTest implements FabricClientGameTest {
             System.out.println("[gametest] facts ok: " + fastAnswers + " answers from the game, no plan, "
                     + "no model call, whole set in " + (nanos / 1000) + " us");
         }
+    }
+
+    /**
+     * The overworld clock as the game holds it, in the day's own ticks (0 = sunrise, 18000 = midnight).
+     */
+    private static long clock(TestServerContext server) {
+        return server.computeOnServer(s -> Math.floorMod(s.overworld().getOverworldClockTime(), 24000L));
+    }
+
+    /** Some number in the line is a clock reading the game gave between these two readings. */
+    private static boolean namesNumberIn(String line, long before, long after) {
+        Matcher matcher = Pattern.compile("-?\\d+").matcher(line);
+        while (matcher.find()) {
+            long value = Long.parseLong(matcher.group());
+            boolean inside = before <= after
+                    ? value >= before && value <= after
+                    : value >= before || value <= after;   // the clock wrapped past 24000
+            if (inside) return true;
+        }
+        return false;
+    }
+
+    /** The first "n block(s)" in the line: the distance the answer claims, in blocks. */
+    private static long firstDistance(String line) {
+        Matcher matcher = Pattern.compile("(\\d+) blocks? ").matcher(line);
+        return matcher.find() ? Long.parseLong(matcher.group(1)) : -1;
     }
 
     /**

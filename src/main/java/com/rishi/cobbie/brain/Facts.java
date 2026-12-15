@@ -1,7 +1,9 @@
 package com.rishi.cobbie.brain;
 
 import com.rishi.cobbie.entity.CobbieEntity;
+import com.rishi.cobbie.memory.WorldMemory;
 import com.rishi.cobbie.presence.Sight;
+import com.rishi.cobbie.world.Creatures;
 import com.rishi.cobbie.world.Nearby;
 import com.rishi.cobbie.world.WorldPerception;
 import com.rishi.cobbie.world.WorldSnapshot;
@@ -41,7 +43,9 @@ public final class Facts {
     /** The shapes he can answer himself, in the order the fast path tries them. */
     public enum Kind {
         ORE("ore"), CAVE("cave"), WATER("water"), DISTANCE("distance"), POSITION("position"),
-        INVENTORY("inventory"), DOING("doing"), HEALTH("health"), SURROUNDINGS("surroundings");
+        INVENTORY("inventory"), DOING("doing"), HEALTH("health"), SURROUNDINGS("surroundings"),
+        TIME("time"), BIOME("biome"), MOBS("mobs"), THAT("that"), LAVA("lava"), STORED("stored"),
+        WHEREAMI("whereami"), MYHEALTH("myhealth");
 
         private final String label;
 
@@ -106,6 +110,21 @@ public final class Facts {
             "nearby", "near", "around", "any", "here", "there", "see", "some", "far", "is there",
             "hidden", "close", "plenty", "much", "lot");
 
+    /** Proximity words that make a creature question about the radius he can see. */
+    private static final List<String> MOB_MARKERS = List.of(
+            "nearby", "near", "around", "any", "here", "see", "some", "far", "close", "plenty",
+            "much", "lot");
+
+    /** The nouns that make a question about creatures, singular and plural. */
+    private static final List<String> MOB_NOUNS = List.of(
+            "mob", "mobs", "monster", "monsters", "creature", "creatures");
+
+    /** Filling words between a possessive and the thing it names: "where is my old chest". */
+    private static final List<String> FILLER = List.of(
+            "the", "a", "an", "some", "all", "that", "those", "this", "these", "them", "it",
+            "is", "are", "was", "were", "in", "at", "on", "of", "to", "for", "and", "now", "again",
+            "stuff", "things", "thing", "something", "anything", "everything");
+
     private Facts() {}
 
     // ==================================================================
@@ -131,6 +150,12 @@ public final class Facts {
 
         // "look up obsidian" is the wiki, and a wiki question is not a fact about his body.
         if (core.contains("look up") || core.contains("search for")) return null;
+
+        // Where a thing he put away ended up. Checked before the verb guard because "where did you
+        // put the wood" carries "put" and is still a question, not an order: the words in front of
+        // it make it one, and the guard exists to catch "put the wood in the chest".
+        if (asksStored(core) && !storedNouns(raw).isEmpty()) return Kind.STORED;
+
         for (String word : kept) {
             if (ACTIONS.contains(word)) return null;
         }
@@ -140,6 +165,7 @@ public final class Facts {
         if (nearAsk(core, kept, "cave") || core.contains("caves")) return Kind.CAVE;
         if (asksAboutOre(core, kept)) return Kind.ORE;
         if (nearAsk(core, kept, "water")) return Kind.WATER;
+        if (nearAsk(core, kept, "lava")) return Kind.LAVA;
 
         // The word "distance" on its own is the distance between them; "how far" needs a subject of
         // you/me/us/away, because "how far is the village" is not a question about him and falls through.
@@ -149,14 +175,106 @@ public final class Facts {
                 || core.contains("away"))) {
             return Kind.DISTANCE;
         }
+        // The asker's own square and bar: "where am i" is not a question about him, and answering it
+        // with his position would be a confident wrong answer.
+        if (asksYourWhere(core)) return Kind.WHEREAMI;
         if (asksWhere(core, kept)) return Kind.POSITION;
+        // Same split for the bar: "how many hearts" alone is the person asking about themselves.
+        if (asksYourHealth(core)) return Kind.MYHEALTH;
         // Health before the bag: "how much health do you have" is a health question that happens to
         // contain the shape of an inventory one.
         if (asksHealth(core, kept)) return Kind.HEALTH;
         if (asksInventory(core, kept)) return Kind.INVENTORY;
         if (asksDoing(core)) return Kind.DOING;
+        if (asksTime(core)) return Kind.TIME;
+        if (asksBiome(core)) return Kind.BIOME;
+        if (asksMobs(core, kept)) return Kind.MOBS;
+        if (asksThat(core)) return Kind.THAT;
         if (asksSurroundings(core)) return Kind.SURROUNDINGS;
         return null;
+    }
+
+    /**
+     * A question about where something he put away is.
+     *
+     * <p>Only the shapes that name whose thing it is ("my", "your") or ask about his own past
+     * placement are taken. "where is the village" is world knowledge and does not match, which is
+     * the whole reason the possessive is required rather than a bare "where is the".
+     */
+    private static boolean asksStored(String core) {
+        if (!core.contains("where")) return false;
+        return core.contains("where is my") || core.contains("where are my")
+                || core.contains("where is your") || core.contains("where are your")
+                || core.contains("where did you put") || core.contains("where have you put")
+                || core.contains("where did you leave") || core.contains("where have you left")
+                || core.contains("where did you stash") || core.contains("where did you store")
+                || core.contains("where did you keep");
+    }
+
+    private static boolean asksYourWhere(String core) {
+        return core.contains("where am i") || core.contains("where i am")
+                || core.contains("my coords") || core.contains("my coordinates")
+                || core.contains("my position");
+    }
+
+    private static boolean asksYourHealth(String core) {
+        return core.equals("how many hearts") || core.equals("hearts")
+                || core.equals("my hearts") || core.equals("my health") || core.equals("my hp")
+                || core.contains("how many hearts do i have") || core.contains("how much health do i have")
+                || core.contains("how is my health") || core.contains("what is my health")
+                || core.contains("how hurt am i") || core.contains("am i hurt")
+                || core.contains("am i injured");
+    }
+
+    private static boolean asksTime(String core) {
+        if (core.equals("time") || core.equals("the time")) return true;
+        if (core.contains("what time is it") || core.contains("what time of day")) return true;
+        if (core.contains("what is the time")) return true;
+        return core.contains("is it night") || core.contains("is it nighttime")
+                || core.contains("is it night time") || core.contains("is it day")
+                || core.contains("is it daytime") || core.contains("is it day time")
+                || core.contains("are we at night") || core.contains("are we in the night");
+    }
+
+    /** This biome, not the best biome: the place he is standing in is a fact, a ranking is not. */
+    private static boolean asksBiome(String core) {
+        if (core.equals("biome") || core.equals("what biome") || core.equals("which biome")) return true;
+        if (!core.contains("biome")) return false;
+        return core.contains("biome is this") || core.contains("biome is here")
+                || core.contains("this biome") || core.contains("biome here")
+                || core.contains("biome are we in") || core.contains("biome are we standing")
+                || core.contains("biome am i in") || core.contains("biome do i stand")
+                || core.contains("biome are you in");
+    }
+
+    private static boolean asksMobs(String core, List<String> kept) {
+        boolean names = core.contains("hostile") || core.contains("dangerous");
+        if (!names) {
+            for (String word : kept) {
+                if (MOB_NOUNS.contains(word)) {
+                    names = true;
+                    break;
+                }
+            }
+        }
+        if (!names) return false;
+        // Whole words, because "here" lives inside "there" and "where", and "are there mobs in the
+        // nether" names a world rather than a radius.
+        for (String word : kept) {
+            if (MOB_MARKERS.contains(word)) return true;
+        }
+        return false;
+    }
+
+    /**
+     * A bare "what is that" points at something only the asker can see, so the answer is the nearest
+     * creature rather than a claim about what the asker is looking at. With nothing alive in range
+     * the answer is null and the question goes to the brain.
+     */
+    private static boolean asksThat(String core) {
+        return core.equals("what is that") || core.equals("what is this")
+                || core.equals("what is that thing") || core.equals("what is this thing")
+                || core.equals("what is that over there") || core.equals("what is this over here");
     }
 
     private static boolean asksWhere(String core, List<String> kept) {
@@ -243,10 +361,14 @@ public final class Facts {
     /**
      * Build the line for a question already recognised by {@link #kind(String)}.
      *
+     * <p>The line the person typed comes back in because three shapes need it: the clock answers
+     * "is it night" with a yes or a no, the stored-thing shape needs the noun, and neither can be
+     * guessed from the kind alone.
+     *
      * @return the answer, or null when the world cannot supply it (no level yet, say) so the caller can
      *         fall through to the brain rather than invent something.
      */
-    public static Answer answer(CobbieEntity body, ServerPlayer asker, Kind kind) {
+    public static Answer answer(CobbieEntity body, ServerPlayer asker, Kind kind, String raw) {
         if (body == null || kind == null || body.level() == null) return null;
         String line = switch (kind) {
             case INVENTORY -> inventoryLine(body);
@@ -258,6 +380,14 @@ public final class Facts {
             case ORE -> oreLine(body);
             case WATER -> waterLine(body);
             case CAVE -> caveLine(body);
+            case TIME -> timeLine(body, raw);
+            case BIOME -> biomeLine(body);
+            case MOBS -> mobsLine(body);
+            case THAT -> thatLine(body);
+            case LAVA -> lavaLine(body);
+            case STORED -> storedLine(body, raw);
+            case WHEREAMI -> yourPositionLine(asker);
+            case MYHEALTH -> yourHealthLine(asker);
         };
         return line == null || line.isBlank() ? null : new Answer(kind, line);
     }
@@ -333,14 +463,126 @@ public final class Facts {
         return cover + " - " + scan.coveredAir() + " covered spaces within " + scan.radius() + " blocks";
     }
 
+    /**
+     * The world's own clock, and the band the game puts it in.
+     *
+     * <p>{@code getOverworldClockTime} is the clock the player reads with F3 and changes with
+     * {@code /time set} — not game time, which keeps counting while the day does not move. The band is
+     * {@link WorldSnapshot#phase}, the same four words the prompt already uses.
+     */
+    private static String timeLine(CobbieEntity body, String raw) {
+        long clock = Math.floorMod(body.level().getOverworldClockTime(), 24000L);
+        String phase = WorldSnapshot.phase(clock);
+        String asked = coreOf(raw);
+        if (asked.contains("is it night") || asked.contains("are we at night")
+                || asked.contains("are we in the night")) {
+            boolean night = "night".equals(phase);
+            return (night ? "yes, it is night - " : "no, it is not night - ")
+                    + clock + " on the world clock (" + phase + ")";
+        }
+        if (asked.contains("is it day")) {
+            boolean day = "day".equals(phase);
+            return (day ? "yes, it is day - " : "no, it is not day - ")
+                    + clock + " on the world clock (" + phase + ")";
+        }
+        return "it is " + clock + " on the world clock - " + phase;
+    }
+
+    private static String biomeLine(CobbieEntity body) {
+        String biome = WorldPerception.biome(body.level(), body.blockPosition());
+        if (biome == null || biome.isBlank() || "?".equals(biome)) return null;
+        return "i am standing in " + biome.replace('_', ' ') + " (" + dimension(body) + ")";
+    }
+
+    private static String mobsLine(CobbieEntity body) {
+        Creatures.Scan scan = Creatures.scan(body);
+        if (scan.mobs() == 0) return "no mobs within " + scan.radius() + " blocks";
+        long nearest = Math.round(scan.nearest());
+        StringBuilder sb = new StringBuilder("the nearest is a ")
+                .append(Sight.creatureName(scan.nearestId())).append(", ")
+                .append(nearest).append(nearest == 1 ? " block" : " blocks").append(" out");
+        if (scan.hostiles() == 0) {
+            sb.append(" - nothing hostile within ").append(scan.radius()).append(" blocks");
+        } else {
+            long hostile = Math.round(scan.nearestHostileDistance());
+            sb.append(" - ").append(scan.hostiles()).append(" hostile within ")
+                    .append(scan.radius()).append(" blocks, closest ").append(hostile).append(" out");
+        }
+        return sb.toString();
+    }
+
+    /** "what is that" answered with the nearest body the game can see, or nothing (and the brain). */
+    private static String thatLine(CobbieEntity body) {
+        Creatures.Scan scan = Creatures.scan(body);
+        if (scan.mobs() == 0 || scan.nearest() < 0) return null;
+        long nearest = Math.round(scan.nearest());
+        return "a " + Sight.creatureName(scan.nearestId()) + ", " + nearest
+                + (nearest == 1 ? " block" : " blocks") + " from me"
+                + (scan.nearestHostile() ? ", and it is hostile" : "");
+    }
+
+    private static String lavaLine(CobbieEntity body) {
+        Nearby.Scan scan = Nearby.scan(body.level(), body.blockPosition());
+        if (scan.nearestLava() < 0) return "no lava within " + scan.radius() + " blocks that i can see";
+        long nearest = Math.round(scan.nearestLava());
+        if (nearest <= 0) return "i am standing in lava";
+        return "lava " + (nearest == 1 ? "1 block" : nearest + " blocks") + " out";
+    }
+
+    /**
+     * The remembered thing the question names, re-read from the world.
+     *
+     * <p>The memory is the index — a container he has used is remembered by its square — and the
+     * container itself is the evidence, so the line can say what is in it now rather than what it
+     * held when he wrote the memory down. A noun that names nothing he knows returns null: "where is
+     * my chest" before he has ever touched one is a question for the brain, not a "no".
+     */
+    private static String storedLine(CobbieEntity body, String raw) {
+        WorldMemory.Found found = WorldMemory.locate(body, storedNouns(raw));
+        if (found == null) return null;
+        String where = found.x() + " " + found.y() + " " + found.z() + " in " + shortDimension(found.dimension());
+        return switch (found.kind()) {
+            case CONTAINER -> "the " + found.subject() + " at " + where + " " + found.fact();
+            case BLOCK -> "the " + found.subject() + " at " + where + " is " + found.fact();
+            default -> found.subject() + " is at " + where
+                    + (found.fact() == null || found.fact().isBlank() ? "" : " - " + found.fact());
+        };
+    }
+
+    private static String yourPositionLine(ServerPlayer asker) {
+        if (asker == null || asker.level() == null) return null;
+        BlockPos at = asker.blockPosition();
+        return "you are at " + at.getX() + " " + at.getY() + " " + at.getZ() + " in "
+                + shortDimension(asker.level().dimension().identifier().toString());
+    }
+
+    private static String yourHealthLine(ServerPlayer asker) {
+        if (asker == null) return null;
+        double health = asker.getHealth();
+        double max = asker.getMaxHealth();
+        return "you are on " + number(health) + "/" + number(max) + " health - "
+                + number(health / 2.0) + " of " + number(max / 2.0) + " hearts";
+    }
+
     /** The dimension's own short name: "minecraft:overworld" reads as "overworld" out loud. */
     private static String dimension(CobbieEntity body) {
         try {
-            String id = body.level().dimension().identifier().toString();
-            return id.startsWith("minecraft:") ? id.substring("minecraft:".length()) : id;
+            return shortDimension(body.level().dimension().identifier().toString());
         } catch (Throwable t) {
             return "this world";
         }
+    }
+
+    private static String shortDimension(String dimension) {
+        if (dimension == null || dimension.isBlank()) return "this world";
+        return dimension.startsWith("minecraft:") ? dimension.substring("minecraft:".length()) : dimension;
+    }
+
+    /** Whole numbers print as integers; anything else keeps one decimal. A half heart reads "9.5". */
+    private static String number(double value) {
+        long rounded = Math.round(value);
+        if (Math.abs(value - rounded) < 0.05) return Long.toString(rounded);
+        return Double.toString(Math.round(value * 10) / 10.0);
     }
 
     // ==================================================================
@@ -349,13 +591,60 @@ public final class Facts {
 
     /** Lowercase, punctuation flattened, shorthand expanded, one space between words. */
     static String normalise(String raw) {
-        String text = raw.toLowerCase(Locale.ROOT).replaceAll("[!?.,;:()\\[\\]{}'\"`]+", " ");
-        text = text.replaceAll("\\s+", " ").trim();
+        // An apostrophe is removed rather than turned into a space, so "what's" becomes "whats" and
+        // then "what is": a player's contraction is the same question as the spelled-out one.
+        String text = raw.toLowerCase(Locale.ROOT).replaceAll("['’`]", "");
+        text = text.replaceAll("[!?.,;:()\\[\\]{}\"\\s]+", " ").trim();
         for (Map.Entry<String, String> entry : SHORTHAND.entrySet()) {
             text = text.replaceAll("\\b" + java.util.regex.Pattern.quote(entry.getKey()) + "\\b",
                     java.util.regex.Matcher.quoteReplacement(entry.getValue()));
         }
         return text.replaceAll("\\s+", " ").trim();
+    }
+
+    /** The line with the address words out, which is what the question shapes are read against. */
+    private static String coreOf(String raw) {
+        if (raw == null) return "";
+        List<String> kept = new ArrayList<>();
+        for (String word : normalise(raw).split(" ")) {
+            if (word.isBlank() || ADDRESS.contains(word)) continue;
+            kept.add(word);
+        }
+        return String.join(" ", kept);
+    }
+
+    /**
+     * The nouns in a "where is it" question: the words after the possessive or the placement verb.
+     *
+     * <p>"where is my chest" names the chest, "where did you put the wood" names the wood, and
+     * "where did you leave my iron" names the iron (the possessive is the later anchor). Filling
+     * words are dropped, so the lookup compares things rather than sentences.
+     */
+    static List<String> storedNouns(String raw) {
+        if (raw == null) return List.of();
+        List<String> kept = new ArrayList<>();
+        for (String word : normalise(raw).split(" ")) {
+            if (word.isBlank() || ADDRESS.contains(word)) continue;
+            kept.add(word);
+        }
+        int anchor = -1;
+        for (int i = 0; i < kept.size(); i++) {
+            String word = kept.get(i);
+            if (word.equals("my") || word.equals("your")) anchor = i;
+            if (word.equals("put") || word.equals("leave") || word.equals("left")
+                    || word.equals("stash") || word.equals("store") || word.equals("kept")
+                    || word.equals("keep")) {
+                anchor = i;
+            }
+        }
+        if (anchor < 0) return List.of();
+        List<String> nouns = new ArrayList<>();
+        for (int i = anchor + 1; i < kept.size(); i++) {
+            String word = kept.get(i);
+            if (FILLER.contains(word)) continue;
+            nouns.add(word);
+        }
+        return nouns;
     }
 
     /** "diamonds" is "diamond": players pluralise, the registry does not. */
