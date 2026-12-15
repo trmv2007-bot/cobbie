@@ -48,16 +48,19 @@ class FactsTest {
 		assertEquals(Facts.Kind.DISTANCE, Facts.kind("how far away are you"));
 		assertEquals(Facts.Kind.DISTANCE, Facts.kind("how many blocks away"));
 		assertEquals(Facts.Kind.DISTANCE, Facts.kind("distance?"));
+		assertEquals(Facts.Kind.DISTANCE, Facts.kind("what is the distance"));
 
 		assertEquals(Facts.Kind.DOING, Facts.kind("what are u doing"));
 		assertEquals(Facts.Kind.DOING, Facts.kind("what you doing"));
 		assertEquals(Facts.Kind.DOING, Facts.kind("what are you up to"));
 		assertEquals(Facts.Kind.DOING, Facts.kind("what are you working on"));
+		assertEquals(Facts.Kind.DOING, Facts.kind("what did you do"));
 
 		assertEquals(Facts.Kind.HEALTH, Facts.kind("how are you feeling"));
 		assertEquals(Facts.Kind.HEALTH, Facts.kind("how is your health"));
 		assertEquals(Facts.Kind.HEALTH, Facts.kind("are you hungry"));
 		assertEquals(Facts.Kind.HEALTH, Facts.kind("hp"));
+		assertEquals(Facts.Kind.HEALTH, Facts.kind("how many hearts do you have"));
 		// The bag shape is inside this one; health wins because the question names health.
 		assertEquals(Facts.Kind.HEALTH, Facts.kind("how much health do u have"));
 	}
@@ -75,6 +78,7 @@ class FactsTest {
 		assertEquals(Facts.Kind.SURROUNDINGS, Facts.kind("what can you see"));
 		assertEquals(Facts.Kind.SURROUNDINGS, Facts.kind("whats around you"));
 		assertEquals(Facts.Kind.SURROUNDINGS, Facts.kind("look around"));
+		assertEquals(Facts.Kind.SURROUNDINGS, Facts.kind("whats around"));
 
 		assertEquals(Facts.Kind.ORE, Facts.kind("is there any ore nearby"));
 		assertEquals(Facts.Kind.ORE, Facts.kind("any diamonds nearby"));
@@ -86,6 +90,8 @@ class FactsTest {
 
 		assertEquals(Facts.Kind.CAVE, Facts.kind("is there a cave nearby"));
 		assertEquals(Facts.Kind.CAVE, Facts.kind("any caves around"));
+		// The cave question from the real session, verbatim.
+		assertEquals(Facts.Kind.CAVE, Facts.kind("scan the location and tell me if u find any caves"));
 	}
 
 	@Test
@@ -119,6 +125,16 @@ class FactsTest {
 		assertNull(Facts.kind("how far can you go"));
 		// A distance is a fact about the two of them; a distance to somewhere else is not his to know.
 		assertNull(Facts.kind("how far is the village"));
+
+		// Deliberate gaps, named in RELEASE-0.141.0.md: the world clock, the world's knowledge, and a
+		// question with no "you" in it.
+		assertNull(Facts.kind("what time is it"));
+		assertNull(Facts.kind("is it night"));
+		assertNull(Facts.kind("where is the closest village"));
+		assertNull(Facts.kind("what biome is this"));
+		assertNull(Facts.kind("where am i"));
+		assertNull(Facts.kind("how many hearts"));
+		assertNull(Facts.kind("any mobs nearby"));
 		assertNull(Facts.kind("what do you see up there, go grab it"));
 
 		// The wiki was already deterministic and stays where it is.

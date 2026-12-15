@@ -58,8 +58,14 @@ public final class Facts {
     /** One answered question: which shape it was, and the line he says. */
     public record Answer(Kind kind, String line) {}
 
-    /** A question is a sentence, not a paragraph: past this many words it is a conversation. */
-    private static final int MAX_WORDS = 9;
+    /**
+     * A question is a sentence, not a paragraph: past this many words it is a conversation.
+     *
+     * <p>Twelve, not six, because the shape is what decides and this is only a paragraph guard: the
+     * cave question Rishi actually typed — "scan the location and tell me if u find any caves" — is
+     * nine words once the address words come out, and one more courtesy would have pushed it over.
+     */
+    private static final int MAX_WORDS = 12;
 
     /**
      * Words that mean "tell me", not "tell me about": he strips them before matching, so "cobbie what
@@ -135,12 +141,12 @@ public final class Facts {
         if (asksAboutOre(core, kept)) return Kind.ORE;
         if (nearAsk(core, kept, "water")) return Kind.WATER;
 
-        // "how far is the village" is not a question about him: it needs a subject of you/me/us, or the
-        // bare form ("distance?", "how many blocks away"). Otherwise it falls through.
-        boolean farAsk = core.contains("how far") || core.contains("distance")
-                || core.contains("how many blocks");
-        if (farAsk && (core.equals("distance") || core.contains("you") || core.contains("me")
-                || core.contains("us") || core.contains("away"))) {
+        // The word "distance" on its own is the distance between them; "how far" needs a subject of
+        // you/me/us/away, because "how far is the village" is not a question about him and falls through.
+        if (core.contains("distance")) return Kind.DISTANCE;
+        boolean farAsk = core.contains("how far") || core.contains("how many blocks");
+        if (farAsk && (core.contains("you") || core.contains("me") || core.contains("us")
+                || core.contains("away"))) {
             return Kind.DISTANCE;
         }
         if (asksWhere(core, kept)) return Kind.POSITION;
@@ -182,6 +188,7 @@ public final class Facts {
                 || core.contains("what are you working on") || core.contains("what you working on")
                 || core.contains("what are you busy") || core.contains("doing what")
                 || core.contains("what job") || core.contains("current task")
+                || core.contains("what did you do") || core.contains("what have you been doing")
                 || core.contains("what are you on");
     }
 
@@ -193,12 +200,14 @@ public final class Facts {
                 || core.contains("are you hurt") || core.contains("are you injured")
                 || core.contains("are you hungry") || core.contains("how hungry")
                 || core.contains("your food") || core.contains("your hunger")
+                || ((core.contains("heart") || core.contains("hearts"))
+                        && (core.contains("you") || core.contains("your")))
                 || head.equals("hp") || head.equals("health");
     }
 
     private static boolean asksSurroundings(String core) {
         return core.contains("what do you see") || core.contains("what can you see")
-                || core.contains("what you see") || core.contains("what is around you")
+                || core.contains("what you see") || core.contains("what is around")
                 || core.contains("what around you") || core.contains("around here")
                 || core.contains("look around") || core.contains("anything nearby")
                 || core.contains("what is nearby") || core.contains("see anything")
