@@ -461,10 +461,13 @@ final class CobbieTestSupport {
 
         private final boolean[] permits;
         private final CobbieConfig.AutonomyMode autonomy;
+        private final CobbieConfig.ChatMode chatMode;
 
-        private Switches(boolean[] permits, CobbieConfig.AutonomyMode autonomy) {
+        private Switches(boolean[] permits, CobbieConfig.AutonomyMode autonomy,
+                         CobbieConfig.ChatMode chatMode) {
             this.permits = permits;
             this.autonomy = autonomy;
+            this.chatMode = chatMode;
         }
 
         static Switches now() {
@@ -478,7 +481,7 @@ final class CobbieTestSupport {
                     CobbieConfig.isCraftingAllowed(),
                     CobbieConfig.isContainersAllowed(),
                     CobbieConfig.isEnderChestAllowed()},
-                    CobbieConfig.getAutonomyMode());
+                    CobbieConfig.getAutonomyMode(), CobbieConfig.getChatMode());
         }
 
         /** Only what differs is written, so a class that changed nothing writes nothing. */
@@ -491,6 +494,9 @@ final class CobbieTestSupport {
             }
             if (now.autonomy != autonomy) {
                 CobbieConfig.setAutonomyMode(autonomy.name());
+            }
+            if (now.chatMode != chatMode) {
+                CobbieConfig.setChatMode(chatMode.name());
             }
         }
 
