@@ -94,4 +94,20 @@ class ImperativesTest {
 		assertNull(Imperatives.match(""));
 		assertNull(Imperatives.match(null));
 	}
+
+	@Test
+	void scanningIsAnOrderWithATarget() {
+		Imperatives.Hit lava = Imperatives.match("scan for lava");
+		assertNotNull(lava);
+		assertEquals("scan", lava.verb());
+		assertEquals("lava", lava.target());
+		assertEquals("lava", Imperatives.match("cobbie scan around for lava").target());
+		assertEquals("cave", Imperatives.match("scan for caves").target());
+		assertEquals("zombie", Imperatives.match("survey for zombies").target());
+		// "scan around" asks about the ground under him, which the scan reads as the caves.
+		assertEquals("", Imperatives.match("scan around").target());
+		// A sentence is not a command: it stays on the fact path.
+		assertNull(Imperatives.match("scan the location and tell me if u find any caves"));
+	}
+
 }

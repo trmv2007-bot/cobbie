@@ -36,6 +36,7 @@ import com.rishi.cobbie.task.StepCheck;
 import com.rishi.cobbie.task.TaskPlan;
 import com.rishi.cobbie.task.TaskRunner;
 import com.rishi.cobbie.task.TaskStep;
+import com.rishi.cobbie.world.AreaScan;
 import com.rishi.cobbie.world.BodySpace;
 import com.rishi.cobbie.world.Falls;
 import com.rishi.cobbie.world.SpawnLight;
@@ -4565,6 +4566,7 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 			case ActionVocabulary.TAME -> tameAnimal(intent);
 			case ActionVocabulary.TRADE -> tradeWithVillager(intent);
 			case ActionVocabulary.REMEMBER -> rememberWhatOwnerSaid(intent);
+			case ActionVocabulary.SCAN -> scanAround(intent);
 			case ActionVocabulary.MINE -> startMine(intent);
 			case ActionVocabulary.PLACE -> startPlace(intent);
 			case ActionVocabulary.WRITE -> startWrite(intent);
@@ -6251,6 +6253,36 @@ public class CobbieEntity extends PathfinderMob implements TaskRunner.Executor, 
 				: "noted " + subject + (fact.isBlank() ? "" : ": " + fact);
 		return ActionOutcome.ok("remember", line, ActionEvidence.ownAct(
 				"I wrote down what you told me about " + subject));
+	}
+
+	/**
+	 * Look at the ground and the creatures around him, and say what the game says is there.
+	 *
+	 * <p>The answer is {@link AreaScan}'s, not this method's: the scan names the radius it used, the
+	 * band below and above him, and how many chunks it could and could not see, so an absence is a
+	 * bounded claim rather than a boast. Nothing here decides what "near" means and nothing here
+	 * guesses what "caves" are — both were measured by the scan.
+	 *
+	 * <p>The step's evidence is the same sentence plus what the scan cost. A scan that finds nothing
+	 * still has evidence: the count is zero and the sentence says so, which is the whole point of the
+	 * verb. A scan that could not see any chunk at all is a failure, because "0 of 9 chunks were
+	 * loaded" is not an answer about the world.
+	 */
+	private ActionOutcome scanAround(ActionIntent intent) {
+		String target = intent.target() == null ? "" : intent.target().trim();
+		AreaScan.Ask ask = AreaScan.target(target);
+		if (ask == null) {
+			return ActionOutcome.fail(ActionVocabulary.SCAN, "i do not know what a \"" + target
+					+ "\" is - name a block like lava or iron ore, a creature like cow or mobs, or caves");
+		}
+		AreaScan.Reading reading = AreaScan.scan(level(), this, blockPosition(), ask);
+		String line = reading.line();
+		if (line == null) {
+			return ActionOutcome.fail(ActionVocabulary.SCAN, "i could not read the world from here");
+		}
+		if (!reading.sawAnyChunk()) return ActionOutcome.fail(ActionVocabulary.SCAN, reading.blindLine());
+		return ActionOutcome.ok(ActionVocabulary.SCAN, line,
+				ActionEvidence.world(line + "; " + reading.cost()));
 	}
 
 	private ActionOutcome takeFrom(BlockPos pos, ActionIntent intent) {

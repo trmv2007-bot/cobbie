@@ -3,6 +3,7 @@ package com.rishi.cobbie.brain;
 import com.rishi.cobbie.entity.CobbieEntity;
 import com.rishi.cobbie.memory.WorldMemory;
 import com.rishi.cobbie.presence.Sight;
+import com.rishi.cobbie.world.AreaScan;
 import com.rishi.cobbie.world.Creatures;
 import com.rishi.cobbie.world.Nearby;
 import com.rishi.cobbie.world.WorldPerception;
@@ -110,6 +111,19 @@ public final class Facts {
             "nearby", "near", "around", "any", "here", "there", "see", "some", "far", "is there",
             "hidden", "close", "plenty", "much", "lot");
 
+    /**
+     * Openers that make a short line an order to look rather than a question about a fact. The order
+     * belongs to the {@code scan} verb, which runs it as one step of a plan whose evidence is the
+     * scan's own count.
+     */
+    private static final List<String> LOOK_ORDERS = List.of("scan", "survey", "sweep", "prospect", "scout");
+
+    /**
+     * The same few-word bound the imperatives use. Past it a sentence is a question, not an order:
+     * "scan the location and tell me if u find any caves" is nine words and is answered below.
+     */
+    private static final int ORDER_WORDS = 8;
+
     /** Proximity words that make a creature question about the radius he can see. */
     private static final List<String> MOB_MARKERS = List.of(
             "nearby", "near", "around", "any", "here", "see", "some", "far", "close", "plenty",
@@ -150,6 +164,11 @@ public final class Facts {
 
         // "look up obsidian" is the wiki, and a wiki question is not a fact about his body.
         if (core.contains("look up") || core.contains("search for")) return null;
+
+        // An order to look is the scan verb's, not a fact: "scan for lava" becomes a one-step plan so
+        // the answer carries what the scan measured. The bound is the imperatives' own, so a longer
+        // sentence that happens to open with the word stays here and is answered as a question.
+        if (kept.size() <= ORDER_WORDS && LOOK_ORDERS.contains(kept.get(0))) return null;
 
         // Where a thing he put away ended up. Checked before the verb guard because "where did you
         // put the wood" carries "put" and is still a question, not an order: the words in front of
@@ -377,7 +396,7 @@ public final class Facts {
             case DOING -> doingLine(body);
             case HEALTH -> healthLine(body);
             case SURROUNDINGS -> surroundingsLine(body);
-            case ORE -> oreLine(body);
+            case ORE -> oreLine(body, raw);
             case WATER -> waterLine(body);
             case CAVE -> caveLine(body);
             case TIME -> timeLine(body, raw);
@@ -436,15 +455,30 @@ public final class Facts {
         return Sight.observe(world);
     }
 
-    private static String oreLine(CobbieEntity body) {
-        Nearby.Scan scan = Nearby.scan(body.level(), body.blockPosition());
-        if (scan.oreBlocks() <= 0) {
-            return "no ore within " + scan.radius() + " blocks that i can see";
+    /**
+     * Ore, asked through the scan: the material the question named if it named one, and the game's own
+     * ore tag when it did not.
+     *
+     * <p>"is there any diamonds near" becomes "diamond ore" rather than "diamond", because a question
+     * about ore is a question about ore: the block named diamond is a different thing and counting it
+     * would answer something nobody asked. It also replaces the eight-block box {@link Nearby} answered
+     * this from — the scan states its own radius and how much of the world it could see.
+     */
+    private static String oreLine(CobbieEntity body, String raw) {
+        AreaScan.Reading scan = AreaScan.blocks(body.level(), body.blockPosition(), oreWords(raw));
+        if (!scan.sawAnyChunk()) return scan.blindLine();
+        return scan.blocksLine();
+    }
+
+    /** The ore the question named, in the words the block matcher reads: "iron ore", or just "ore". */
+    static String oreWords(String raw) {
+        for (String word : coreOf(raw).split(" ")) {
+            String named = singular(word);
+            if (named.isBlank() || "ore".equals(named) || !ORE_WORDS.contains(named)) continue;
+            if ("debris".equals(named) || "netherite".equals(named)) return "ancient debris";
+            return named + " ore";
         }
-        String listed = String.join(", ", scan.ores());
-        long nearest = Math.round(scan.nearestOre());
-        return "there is " + listed + " within " + scan.radius() + " blocks, nearest "
-                + (nearest == 1 ? "1 block" : nearest + " blocks") + " out";
+        return "ore";
     }
 
     private static String waterLine(CobbieEntity body) {
@@ -455,12 +489,14 @@ public final class Facts {
         return "water " + (nearest == 1 ? "1 block" : nearest + " blocks") + " out";
     }
 
+    /**
+     * The caves under him, from the scan: an open space is air with rock above and below it, below his
+     * feet and under the surface, and the answer says how deep it looked and how many chunks it saw.
+     */
     private static String caveLine(CobbieEntity body) {
-        Nearby.Scan scan = Nearby.scan(body.level(), body.blockPosition());
-        String cover = scan.underSky()
-                ? "i am in the open, sky above me"
-                : "i am under cover, no sky above me";
-        return cover + " - " + scan.coveredAir() + " covered spaces within " + scan.radius() + " blocks";
+        AreaScan.Reading scan = AreaScan.caves(body.level(), body.blockPosition());
+        if (!scan.sawAnyChunk()) return scan.blindLine();
+        return scan.cavesLine();
     }
 
     /**

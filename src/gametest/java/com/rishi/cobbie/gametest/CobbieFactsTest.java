@@ -6,6 +6,7 @@ import com.rishi.cobbie.entity.CobbieEntity;
 import com.rishi.cobbie.memory.WorldMemory;
 import com.rishi.cobbie.metrics.Metrics;
 import com.rishi.cobbie.presence.ActionTiming;
+import com.rishi.cobbie.world.AreaScan;
 import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext;
@@ -209,10 +210,10 @@ public final class CobbieFactsTest implements FabricClientGameTest {
             String water = ask(context, server, "any water around", line -> line.contains("water"));
             System.out.println("[gametest] facts water: \"" + water + "\"");
 
-            String caveOpen = ask(context, server, "is there a cave nearby", line -> line.contains("sky"));
-            require(caveOpen.contains("in the open"),
-                    "the flat world has open sky and the answer says \"" + caveOpen + "\"");
-            // A roof over his own square is the game's own answer to "is there sky above me".
+            // Caves come from the scan now, so the answer is a count and a place rather than a remark
+            // about the sky above him — and "below" has to mean below. The order matters: two identical
+            // lines in a row cannot be told apart through the one channel this class reads, so the case
+            // that answers "no" comes first and the case that answers "one" second.
             server.computeOnServer(s -> {
                 BlockPos feet = CobbieTestSupport.cobbie(s).orElseThrow().blockPosition();
                 for (int dx = -1; dx <= 1; dx++) {
@@ -223,9 +224,37 @@ public final class CobbieFactsTest implements FabricClientGameTest {
                 return null;
             });
             context.waitTicks(2);
-            String caveCovered = ask(context, server, "any caves nearby", line -> line.contains("under cover"));
-            System.out.println("[gametest] facts cave: \"" + caveOpen + "\" then \"" + caveCovered + "\"");
-
+            String caveRoofed = ask(context, server, "is there a cave nearby", line -> line.contains("open space"));
+            require(caveRoofed.startsWith("no open space below within " + AreaScan.DOWN + " blocks"),
+                    "a roof over his head is not a cave under his feet and the answer says \"" + caveRoofed + "\"");
+            require(caveRoofed.contains("chunks scanned"), "an absence has to say what it looked at: \""
+                    + caveRoofed + "\"");
+            // Two layers of dirt under his feet become a pocket: bedrock under it, grass above it.
+            BlockPos pocket = server.computeOnServer(s -> {
+                BlockPos feet = CobbieTestSupport.cobbie(s).orElseThrow().blockPosition();
+                for (int dx = -1; dx <= 1; dx++) {
+                    for (int dz = -1; dz <= 1; dz++) {
+                        s.overworld().setBlockAndUpdate(feet.offset(dx, 3, dz), Blocks.AIR.defaultBlockState());
+                    }
+                }
+                s.overworld().setBlockAndUpdate(feet.offset(0, -2, 0), Blocks.AIR.defaultBlockState());
+                s.overworld().setBlockAndUpdate(feet.offset(0, -3, 0), Blocks.AIR.defaultBlockState());
+                require(!s.overworld().getBlockState(feet.offset(0, -4, 0)).isAir()
+                                && !s.overworld().getBlockState(feet.offset(0, -1, 0)).isAir(),
+                        "the pocket under his feet has no rock above or below it, so it is not a cave");
+                BlockPos top = feet.offset(0, -2, 0);
+                System.out.println("[gametest] facts cave fixture: pocket at " + coords(top) + ", the scan says \""
+                        + AreaScan.caves(s.overworld(), feet).line() + "\"");
+                return top;
+            });
+            context.waitTicks(2);
+            String caveDug = ask(context, server, "any caves nearby",
+                    line -> line.contains("open space") && !line.startsWith("no open space"));
+            require(caveDug.startsWith("1 open space below within " + AreaScan.DOWN + " blocks"),
+                    "the dug pocket is the only open space under him and the answer says \"" + caveDug + "\"");
+            require(caveDug.contains(coords(pocket)),
+                    "the pocket is at " + coords(pocket) + " and the answer says \"" + caveDug + "\"");
+            System.out.println("[gametest] facts cave: \"" + caveRoofed + "\" then \"" + caveDug + "\"");
             // ---- the world's clock, read back from the game around the question ----
             CobbieTestSupport.command(server, "time set midnight");
             context.waitTicks(2);

@@ -103,8 +103,9 @@ class ActionContractTest {
 
 		// 42 at 0.115.0, 43 after rename at 0.117.0; the garden slice adds plant, bonemeal, shear,
 		// lead, tie, release and tame, and every one of them changes the world and owes an observation.
-		// 0.119.0 adds beacon: a world change, paid for in the game's own currency.
-		assertEquals(51, ActionVocabulary.allowed().size(), "the verb list is the thing this table is over");
+		// 0.119.0 adds beacon: a world change, paid for in the game's own currency. 0.143.0 adds scan:
+		// it changes nothing, but it is a claim about the world, so it owes the observation it makes.
+		assertEquals(52, ActionVocabulary.allowed().size(), "the verb list is the thing this table is over");
 
 		int worldVerbs = 0;
 		for (String verb : ActionVocabulary.allowed()) {
@@ -113,7 +114,7 @@ class ActionContractTest {
 			assertEquals(!owesNothing.contains(verb), owes,
 					verb + " is classified on the wrong side of the world line");
 		}
-		assertEquals(42, worldVerbs, "42 verbs change or read the world; the other 9 claim nothing about it");
+		assertEquals(43, worldVerbs, "43 verbs change or read the world; the other 9 claim nothing about it");
 		assertEquals(9, owesNothing.size());
 	}
 

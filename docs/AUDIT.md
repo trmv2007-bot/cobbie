@@ -238,7 +238,11 @@ convention" at the end of this file, which lists which read each one gained.
 | `weave` | the banner carries the pattern | the loom's result, checked to be patterned | C |
 | `map` | the map was worked | the cartography table's result slot | C |
 | `trade` | N results were bought | the trade loop counted its own results | C |
+| `scan` | the numbers are squares that are there, and the ones that are not are counted | the block states read out of each loaded chunk section in the band, the one entity query over the box, and the game's heightmap for "underground" | W |
 | `chat` `answer` `wave` `follow` `stay` `explore` `wait` `lookup` | he spoke / waved / is following / stayed / is wandering / is waiting / the brain answered | the flag or the line he just emitted | N |
+
+`scan` (0.143.0) reads instead of changing, which is why it is W and not C: the answer **is** the
+observation, and a scan that found nothing still carries its count as evidence.
 
 `rename` and the rewritten `anvil` row are 0.117.0 additions to a table that otherwise records 0.80.0;
 they are here because the rule has to be visible where the table is, not in a release note.

@@ -582,6 +582,9 @@ public final class CobbieConfig {
 			case "repair", "dye", "enchant", "anvil", "rename", "smith", "grind", "weave", "map" -> craftingAllowed;
 			// Brewing is a station job like smelting: a stand in the world he puts things into.
 			case "brew" -> containersAllowed;
+			// A scan is a look: it reads the world he can already see, loads no chunk and changes
+			// nothing, so there is no switch to turn off that would make it a different act.
+			case "scan" -> true;
 			// Riding is how he comes along; it changes nothing he carries and nothing in the world.
 			// Remembering is a note in his own head: it changes nothing in the world and nothing he carries.
 			case "board", "drive", "stop-vehicle", "dismount", "follow", "stay", "wave", "chat",
