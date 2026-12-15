@@ -231,7 +231,8 @@ public final class WorldPerception {
 
 	// ----- self state -----
 
-	private static String biome(Level level, BlockPos pos) {
+	/** The biome's short id at a square ("plains"), the same read the prompt and the fast path share. */
+	public static String biome(Level level, BlockPos pos) {
 		try {
 			return level.getBiome(pos).unwrapKey()
 					.map(k -> k.identifier().getPath())

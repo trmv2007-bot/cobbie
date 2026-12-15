@@ -13,7 +13,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * What is in the rock around him — ore, water, and open space with a roof over it.
+ * What is in the rock around him — ore, water, lava, and open space with a roof over it.
  *
  * <p>{@link WorldPerception} answers "what is within arm's reach" with a 7x5x7 box, which is the right
  * size for a prompt and the wrong size for a question: a player asking "is there any ore nearby" means
@@ -50,11 +50,12 @@ public final class Nearby {
      * @param oreBlocks     every ore block found, so a count and a list cannot disagree
      * @param nearestOre    straight-line distance to the closest ore, -1 when there is none
      * @param nearestWater  straight-line distance to the closest water, -1 when there is none
+     * @param nearestLava   straight-line distance to the closest lava, -1 when there is none
      * @param coveredAir    air blocks the heightmap says cannot see the sky
      * @param underSky      whether the game says he can see the sky from where he stands
      */
     public record Scan(int radius, List<String> ores, int oreBlocks, double nearestOre,
-            double nearestWater, int coveredAir, boolean underSky) {
+            double nearestWater, double nearestLava, int coveredAir, boolean underSky) {
 
         public Scan {
             ores = ores == null ? List.of() : List.copyOf(ores);
@@ -62,7 +63,7 @@ public final class Nearby {
 
         /** An empty reading, for a body with no level yet. */
         public static Scan nothing() {
-            return new Scan(RADIUS, List.of(), 0, -1, -1, 0, true);
+            return new Scan(RADIUS, List.of(), 0, -1, -1, -1, 0, true);
         }
     }
 
@@ -84,6 +85,7 @@ public final class Nearby {
         int oreBlocks = 0;
         double nearestOre = -1;
         double nearestWater = -1;
+        double nearestLava = -1;
         int coveredAir = 0;
         BlockPos.MutableBlockPos at = new BlockPos.MutableBlockPos();
         for (int dx = -RADIUS; dx <= RADIUS; dx++) {
@@ -111,6 +113,10 @@ public final class Nearby {
                             && state.getFluidState().getType().is(FluidTags.WATER)) {
                         if (nearestWater < 0 || distance < nearestWater) nearestWater = distance;
                     }
+                    if (!state.getFluidState().isEmpty()
+                            && state.getFluidState().getType().is(FluidTags.LAVA)) {
+                        if (nearestLava < 0 || distance < nearestLava) nearestLava = distance;
+                    }
                     if (state.isAir() && !level.canSeeSky(at)) coveredAir++;
                 }
             }
@@ -129,6 +135,6 @@ public final class Nearby {
         } catch (Throwable ignored) {
             // A level that cannot answer is treated as open sky; the wording stays true either way.
         }
-        return new Scan(RADIUS, top, oreBlocks, nearestOre, nearestWater, coveredAir, underSky);
+        return new Scan(RADIUS, top, oreBlocks, nearestOre, nearestWater, nearestLava, coveredAir, underSky);
     }
 }

@@ -20,6 +20,7 @@ import net.minecraft.world.level.block.state.BlockState;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 
@@ -181,6 +182,86 @@ public final class WorldMemory {
 		} catch (Throwable t) {
 			// a note that cannot be written is not a reason to keep looping
 		}
+	}
+
+	// ================= finding one remembered thing =================
+
+	/**
+	 * A thing he has a location for, re-read against the world just now.
+	 *
+	 * <p>{@code fact} is the world's current answer, not the memory's: a container's contents are
+	 * re-read from its slots, and a station's state from the block. A memory the world has
+	 * contradicted is retired by the check and is not returned.
+	 */
+	public record Found(OperationalMemory.Kind kind, String subject, String fact, String dimension,
+			int x, int y, int z) {}
+
+	/** Kinds that have a location worth answering "where is it" with. */
+	private static final java.util.Set<OperationalMemory.Kind> LOCATED = java.util.Set.of(
+			OperationalMemory.Kind.PLACE, OperationalMemory.Kind.CONTAINER, OperationalMemory.Kind.BLOCK);
+
+	/**
+	 * The remembered thing these nouns name, closest first, with its location read back from the
+	 * world.
+	 *
+	 * <p>This is the half of the fast path that answers "where is my chest" and "where did you put
+	 * the wood": the memory is the index, the container is the evidence. A noun matches the memory's
+	 * subject or its fact, so "chest" finds the chest by name and "wood" finds the chest by what it
+	 * holds. A memory from another dimension is still an answer — it is just further down the list.
+	 *
+	 * @return the best match, or null when nothing he knows names these nouns (and the question
+	 *         belongs to the brain)
+	 */
+	public static Found locate(CobbieEntity body, List<String> nouns) {
+		try {
+			if (body == null || nouns == null || nouns.isEmpty()) return null;
+			UUID owner = body.getOwner();
+			if (owner == null || !(body.level() instanceof ServerLevel level)) return null;
+			String here = level.dimension().identifier().toString();
+			Found best = null;
+			double bestDistance = Double.MAX_VALUE;
+			boolean bestHere = false;
+			for (Entry entry : OperationalMemory.entries(owner)) {
+				if (entry == null || !entry.at() || !LOCATED.contains(entry.kind())) continue;
+				if (!named(entry, nouns)) continue;
+				Entry checked = check(body, entry);
+				if (checked == null) continue;                      // the world contradicted it
+				boolean sameWorld = here.equals(checked.dimension());
+				double distance = Math.sqrt(Math.pow(checked.x() - body.getX(), 2)
+						+ Math.pow(checked.z() - body.getZ(), 2));
+				boolean better = best == null
+						|| (sameWorld && !bestHere)
+						|| (sameWorld == bestHere && distance < bestDistance);
+				if (!better) continue;
+				best = new Found(checked.kind(), checked.subject(), checked.fact(), checked.dimension(),
+						checked.x(), checked.y(), checked.z());
+				bestHere = sameWorld;
+				bestDistance = distance;
+			}
+			return best;
+		} catch (Throwable t) {
+			// A lookup that cannot be made is not an answer; the question falls through to the brain.
+			return null;
+		}
+	}
+
+	/** True when any of these nouns names this memory, by subject or by what it holds. */
+	private static boolean named(Entry entry, List<String> nouns) {
+		String haystack = (entry.subject() + " " + entry.fact()).toLowerCase(Locale.ROOT);
+		for (String token : haystack.split("[^a-z0-9]+")) {
+			if (token.isEmpty()) continue;
+			for (String noun : nouns) {
+				if (sameWord(token, noun)) return true;
+			}
+		}
+		return false;
+	}
+
+	/** "chest" and "chests" are one thing; players pluralise, memory subjects do not. */
+	private static boolean sameWord(String a, String b) {
+		if (a.equals(b)) return true;
+		if (a.length() > 3 && a.equals(b + "s")) return true;
+		return b.length() > 3 && b.equals(a + "s");
 	}
 
 	// ================= the owner's surface =================
