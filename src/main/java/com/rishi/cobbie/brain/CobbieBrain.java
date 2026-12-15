@@ -88,11 +88,19 @@ public final class CobbieBrain {
 	public static void configure(String baseUrl, String model, String apiKey, String provider,
 			double temperature, int maxTokens, int connectTimeoutSeconds, int readTimeoutSeconds,
 			int maxRetries) {
-		client = new LlmClient(baseUrl, model, apiKey, provider, temperature, maxTokens,
-				connectTimeoutSeconds, readTimeoutSeconds, maxRetries);
+		configure(baseUrl, model, apiKey, provider, temperature, maxTokens,
+				LlmClient.Timeouts.uniform(connectTimeoutSeconds, readTimeoutSeconds, maxRetries), "30m");
+	}
+
+	/** Called from {@link CobbieConfig}: the four deadlines and the three retry counts it states. */
+	public static void configure(String baseUrl, String model, String apiKey, String provider,
+			double temperature, int maxTokens, LlmClient.Timeouts timeouts, String keepAlive) {
+		client = new LlmClient(baseUrl, model, apiKey, provider, temperature, maxTokens, timeouts, keepAlive);
 		lastState = ConnectionState.DISCONNECTED;
 		lastStateDetail = "configured, not probed yet";
-		Cobbie.LOGGER.info("Cobbie brain configured: {} model={}", client.endpoint(), model);
+		Cobbie.LOGGER.info("Cobbie brain configured: {} model={} budgets connect={}s choice={}s chat={}s plan={}s",
+				client.endpoint(), model, timeouts.connectSeconds(), timeouts.choiceSeconds(),
+				timeouts.chatSeconds(), timeouts.planSeconds());
 	}
 
 	public static LlmClient client() {

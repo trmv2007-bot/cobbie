@@ -8,6 +8,8 @@ import com.google.gson.JsonParser;
 import com.rishi.cobbie.Cobbie;
 import com.rishi.cobbie.brain.BrainPresets;
 import com.rishi.cobbie.brain.CobbieBrain;
+import com.rishi.cobbie.brain.LlmClient;
+import com.rishi.cobbie.metrics.DiskIO;
 import net.fabricmc.loader.api.FabricLoader;
 
 import java.nio.file.Files;
@@ -112,11 +114,24 @@ public final class CobbieConfig {
 	 */
 	private static boolean initiativeAllowed = true;
 	private static int connectTimeoutSeconds = 5;
-	// Fail fast enough that the never-silent fallback lands while the player is still looking: a
-	// hosted call that hangs for two minutes reads as a crashed companion. Slow local setups can
-	// raise this in the config screen.
-	private static int readTimeoutSeconds = 30;
-	private static int maxRetries = 1;
+	// One read timeout for every request was the 0.143.0 behaviour: a ten-token card choice, a chat
+	// reply and a plan all shared it, so a slow hosted choice looked like a dead brain. Each purpose
+	// now has its own deadline and its own retry count. The numbers are the shipped defaults:
+	// choice 20s (a tiny answer; the 550B gateway measured 11.8s on the shipped shortlist prompt),
+	// chat 30s (short and user-visible), plan 60s (a plan may legitimately take longer).
+	private static int readTimeoutSeconds = 30;   // legacy; plan_timeout's fallback, still written
+	private static int maxRetries = 1;            // legacy; chat/plan retries' fallback, still written
+	private static int choiceTimeoutSeconds = 20;
+	private static int chatTimeoutSeconds = 30;
+	private static int planTimeoutSeconds = 60;
+	private static int choiceRetries = 1;
+	private static int chatRetries = 1;
+	private static int planRetries = 1;
+	/**
+	 * How long Ollama keeps a model resident after a request. Ollama's own default is five minutes,
+	 * so a player who plays in bursts pays a multi-gigabyte model load on every message after a pause.
+	 */
+	private static String ollamaKeepAlive = "30m";
 
 	// ---- AI behaviour ----
 	private static String personality = "warm, curious, a little playful; a good friend who is never scary";
@@ -229,7 +244,7 @@ public final class CobbieConfig {
 	private static void readFrom(Path file) {
 		String raw;
 		try {
-			raw = Files.readString(file);
+			raw = DiskIO.readString(file);
 		} catch (Exception e) {
 			Cobbie.LOGGER.error("Cobbie config unreadable at {}: {}", file, e.toString());
 			return;
@@ -263,6 +278,14 @@ public final class CobbieConfig {
 		connectTimeoutSeconds = integer(root, "connect_timeout", connectTimeoutSeconds, 1, 120);
 		readTimeoutSeconds = integer(root, "read_timeout", readTimeoutSeconds, 5, 600);
 		maxRetries = integer(root, "max_retries", maxRetries, 0, 8);
+		choiceTimeoutSeconds = integer(root, "choice_timeout", choiceTimeoutSeconds, 3, 120);
+		chatTimeoutSeconds = integer(root, "chat_timeout", chatTimeoutSeconds, 5, 600);
+		planTimeoutSeconds = planTimeoutFrom(root, readTimeoutSeconds);
+		choiceRetries = integer(root, "choice_retries", choiceRetries, 0, 3);
+		// The old max_retries governs the two purposes it used to cover when the new keys are absent.
+		chatRetries = integer(root, "chat_retries", maxRetries, 0, 3);
+		planRetries = integer(root, "plan_retries", maxRetries, 0, 3);
+		ollamaKeepAlive = str(root, "ollama_keep_alive", ollamaKeepAlive);
 
 		personality = str(root, "personality", personality);
 		autonomyMode = AutonomyMode.parse(str(root, "autonomy_mode", autonomyMode.name()), autonomyMode);
@@ -322,6 +345,15 @@ public final class CobbieConfig {
 	 */
 	static int separationLimitFrom(JsonObject root) {
 		return integer(root, "separation_limit_blocks", DEFAULT_SEPARATION_LIMIT, 4, 256);
+	}
+
+	/**
+	 * A pre-0.144.0 config has one {@code read_timeout} for every request; it becomes the plan budget
+	 * (the longest of the three) rather than being silently ignored. A file with neither key gets 60s.
+	 */
+	static int planTimeoutFrom(JsonObject root, int legacyReadTimeout) {
+		int fallback = root.has("read_timeout") ? Math.max(5, Math.min(600, legacyReadTimeout)) : 60;
+		return integer(root, "plan_timeout", fallback, 5, 600);
 	}
 
 	// ---- tolerant readers, each one clamps and warns ----
@@ -417,8 +449,18 @@ public final class CobbieConfig {
 	}
 
 	private static void applyToBrain() {
+		// A local model pays for its own load on the first request; that floor belongs to the two
+		// budgets a person waits on. A choice keeps its short deadline even locally: a cold card
+		// choice that misses it becomes WAIT, the model is loaded by then, and the next cycle asks
+		// again. The alternative — a 120s choice — is the blocking this release removes.
+		LlmClient.Timeouts timeouts = new LlmClient.Timeouts(
+				connectTimeoutSeconds,
+				choiceTimeoutSeconds,
+				readTimeoutFor(llmProvider, chatTimeoutSeconds),
+				readTimeoutFor(llmProvider, planTimeoutSeconds),
+				choiceRetries, chatRetries, planRetries);
 		CobbieBrain.configure(llmBaseUrl, llmModel, llmApiKey, llmProvider, temperature, maxTokens,
-				connectTimeoutSeconds, readTimeoutFor(llmProvider, readTimeoutSeconds), maxRetries);
+				timeouts, ollamaKeepAlive);
 	}
 
 	/**
@@ -452,6 +494,13 @@ public final class CobbieConfig {
 	public static int getConnectTimeoutSeconds() { ensureLoaded(); return connectTimeoutSeconds; }
 	public static int getReadTimeoutSeconds() { ensureLoaded(); return readTimeoutSeconds; }
 	public static int getMaxRetries() { ensureLoaded(); return maxRetries; }
+	public static int getChoiceTimeoutSeconds() { ensureLoaded(); return choiceTimeoutSeconds; }
+	public static int getChatTimeoutSeconds() { ensureLoaded(); return chatTimeoutSeconds; }
+	public static int getPlanTimeoutSeconds() { ensureLoaded(); return planTimeoutSeconds; }
+	public static int getChoiceRetries() { ensureLoaded(); return choiceRetries; }
+	public static int getChatRetries() { ensureLoaded(); return chatRetries; }
+	public static int getPlanRetries() { ensureLoaded(); return planRetries; }
+	public static String getOllamaKeepAlive() { ensureLoaded(); return ollamaKeepAlive; }
 
 	public static String getPersonality() { ensureLoaded(); return personality; }
 	public static AutonomyMode getAutonomyMode() { ensureLoaded(); return autonomyMode; }
@@ -618,8 +667,16 @@ public final class CobbieConfig {
 			root.addProperty("max_tokens", maxTokens);
 			root.addProperty("initiative_allowed", initiativeAllowed);
 			root.addProperty("connect_timeout", connectTimeoutSeconds);
+			// Legacy keys stay so a downgrade still finds a usable number; the new keys govern.
 			root.addProperty("read_timeout", readTimeoutSeconds);
 			root.addProperty("max_retries", maxRetries);
+			root.addProperty("choice_timeout", choiceTimeoutSeconds);
+			root.addProperty("chat_timeout", chatTimeoutSeconds);
+			root.addProperty("plan_timeout", planTimeoutSeconds);
+			root.addProperty("choice_retries", choiceRetries);
+			root.addProperty("chat_retries", chatRetries);
+			root.addProperty("plan_retries", planRetries);
+			root.addProperty("ollama_keep_alive", ollamaKeepAlive);
 
 			root.addProperty("personality", personality);
 			root.addProperty("autonomy_mode", autonomyMode.name());
@@ -670,7 +727,7 @@ public final class CobbieConfig {
 			Path file = configFile();
 			Files.createDirectories(file.getParent());
 			Path tmp = file.resolveSibling(file.getFileName() + ".tmp");
-			Files.writeString(tmp, GSON.toJson(root));
+			DiskIO.writeString(tmp, GSON.toJson(root));
 			try {
 				Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
 			} catch (Exception atomicUnsupported) {

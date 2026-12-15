@@ -10,6 +10,7 @@ import com.rishi.cobbie.action.ActionVocabulary;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 
 /**
  * Turns one raw LLM reply into a validated, ordered action plan.
@@ -124,19 +125,26 @@ public final class ActionParser {
 					List.of("malformed JSON (" + malformed.getClass().getSimpleName() + ")"));
 		}
 
-		String answer = clean(root.has("answer") && root.get("answer").isJsonPrimitive()
-				? root.get("answer").getAsString()
+		// A good model may wrap the plan it was asked for in a key of its own ("plan", "result",
+		// "response"). The actions are still the plan; refusing them because of the wrapper is how a
+		// smarter model would look dumber than a 4B one. Descend once to the object that carries them.
+		JsonObject body = planBody(root);
+
+		JsonElement answerEl = field(body, root, "answer");
+		String answer = clean(answerEl != null && answerEl.isJsonPrimitive()
+				? answerEl.getAsString()
 				: salvageAnswer(llmResponse));
 		Boolean doing = null;
-		if (root.has("doing") && root.get("doing").isJsonPrimitive()) {
-			var d = root.get("doing");
-			if (d.getAsJsonPrimitive().isBoolean()) doing = d.getAsBoolean();
+		JsonElement doingEl = field(body, root, "doing");
+		if (doingEl != null && doingEl.isJsonPrimitive()) {
+			var d = doingEl.getAsJsonPrimitive();
+			if (d.isBoolean()) doing = d.getAsBoolean();
 		}
 
 		List<ActionIntent> actions = new ArrayList<>();
 		List<String> problems = new ArrayList<>();
 
-		JsonElement actionsEl = root.get("actions");
+		JsonElement actionsEl = body.get("actions");
 		if (actionsEl == null || actionsEl.isJsonNull()) {
 			actions.add(silentAnswer());
 			return new ActionPlan(answer, actions, problems, doing);
@@ -172,6 +180,27 @@ public final class ActionParser {
 			if (problems.isEmpty()) problems.add("no usable actions in reply");
 		}
 		return new ActionPlan(answer, actions, problems, doing, placeMissing);
+	}
+
+	/**
+	 * The object whose {@code actions} are the plan: the root when it carries them, otherwise the first
+	 * object-valued field that does. One level is what a model actually wrote in the measured sessions
+	 * ({@code {"plan":{"actions":[...]}}}); deeper nesting would be a new shape nobody has produced.
+	 */
+	private static JsonObject planBody(JsonObject root) {
+		if (root.has("actions")) return root;
+		for (Map.Entry<String, JsonElement> entry : root.entrySet()) {
+			if (!entry.getValue().isJsonObject()) continue;
+			JsonObject nested = entry.getValue().getAsJsonObject();
+			if (nested.has("actions")) return nested;
+		}
+		return root;
+	}
+
+	/** A field from the plan body, falling back to the root when the wrapper does not carry it. */
+	private static JsonElement field(JsonObject body, JsonObject root, String key) {
+		JsonElement el = body.get(key);
+		return el != null ? el : root.get(key);
 	}
 
 	// ---- one action entry ----

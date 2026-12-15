@@ -22,6 +22,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import com.rishi.cobbie.metrics.DiskIO;
 
 /**
  * Cobbie's library of reusable procedures, persisted to config/cobbie_skills.json.
@@ -332,7 +333,7 @@ public final class SkillRegistry {
 			return;
 		}
 		try {
-			read(JsonParser.parseString(Files.readString(file)).getAsJsonObject());
+			read(JsonParser.parseString(DiskIO.readString(file)).getAsJsonObject());
 		} catch (Throwable t) {
 			Cobbie.LOGGER.warn("Cobbie skills file is unreadable ({}); starting clean", t.toString());
 			skills.clear();
@@ -438,7 +439,7 @@ public final class SkillRegistry {
 
 			if (file.getParent() != null) Files.createDirectories(file.getParent());
 			Path tmp = file.resolveSibling(file.getFileName() + ".tmp");
-			Files.writeString(tmp, GSON.toJson(root));
+			DiskIO.writeString(tmp, GSON.toJson(root));
 			try {
 				Files.move(tmp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
 			} catch (IOException noAtomicMove) {

@@ -10,6 +10,7 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -345,6 +346,54 @@ class ActionParserTest {
 		assertEquals(10, plan.actions().get(0).x());
 		assertEquals(64, plan.actions().get(0).y());
 		assertEquals(12, plan.actions().get(0).z());
+	}
+
+	@Test
+	void aPlanWrappedInAnExtraKeyIsStillAPlan() {
+		// Measured against the live KeyPool gateway on 2026-12-15: asked for the flat shape, a 550B
+		// model answered {"plan":{...}}. The actions are the plan; the wrapper is not a failure.
+		ActionPlan plan = ActionParser.parse("{\"plan\":{\"answer\":\"digging that iron\","
+				+ "\"actions\":[{\"action\":\"mine\",\"target\":\"\",\"x\":3,\"y\":62,\"z\":1}],"
+				+ "\"confidence\":\"high\"}}");
+
+		assertEquals("digging that iron", plan.answer());
+		assertEquals(1, plan.actions().size());
+		assertEquals(ActionVocabulary.MINE, plan.actions().get(0).action());
+		assertEquals(62, plan.actions().get(0).y());
+		assertTrue(plan.hasWorldAction());
+		assertTrue(plan.problems().isEmpty(), plan.problems().toString());
+	}
+
+	@Test
+	void theWrapperMayCarryTheAnswerWhileTheRootDoesNot() {
+		ActionPlan plan = ActionParser.parse("{\"plan\":{\"answer\":\"building it now\","
+				+ "\"actions\":[{\"action\":\"place\",\"target\":\"stone\",\"x\":4,\"y\":64,\"z\":4}]}}");
+
+		assertEquals("building it now", plan.answer());
+		assertEquals(ActionVocabulary.PLACE, plan.actions().get(0).action());
+		assertTrue(plan.problems().isEmpty(), plan.problems().toString());
+	}
+
+	@Test
+	void wrongExtraFieldsBesideRightActionsDoNotDropThem() {
+		// `answer` is an object and `doing` is a word here; neither is the plan. The actions are.
+		ActionPlan plan = ActionParser.parse("{\"answer\":{\"text\":\"hm\"},\"doing\":\"yes\","
+				+ "\"note\":[1,2,3],\"actions\":[{\"action\":\"mine\",\"target\":\"\","
+				+ "\"x\":3,\"y\":62,\"z\":1}]}");
+
+		assertEquals(1, plan.actions().size(), plan.problems().toString());
+		assertEquals(ActionVocabulary.MINE, plan.actions().get(0).action());
+		assertTrue(plan.problems().isEmpty(), plan.problems().toString());
+		assertNotNull(plan.answer());
+	}
+
+	@Test
+	void aNestedPlanWhoseActionsAreStillWrongStillReportsIt() {
+		// Tolerance about the wrapper must not swallow a real parse failure inside it.
+		ActionPlan plan = ActionParser.parse("{\"plan\":{\"actions\":[{\"action\":\"mine\"}]}}");
+		assertTrue(plan.problems().stream().anyMatch(p -> p.contains("missing coordinate")),
+				"the nested action was not parsed and rejected for the right reason: " + plan.problems());
+		assertFalse(plan.actions().stream().anyMatch(a -> a.action().equals(ActionVocabulary.MINE)));
 	}
 
 	@Test

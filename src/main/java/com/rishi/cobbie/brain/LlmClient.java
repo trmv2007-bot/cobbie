@@ -49,6 +49,70 @@ public final class LlmClient {
 	public record Msg(String role, String content) {}
 
 	/**
+	 * Why a request is being made. The same endpoint serves three jobs with three different deadlines:
+	 * a card choice is a tiny answer nobody is waiting on for long, a chat reply is short and
+	 * user-visible, and a plan may legitimately take a while. One read timeout for all three was the
+	 * 0.143.0 behaviour this replaces.
+	 */
+	public enum Purpose {
+		CHOICE("choice"), CHAT("chat"), PLAN("plan");
+
+		private final String label;
+
+		Purpose(String label) {
+			this.label = label;
+		}
+
+		public String label() {
+			return label;
+		}
+	}
+
+	/**
+	 * The four budgets and the three retry counts, as the config states them. Kept as one value so
+	 * {@link LlmClient} cannot be constructed with a timeout for one purpose and the retries for another.
+	 */
+	public record Timeouts(int connectSeconds, int choiceSeconds, int chatSeconds, int planSeconds,
+			int choiceRetries, int chatRetries, int planRetries) {
+
+		public Timeouts {
+			connectSeconds = Math.max(1, connectSeconds);
+			choiceSeconds = Math.max(1, choiceSeconds);
+			chatSeconds = Math.max(1, chatSeconds);
+			planSeconds = Math.max(1, planSeconds);
+			choiceRetries = clampRetries(choiceRetries);
+			chatRetries = clampRetries(chatRetries);
+			planRetries = clampRetries(planRetries);
+		}
+
+		private static int clampRetries(int n) {
+			return Math.max(0, Math.min(3, n));
+		}
+
+		public int seconds(Purpose purpose) {
+			return switch (purpose) {
+				case CHOICE -> choiceSeconds;
+				case CHAT -> chatSeconds;
+				case PLAN -> planSeconds;
+			};
+		}
+
+		public int retries(Purpose purpose) {
+			return switch (purpose) {
+				case CHOICE -> choiceRetries;
+				case CHAT -> chatRetries;
+				case PLAN -> planRetries;
+			};
+		}
+
+		/** The shape every pre-0.144.0 caller and test used: one read timeout for every purpose. */
+		public static Timeouts uniform(int connectSeconds, int readSeconds, int retries) {
+			return new Timeouts(connectSeconds, readSeconds, readSeconds, readSeconds,
+					retries, retries, retries);
+		}
+	}
+
+	/**
 	 * What went wrong, as a small closed vocabulary so the UI, the chat fallback and the release
 	 * notes all use the same words. {@link #NONE} is a successful reply.
 	 */
@@ -75,16 +139,23 @@ public final class LlmClient {
 	/**
 	 * Structured outcome of a request. {@code retryable} tells the caller (and the retry loop)
 	 * whether asking again could plausibly help; {@code reasoningTokens} is what the provider
-	 * billed for hidden thinking before the visible answer ({@code 0} when it reports none).
+	 * billed for hidden thinking before the visible answer ({@code 0} when it reports none);
+	 * {@code expiredBudget} names the purpose and seconds that ran out when this was a timeout,
+	 * so the caller can say which deadline it hit rather than only that something took too long.
 	 */
 	public record Result(String content, boolean success, String error, boolean retryable, int reasoningTokens,
-			boolean budgetExhausted) {
+			boolean budgetExhausted, String expiredBudget) {
 		public Result(String content, boolean success, String error, boolean retryable) {
-			this(content, success, error, retryable, 0, false);
+			this(content, success, error, retryable, 0, false, null);
 		}
 
 		public Result(String content, boolean success, String error, boolean retryable, int reasoningTokens) {
-			this(content, success, error, retryable, reasoningTokens, false);
+			this(content, success, error, retryable, reasoningTokens, false, null);
+		}
+
+		public Result(String content, boolean success, String error, boolean retryable, int reasoningTokens,
+				boolean budgetExhausted) {
+			this(content, success, error, retryable, reasoningTokens, budgetExhausted, null);
 		}
 
 		public static Result success(String content) {
@@ -101,6 +172,18 @@ public final class LlmClient {
 
 		public static Result failure(String error, boolean retryable) {
 			return new Result(null, false, error, retryable, 0);
+		}
+
+		/** A read deadline ran out; the budget is named in both the text and its own field. */
+		public static Result timeout(Purpose purpose, int seconds, boolean retryable) {
+			String budget = purpose.label() + " " + seconds + "s";
+			return new Result(null, false, "timeout: " + budget + " budget expired",
+					retryable, 0, false, budget);
+		}
+
+		/** The purpose deadline that expired, or null when this was not a timeout. */
+		public boolean timedOut() {
+			return expiredBudget != null;
 		}
 
 		/** Player-safe wording: never leaks a URL, key or stack trace. */
@@ -140,13 +223,20 @@ public final class LlmClient {
 	private static final int MAX_BUDGET_CEILING = 2400;
 
 	private final int maxTokens;
-	private final int maxRetries;
-	private final Duration readTimeout;
+	private final Timeouts timeouts;
+	private final String keepAlive;
 	private final AtomicInteger inFlight = new AtomicInteger();
 
+	/** The pre-0.144.0 constructor: one read timeout for every purpose, kept for tests and callers. */
 	public LlmClient(String baseUrl, String model, String apiKey, String provider,
 			double temperature, int maxTokens, int connectTimeoutSeconds, int readTimeoutSeconds,
 			int maxRetries) {
+		this(baseUrl, model, apiKey, provider, temperature, maxTokens,
+				Timeouts.uniform(connectTimeoutSeconds, readTimeoutSeconds, maxRetries), "30m");
+	}
+
+	public LlmClient(String baseUrl, String model, String apiKey, String provider,
+			double temperature, int maxTokens, Timeouts timeouts, String keepAlive) {
 		// Slash-safe AND paste-safe: people write ".../api/" or the full ".../v1/chat/completions"
 		// in base_url, and appending an endpoint to that produced "/api/api/chat" 404s.
 		String cleaned = origin(baseUrl);
@@ -164,15 +254,20 @@ public final class LlmClient {
 		this.apiKey = apiKey == null ? "" : apiKey.trim();
 		this.temperature = temperature;
 		this.maxTokens = maxTokens;
-		this.maxRetries = Math.max(0, Math.min(3, maxRetries));
-		this.readTimeout = Duration.ofSeconds(Math.max(5, readTimeoutSeconds));
+		this.timeouts = timeouts == null ? Timeouts.uniform(5, 30, 1) : timeouts;
+		this.keepAlive = keepAlive == null || keepAlive.isBlank() ? "30m" : keepAlive.trim();
 		this.http = HttpClient.newBuilder()
-				.connectTimeout(Duration.ofSeconds(Math.max(1, connectTimeoutSeconds)))
+				.connectTimeout(Duration.ofSeconds(this.timeouts.connectSeconds()))
 				.build();
 	}
 
 	public String model() {
 		return model;
+	}
+
+	/** The four deadlines and three retry counts this client is actually using. */
+	public Timeouts timeouts() {
+		return timeouts;
 	}
 
 	/**
@@ -204,6 +299,11 @@ public final class LlmClient {
 	 * @param user    what the player just said
 	 */
 	public CompletableFuture<Result> complete(String system, List<Msg> history, String user) {
+		return complete(system, history, user, Purpose.PLAN);
+	}
+
+	/** Ask with one purpose's deadline and retry count. The game uses the public overloads below. */
+	public CompletableFuture<Result> complete(String system, List<Msg> history, String user, Purpose purpose) {
 		JsonObject payload;
 		try {
 			payload = buildPayload(system, history, user);
@@ -216,12 +316,12 @@ public final class LlmClient {
 		// reasoning fills the answer), and with the constraint below the same prompt produced a clean
 		// object in 0.5 s. A server that rejects the field loses the constraint, not the turn — the
 		// protocol correction in attempt() already handles that.
-		return attempt(withJsonOnly(payload), 0);
+		return attempt(withJsonOnly(payload), 0, purpose);
 	}
 
 	/** Convenience overload for single-turn calls (connection smoke tests). */
 	public CompletableFuture<Result> completeOnce(String system, String user) {
-		return complete(system, List.of(), user);
+		return complete(system, List.of(), user, Purpose.CHAT);
 	}
 
 	/**
@@ -241,7 +341,7 @@ public final class LlmClient {
 		} catch (Exception e) {
 			return CompletableFuture.completedFuture(Result.failure("could not build request: " + e));
 		}
-		return attempt(payload, 0);
+		return attempt(payload, 0, Purpose.CHAT);
 	}
 
 	/**
@@ -264,7 +364,7 @@ public final class LlmClient {
 		} catch (Exception e) {
 			return CompletableFuture.completedFuture(Result.failure("could not build request: " + e));
 		}
-		return attempt(withJsonOnly(payload), 0);
+		return attempt(withJsonOnly(payload), 0, Purpose.CHOICE);
 	}
 
 	/**
@@ -300,7 +400,7 @@ public final class LlmClient {
 		} else {
 			payload.add("format", schema);
 		}
-		return attempt(payload, 0);
+		return attempt(payload, 0, Purpose.CHOICE);
 	}
 
 	/** The payload every JSON mode carries: no streaming, and a server-side shape constraint. */
@@ -317,9 +417,9 @@ public final class LlmClient {
 
 	// ---- retry loop ----
 
-	private CompletableFuture<Result> attempt(JsonObject payload, int attemptNo) {
+	private CompletableFuture<Result> attempt(JsonObject payload, int attemptNo, Purpose purpose) {
 		final String body = GSON.toJson(payload);
-		CompletableFuture<Result> first = sendOnce(body);
+		CompletableFuture<Result> first = sendOnce(body, purpose);
 		// Anonymous class: an explicit return type here dodges the javac inference failure that
 		// a lambda (.thenCompose(res -> ...)) hits when both branches are CompletableFuture<Result>.
 		return first.thenCompose(new Function<Result, CompletableFuture<Result>>() {
@@ -332,7 +432,7 @@ public final class LlmClient {
 				if (payload.has("think") && thinksFieldWasRejected(res.error())) {
 					payload.remove("think");
 					Cobbie.LOGGER.info("Cobbie: this server rejects \"think\", reasoning tokens are back on");
-					return attempt(payload, attemptNo);
+					return attempt(payload, attemptNo, purpose);
 				}
 				// The same correction for forced JSON: a server that does not know the field is not a
 				// reason to lose the turn, and the prompt still asks for one object.
@@ -340,7 +440,7 @@ public final class LlmClient {
 					payload.remove("format");
 					payload.remove("response_format");
 					Cobbie.LOGGER.info("Cobbie: this server rejects the forced-JSON field, asking in words instead");
-					return attempt(payload, attemptNo);
+					return attempt(payload, attemptNo, purpose);
 				}
 				// OpenAI's reasoning models take max_completion_tokens and reject max_tokens with a
 				// 400. Same protocol correction: rename the field once instead of failing the turn.
@@ -348,11 +448,11 @@ public final class LlmClient {
 					JsonElement budget = payload.remove("max_tokens");
 					payload.add("max_completion_tokens", budget);
 					Cobbie.LOGGER.info("Cobbie: this model wants max_completion_tokens, retrying with it");
-					return attempt(payload, attemptNo);
+					return attempt(payload, attemptNo, purpose);
 				}
 				// A budget eaten by reasoning gets one retry with more headroom rather than the same
 				// wall twice. Capped, so a model that thinks in circles cannot escalate the bill.
-				if (res.budgetExhausted() && attemptNo < maxRetries) {
+				if (res.budgetExhausted() && attemptNo < timeouts.retries(purpose)) {
 					String key = payload.has("max_tokens") ? "max_tokens"
 							: payload.has("max_completion_tokens") ? "max_completion_tokens" : null;
 					int current = key == null ? 0 : payload.get(key).getAsInt();
@@ -361,18 +461,19 @@ public final class LlmClient {
 						payload.addProperty(key, bigger);
 						Cobbie.LOGGER.info("Cobbie: retrying with a raised budget ({} -> {}) after the whole"
 								+ " ceiling went to reasoning", current, bigger);
-						return attempt(payload, attemptNo + 1);
+						return attempt(payload, attemptNo + 1, purpose);
 					}
 				}
-				if (!res.retryable() || attemptNo >= maxRetries) {
+				if (!res.retryable() || attemptNo >= timeouts.retries(purpose)) {
 					return CompletableFuture.completedFuture(res);
 				}
 				long backoffMs = 400L * (attemptNo + 1L);
-				Cobbie.LOGGER.warn("Cobbie LLM retry {}/{} in {}ms ({})", attemptNo + 1, maxRetries, backoffMs, res.error());
+				Cobbie.LOGGER.warn("Cobbie {} retry {}/{} in {}ms ({})", purpose.label(), attemptNo + 1,
+					timeouts.retries(purpose), backoffMs, res.error());
 				return CompletableFuture
 						.supplyAsync(() -> Boolean.TRUE,
 								CompletableFuture.delayedExecutor(backoffMs, TimeUnit.MILLISECONDS))
-						.thenCompose(ignored -> attempt(payload, attemptNo + 1));
+						.thenCompose(ignored -> attempt(payload, attemptNo + 1, purpose));
 			}
 		});
 	}
@@ -405,15 +506,16 @@ public final class LlmClient {
 		return requestsSent.get();
 	}
 
-	private CompletableFuture<Result> sendOnce(String body) {
+	private CompletableFuture<Result> sendOnce(String body, Purpose purpose) {
 		requestsSent.incrementAndGet();
+		final int budgetSeconds = timeouts.seconds(purpose);
 		HttpRequest.Builder req = HttpRequest.newBuilder()
 				.uri(endpoint)
 				// Plain HTTP with the default HTTP/2 setting makes Java attempt a cleartext upgrade.
 				// Proxies built on asyncio/uvicorn answer that by failing to parse the body, which
 				// surfaces as "Request body must be valid JSON" on a body that is perfectly valid.
 				.version(java.net.http.HttpClient.Version.HTTP_1_1)
-				.timeout(readTimeout)
+				.timeout(Duration.ofSeconds(budgetSeconds))
 				.header("Content-Type", "application/json")
 				.header("Accept", "application/json");
 		if (!apiKey.isEmpty()) {
@@ -427,12 +529,18 @@ public final class LlmClient {
 					if (ex != null) {
 						Throwable cause = ex.getCause() != null ? ex.getCause() : ex;
 						String msg = cause.getClass().getSimpleName() + ": " + cause.getMessage();
-						// A timeout is not worth a second wait: the player is already looking at a
-						// silent companion, and the never-silent fallback line is due now, not in
-						// another read-timeout. Everything else transport-level gets one retry.
+						// A timeout names its purpose and budget so the fallback line and the log can
+						// say which deadline ran out. Only a choice gets a second attempt: a chat reply
+						// the player has been waiting for twice is worse than an honest failure, and a
+						// plan is already long. Everything else transport-level gets its own retry.
 						boolean timeout = cause instanceof java.util.concurrent.TimeoutException
 								|| cause instanceof java.net.http.HttpTimeoutException;
-						return Result.failure(msg, !timeout);
+						if (timeout) {
+							Cobbie.LOGGER.warn("Cobbie {} request timed out: {}s budget expired",
+									purpose.label(), budgetSeconds);
+							return Result.timeout(purpose, budgetSeconds, purpose == Purpose.CHOICE);
+						}
+						return Result.failure(msg, true);
 					}
 					int code = resp.statusCode();
 					if (code == 200) {
@@ -544,6 +652,9 @@ public final class LlmClient {
 			// hundreds of hidden tokens before answering, which on a laptop GPU is the difference
 			// between 2s and 20s. Servers that reject the field are handled in attempt().
 			root.addProperty("think", false);
+			// Ollama's default idle unload is five minutes. A player who speaks in bursts then pays a
+			// multi-gigabyte model load on every message after a pause; this keeps it resident.
+			if (keepAlive != null && !keepAlive.isBlank()) root.addProperty("keep_alive", keepAlive);
 		}
 		return root;
 	}

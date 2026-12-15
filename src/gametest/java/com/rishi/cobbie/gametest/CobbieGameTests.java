@@ -101,6 +101,7 @@ public final class CobbieGameTests implements FabricClientGameTest {
             new CobbieVerbChoiceTest(),
             new CobbieNarrationTest(),
             new CobbieLiveDecisionTest(),
+            new CobbieWireTest(),
             new CobbieDangerDecisionTest(),
             new CobbieFarmTest(),
             new CobbiePlantTest(),

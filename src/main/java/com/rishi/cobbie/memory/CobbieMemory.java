@@ -19,6 +19,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import com.rishi.cobbie.metrics.DiskIO;
 
 /**
  * Persistent memory of the people Cobbie lives with, in config/cobbie_memory.json.
@@ -489,7 +490,7 @@ public final class CobbieMemory {
 
 			if (file.getParent() != null) Files.createDirectories(file.getParent());
 			Path tmp = file.resolveSibling(file.getFileName() + ".tmp");
-			Files.writeString(tmp, GSON.toJson(root));
+			DiskIO.writeString(tmp, GSON.toJson(root));
 			try {
 				Files.move(tmp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
 			} catch (IOException noAtomicMove) {
@@ -510,7 +511,7 @@ public final class CobbieMemory {
 		Path file = file();
 		if (file == null || !Files.exists(file)) return;
 		try {
-			read(JsonParser.parseString(Files.readString(file)).getAsJsonObject());
+			read(JsonParser.parseString(DiskIO.readString(file)).getAsJsonObject());
 		} catch (Throwable t) {
 			Cobbie.LOGGER.warn("Cobbie memory file is unreadable ({}); starting fresh", t.toString());
 			memories.clear();
